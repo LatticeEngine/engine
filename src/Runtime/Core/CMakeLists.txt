@@ -3,9 +3,14 @@ lattice_add_module(Core
     SOURCES
         Private/source/Logging/Logger.cpp
         Private/source/Logging/Sink/ConsoleSink.cpp
+        Private/source/Time/Clock.cpp
+        Private/source/Time/FixedStepper.cpp
     HEADERS
         Public/include/LatticeAssert.h
         Public/include/LatticeSingleton.h
+        Public/include/Time/Clock.h
+        Public/include/Time/FixedStepper.h
+        Public/include/Time/Time.h
         Public/include/Logging/Category.h
         Public/include/Logging/Level.h
         Public/include/Logging/Logger.h
