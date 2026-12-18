@@ -14,7 +14,11 @@ FetchContent_MakeAvailable(googletest)
 add_executable(lattice_tests
     Logging/LoggerTests.cpp
 )
-target_link_libraries(lattice_tests PRIVATE Lattice::Core GTest::gtest_main lattice_warnings)
+target_link_libraries(lattice_tests PRIVATE
+    Lattice::Core
+    GTest::gtest_main
+    lattice_warnings
+)
 
 include(GoogleTest)
 gtest_discover_tests(lattice_tests)

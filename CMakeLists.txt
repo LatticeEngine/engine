@@ -28,6 +28,10 @@ else()
     endif()
 endif()
 
+# Every engine module is declared with lattice_add_module() (ADR-0014).
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/LatticeModule.cmake)
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+
 add_subdirectory(src)
 
 if(LATTICE_BUILD_TESTS)
@@ -39,15 +43,42 @@ if(LATTICE_BUILD_DOCUMENTATION)
     # "dot" is the Graphviz program that draws the diagrams.
     find_package(Doxygen REQUIRED COMPONENTS dot)
 
+    # The public API is the Public/include/ folder of every module (ADR-0014); the sources and the
+    # sandbox are not documented (ADR-0015, section 6).
+    file(GLOB LATTICE_MODULE_INCLUDE_DIRS LIST_DIRECTORIES true
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Runtime/*/Public/include
+    )
+
     set(DOXYGEN_UML_LOOK YES)
-    # The code is barely commented yet: document everything, private members included.
-    set(DOXYGEN_EXTRACT_ALL YES)
-    set(DOXYGEN_EXTRACT_PRIVATE YES)
+    # The first sentence of a /// comment is its summary (ADR-0015, section 2).
+    set(DOXYGEN_JAVADOC_AUTOBRIEF YES)
+    # Pages show the include line the code writes ("Platform/Input.h"), files are listed by module.
+    set(DOXYGEN_STRIP_FROM_INC_PATH ${LATTICE_MODULE_INCLUDE_DIRS})
+    set(DOXYGEN_STRIP_FROM_PATH ${CMAKE_CURRENT_SOURCE_DIR}/src/Runtime)
+    # Private members are not API.
+    set(DOXYGEN_EXTRACT_PRIVATE NO)
+    # Every header is converted to /// (ADR-0015, section 7): only what is documented appears,
+    # and a public symbol without a comment is a warning.
+    set(DOXYGEN_EXTRACT_ALL NO)
+    set(DOXYGEN_WARN_IF_UNDOCUMENTED YES)
+    set(DOXYGEN_WARN_NO_PARAMDOC NO)
+    # std::formatter specialisations: lets Doxygen know the std scope.
+    set(DOXYGEN_BUILTIN_STL_SUPPORT YES)
+    # detail namespaces are implementation, not API.
+    set(DOXYGEN_EXCLUDE_SYMBOLS "detail" "lattice::*::detail")
     set(DOXYGEN_USE_MDFILE_AS_MAINPAGE ${CMAKE_CURRENT_SOURCE_DIR}/README.md)
+    # Our theme (ADR-0006): doxygen/lattice.css, always dark. AUTO_DARK because only the AUTO_*
+    # styles read their colours from CSS variables, which lattice.css overrides; LIGHT and DARK
+    # write the colours in the rules themselves.
+    set(DOXYGEN_HTML_COLORSTYLE AUTO_DARK)
+    set(DOXYGEN_HTML_EXTRA_STYLESHEET ${CMAKE_CURRENT_SOURCE_DIR}/doxygen/lattice.css)
+    # Diagrams in SVG with a transparent background, so that they sit on the dark page.
+    set(DOXYGEN_DOT_IMAGE_FORMAT svg)
+    set(DOXYGEN_DOT_TRANSPARENT YES)
 
     doxygen_add_docs(lattice_docs
         ${CMAKE_CURRENT_SOURCE_DIR}/README.md
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${LATTICE_MODULE_INCLUDE_DIRS}
         COMMENT "Generating documentation"
     )
 endif()
