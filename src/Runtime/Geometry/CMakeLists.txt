@@ -1,0 +1,20 @@
+# Geometry: primitives, intersection tests, dynamic BVH (ADR-0010, ADR-0011).
+lattice_add_module(Geometry
+    SOURCES
+        Private/source/Geometry/DynamicBVH.cpp
+    HEADERS
+        Public/include/Geometry/AABB.h
+        Public/include/Geometry/Capsule.h
+        Public/include/Geometry/DynamicBVH.h
+        Public/include/Geometry/Frustum.h
+        Public/include/Geometry/Intersection.h
+        Public/include/Geometry/OBB.h
+        Public/include/Geometry/Plane.h
+        Public/include/Geometry/Quad.h
+        Public/include/Geometry/Ray.h
+        Public/include/Geometry/Segment.h
+        Public/include/Geometry/Sphere.h
+        Public/include/Geometry/Triangle.h
+    PUBLIC_DEPS
+        Lattice::Core
+)

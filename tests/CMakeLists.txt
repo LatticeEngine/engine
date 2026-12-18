@@ -15,6 +15,24 @@ add_executable(lattice_tests
     Core/ClockTests.cpp
     Core/FixedStepperTests.cpp
     Core/TimeTests.cpp
+    Geometry/AABBTests.cpp
+    Geometry/CapsuleTests.cpp
+    Geometry/ClosestPointTests.cpp
+    Geometry/DynamicBVHBalanceTests.cpp
+    Geometry/DynamicBVHFrustumTests.cpp
+    Geometry/DynamicBVHQueryTests.cpp
+    Geometry/DynamicBVHRaycastTests.cpp
+    Geometry/DynamicBVHTests.cpp
+    Geometry/FrustumTests.cpp
+    Geometry/OBBTests.cpp
+    Geometry/OverlapTests.cpp
+    Geometry/PlaneTests.cpp
+    Geometry/QuadTests.cpp
+    Geometry/RaycastTests.cpp
+    Geometry/RayTests.cpp
+    Geometry/SegmentTests.cpp
+    Geometry/SphereTests.cpp
+    Geometry/TriangleTests.cpp
     Logging/LoggerTests.cpp
     Math/MathsGeneralTests.cpp
     Math/MatrixTests.cpp
@@ -23,6 +41,7 @@ add_executable(lattice_tests
 )
 target_link_libraries(lattice_tests PRIVATE
     Lattice::Core
+    Lattice::Geometry
     GTest::gtest_main
     lattice_warnings
 )
