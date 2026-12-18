@@ -12,6 +12,9 @@ set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
 add_executable(lattice_tests
+    Core/ClockTests.cpp
+    Core/FixedStepperTests.cpp
+    Core/TimeTests.cpp
     Logging/LoggerTests.cpp
     Math/MathsGeneralTests.cpp
     Math/MatrixTests.cpp
