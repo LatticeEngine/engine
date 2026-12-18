@@ -1,0 +1,19 @@
+# Core: asserts, singleton, logging, math, time. Depends on nothing (ADR-0014).
+lattice_add_module(Core
+    SOURCES
+        Private/source/Logging/Logger.cpp
+        Private/source/Logging/Sink/ConsoleSink.cpp
+    HEADERS
+        Public/include/LatticeAssert.h
+        Public/include/LatticeSingleton.h
+        Public/include/Logging/Category.h
+        Public/include/Logging/Level.h
+        Public/include/Logging/Logger.h
+        Public/include/Logging/Sink/ConsoleSink.h
+        Public/include/Logging/Sink/Sink.h
+)
+
+# Public: every module that links to Core sees it.
+target_compile_definitions(lattice_core PUBLIC
+    $<$<CONFIG:Debug>:LATTICE_DEBUG>
+)

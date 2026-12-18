@@ -1,0 +1,38 @@
+#pragma once
+
+/// @file
+/// Singleton: one instance of a class for the whole program.
+
+namespace lattice {
+    /// Base class that gives `T` a single instance, created on first use.
+    ///
+    /// `T` derives from `Singleton<T>`, makes its constructor private and declares
+    /// `friend class Singleton<T>;`. The instance is a function-local static: its creation is
+    /// thread-safe, and it is destroyed at the end of the program.
+    ///
+    /// ```cpp
+    /// class Logger : public Singleton<Logger> {
+    ///     friend class Singleton<Logger>;
+    ///     Logger();
+    /// };
+    /// Logger& logger = Logger::getInstance();
+    /// ```
+    template <typename T>
+    class Singleton
+    {
+    public:
+        /// The instance, created on the first call.
+        static T& getInstance()
+        {
+            static T instance;
+            return instance;
+        }
+
+        Singleton(const Singleton&) = delete;
+        Singleton& operator=(const Singleton&) = delete;
+
+    protected:
+        Singleton() = default;
+        ~Singleton() = default;
+    };
+}

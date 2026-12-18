@@ -1,0 +1,458 @@
+/*
+ * Lattice — "sakura night" theme for the Doxygen site (ADR-0006).
+ *
+ * Loaded after Doxygen's own CSS (HTML_EXTRA_STYLESHEET), with HTML_COLORSTYLE = AUTO_DARK: that
+ * style reads its colours from variables, and this file sets them all, dark, whatever the
+ * system's light or dark preference.
+ * Most of the work is done by overriding Doxygen's CSS variables; the rules below only
+ * reshape what variables cannot reach (cards, header, headings).
+ */
+
+/* ---- Palette ------------------------------------------------------------------------- */
+
+/* html:not(.lattice-light) rather than html: Doxygen sets its dark values under
+   html:not(.dark-mode) when the system prefers dark. Same weight, loaded later: ours win. */
+html:not(.lattice-light) {
+	/* our own colours, used by everything below */
+	--sakura: #f4a7c0;            /* petals: links, accents */
+	--sakura-strong: #ff8fb4;     /* hover, active */
+	--sakura-soft: rgba(244, 167, 192, 0.12);
+	--sakura-line: rgba(244, 167, 192, 0.35);
+	--lavender: #c3a6ff;          /* types, templates */
+	--leaf: #9fd8b0;              /* strings: the green of the young leaves */
+	--lantern: #f6c58f;           /* numbers, preprocessor */
+
+	--ink-0: #0f0c13;             /* deepest: code blocks */
+	--ink-1: #15111a;             /* page */
+	--ink-2: #1c1723;             /* panels, cards */
+	--ink-3: #251e2e;             /* raised: titles of cards, hovered rows */
+	--ink-line: #362c41;          /* borders */
+	--text: #ece4ef;
+	--text-muted: #a698ae;
+	--text-faint: #76697f;
+
+	--radius: 8px;
+
+	/* fonts: no web font, the site must work offline */
+	--font-family-normal: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+	--font-family-title: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+	--font-family-nav: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+	--font-family-toc: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+	--font-family-search: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+	--font-family-tooltip: "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+	--font-family-monospace: "Cascadia Code", "JetBrains Mono", "Fira Code", Consolas, "Courier New", monospace;
+
+	/* ---- Doxygen's variables, mapped to the palette ---- */
+
+	--page-background-color: var(--ink-1);
+	--page-foreground-color: var(--text);
+	--page-link-color: var(--sakura);
+	--page-visited-link-color: var(--sakura);
+	--page-external-link-color: var(--lavender);
+
+	--index-odd-item-bg-color: var(--ink-2);
+	--index-even-item-bg-color: var(--ink-1);
+	--index-header-color: var(--sakura);
+	--index-separator-color: var(--ink-line);
+
+	--header-background-color: var(--ink-1);
+	--header-separator-color: var(--ink-line);
+	--group-header-separator-color: var(--sakura-line);
+	--group-header-color: var(--sakura);
+	--footer-foreground-color: var(--text-faint);
+	--citation-label-color: var(--sakura);
+	--glow-color: rgba(255, 143, 180, 0.45);
+
+	--title-background-color: var(--ink-1);
+	--title-separator-color: var(--ink-line);
+	--blockquote-background-color: var(--ink-2);
+	--blockquote-border-color: var(--sakura-line);
+	--scrollbar-thumb-color: #4a3c57;
+	--scrollbar-background-color: var(--ink-1);
+
+	--icon-background-color: var(--sakura);
+	--icon-foreground-color: var(--ink-1);
+	--icon-folder-open-fill-color: var(--sakura);
+	--icon-folder-fill-color: var(--sakura-soft);
+	--icon-folder-border-color: var(--sakura);
+	--icon-doc-fill-color: var(--ink-3);
+	--icon-doc-border-color: var(--text-muted);
+
+	--memdecl-background-color: var(--ink-2);
+	--memdecl-foreground-color: var(--text-muted);
+	--memdecl-template-color: var(--lavender);
+	--memdecl-border-color: var(--ink-line);
+	--memdef-border-color: var(--ink-line);
+	--memdef-title-background-color: var(--ink-3);
+	--memdef-proto-background-color: var(--ink-3);
+	--memdef-proto-text-color: var(--text);
+	--memdef-param-name-color: var(--sakura);
+	--memdef-template-color: var(--lavender);
+
+	--table-cell-border-color: var(--ink-line);
+	--table-header-background-color: var(--ink-3);
+	--table-header-foreground-color: var(--sakura);
+
+	--label-background-color: var(--sakura-soft);
+	--label-left-top-border-color: var(--sakura-line);
+	--label-right-bottom-border-color: var(--sakura-line);
+	--label-foreground-color: var(--sakura);
+
+	--nav-background-color: var(--ink-2);
+	--nav-foreground-color: var(--text-muted);
+	--nav-border-color: var(--ink-line);
+	--nav-breadcrumb-separator-color: var(--ink-line);
+	--nav-breadcrumb-active-bg: var(--ink-3);
+	--nav-breadcrumb-color: var(--text-muted);
+	--nav-splitbar-bg-color: var(--ink-2);
+	--nav-splitbar-handle-color: var(--sakura-line);
+	--nav-text-normal-color: var(--text-muted);
+	--nav-menu-button-color: var(--text);
+	--nav-menu-background-color: var(--ink-1);
+	--nav-menu-foreground-color: var(--text-muted);
+	--nav-menu-active-bg: var(--sakura-soft);
+	--nav-menu-active-color: var(--sakura);
+	--nav-arrow-color: var(--text-faint);
+	--nav-arrow-selected-color: var(--sakura);
+
+	--sync-icon-border-color: var(--ink-line);
+	--sync-icon-background-color: var(--ink-2);
+	--sync-icon-selected-background-color: var(--sakura-soft);
+	--sync-icon-color: var(--text-muted);
+	--sync-icon-selected-color: var(--sakura);
+
+	--toc-background-color: var(--ink-2);
+	--toc-border-color: var(--ink-line);
+	--toc-header-color: var(--sakura);
+
+	--search-background-color: var(--ink-2);
+	--search-foreground-color: var(--text-muted);
+	--search-active-color: var(--text);
+	--search-filter-background-color: rgba(28, 23, 35, 0.92);
+	--search-filter-foreground-color: var(--text);
+	--search-filter-border-color: var(--ink-line);
+	--search-filter-highlight-text-color: var(--ink-1);
+	--search-filter-highlight-bg-color: var(--sakura);
+	--search-results-foreground-color: var(--text);
+	--search-results-background-color: rgba(21, 17, 26, 0.96);
+	--search-results-border-color: var(--ink-line);
+	--search-box-border-color: var(--ink-line);
+	--search-close-icon-bg-color: var(--text-faint);
+	--search-close-icon-fg-color: var(--ink-1);
+
+	--code-keyword-color: var(--sakura-strong);
+	--code-type-keyword-color: var(--lavender);
+	--code-flow-keyword-color: var(--sakura-strong);
+	--code-comment-color: #8a7b94;
+	--code-preprocessor-color: var(--lantern);
+	--code-string-literal-color: var(--leaf);
+	--code-char-literal-color: var(--leaf);
+
+	--fragment-foreground-color: var(--text);
+	--fragment-background-color: var(--ink-0);
+	--fragment-border-color: var(--ink-line);
+	--fragment-lineno-border-color: var(--ink-line);
+	--fragment-lineno-background-color: var(--ink-0);
+	--fragment-lineno-foreground-color: var(--text-faint);
+	--fragment-lineno-link-fg-color: var(--text-faint);
+	--fragment-lineno-link-bg-color: var(--ink-0);
+	--fragment-lineno-link-hover-fg-color: var(--sakura);
+	--fragment-lineno-link-hover-bg-color: var(--ink-3);
+	--fragment-copy-ok-color: var(--leaf);
+
+	--tooltip-foreground-color: var(--text);
+	--tooltip-background-color: var(--ink-2);
+	--tooltip-arrow-background-color: var(--ink-2);
+	--tooltip-border-color: var(--ink-line);
+	--tooltip-doc-color: var(--text-muted);
+	--tooltip-declaration-color: var(--lavender);
+	--tooltip-link-color: var(--sakura);
+	--tooltip-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
+
+	--fold-line-color: var(--ink-line);
+
+	/* boxes: @pre in pink, @note in lavender, @warning in lantern orange */
+	--invariant-color-bg: rgba(244, 167, 192, 0.08);
+	--invariant-color-hl: var(--sakura);
+	--invariant-color-text: var(--text);
+	--note-color-bg: rgba(195, 166, 255, 0.08);
+	--note-color-hl: var(--lavender);
+	--note-color-text: var(--text);
+	--warning-color-bg: rgba(246, 197, 143, 0.08);
+	--warning-color-hl: var(--lantern);
+	--warning-color-text: var(--text);
+	--todo-color-bg: rgba(159, 216, 176, 0.08);
+	--todo-color-hl: var(--leaf);
+	--todo-color-text: var(--text);
+	--deprecated-color-bg: rgba(166, 152, 174, 0.08);
+	--deprecated-color-hl: var(--text-muted);
+	--deprecated-color-text: var(--text);
+	--bug-color-bg: rgba(255, 120, 140, 0.10);
+	--bug-color-hl: #ff788c;
+	--bug-color-text: var(--text);
+
+	scrollbar-color: var(--scrollbar-thumb-color) var(--scrollbar-background-color);
+	color-scheme: dark;    /* native controls and scrollbars */
+}
+
+/* ---- Page ----------------------------------------------------------------------------- */
+
+::selection {
+	background: rgba(244, 167, 192, 0.35);
+	color: #fff;
+}
+
+a, .contents a:visited {
+	color: var(--sakura);
+	transition: color 0.15s;
+}
+
+a:hover, .contents a:hover {
+	color: var(--sakura-strong);
+	text-decoration: underline;
+	text-decoration-color: var(--sakura-line);
+	text-underline-offset: 3px;
+}
+
+/* Petals, drawn once as an SVG tile: a five-petal flower and two falling petals. */
+#titlearea, #side-nav #titlearea {
+	background-color: var(--ink-2);
+	background-image:
+		linear-gradient(180deg, rgba(244, 167, 192, 0.10), rgba(21, 17, 26, 0) 70%),
+		url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='120' viewBox='0 0 180 120'%3E%3Cdefs%3E%3Cpath id='p' d='M0 0C-7-6-8-16-3-21L0-18L3-21C8-16 7-6 0 0Z'/%3E%3C/defs%3E%3Cg fill='%23f4a7c0' fill-opacity='.22'%3E%3Cg transform='translate(40 52)'%3E%3Cuse href='%23p'/%3E%3Cuse href='%23p' transform='rotate(72)'/%3E%3Cuse href='%23p' transform='rotate(144)'/%3E%3Cuse href='%23p' transform='rotate(216)'/%3E%3Cuse href='%23p' transform='rotate(288)'/%3E%3Ccircle r='2.5' fill='%23ff8fb4' fill-opacity='.6'/%3E%3C/g%3E%3Cuse href='%23p' transform='translate(120 30) rotate(35) scale(.7)'/%3E%3Cuse href='%23p' transform='translate(150 92) rotate(-50) scale(.55)'/%3E%3C/g%3E%3C/svg%3E");
+	background-repeat: no-repeat, repeat-x;
+	background-position: 0 0, right -20px top -18px;
+	border-bottom: 1px solid var(--sakura-line);
+	padding-left: 14px;
+}
+
+#projectname {
+	color: var(--sakura);
+	font-weight: 600;
+	letter-spacing: 0.04em;
+}
+
+#projectnumber {
+	color: var(--text-faint);
+}
+
+/* ---- Navigation ----------------------------------------------------------------------- */
+
+#nav-tree .selected {
+	background-color: var(--sakura-soft);
+	box-shadow: inset 3px 0 0 var(--sakura);
+}
+
+#nav-tree .item:hover, #nav-tree .item a:hover {
+	color: var(--sakura-strong);
+}
+
+#nav-tree .label a {
+	color: var(--text-muted);
+}
+
+#nav-tree .selected .label a {
+	color: var(--sakura);
+}
+
+/* ---- Titles and headings -------------------------------------------------------------- */
+
+div.header {
+	background: transparent;
+	border-bottom: none;
+}
+
+div.headertitle {
+	padding: 18px 10px 6px 10px;
+}
+
+.title {
+	font-size: 190%;
+	font-weight: 600;
+	color: var(--text);
+	letter-spacing: 0.01em;
+}
+
+.title::after {
+	content: "";
+	display: block;
+	width: 64px;
+	height: 3px;
+	margin-top: 10px;
+	border-radius: 3px;
+	background: linear-gradient(90deg, var(--sakura), var(--lavender));
+}
+
+h2.groupheader {
+	box-shadow: none;
+	border-bottom: 1px solid var(--sakura-line);
+	color: var(--sakura);
+	font-weight: 600;
+	font-size: 135%;
+	padding-bottom: 6px;
+}
+
+h2, h3 {
+	color: var(--text);
+}
+
+/* ---- Summary tables (the member lists at the top of a page) --------------------------- */
+
+table.memberdecls {
+	border-collapse: separate;
+}
+
+.memItemLeft, .memItemRight, .memTemplParams, .mdescLeft, .mdescRight {
+	border-color: var(--ink-line) !important;
+}
+
+.memberdecls tr[class^='memitem']:hover td {
+	background-color: var(--ink-3);
+}
+
+.mdescRight {
+	font-family: var(--font-family-normal);
+	color: var(--text-muted);
+}
+
+tr.heading h2.groupheader {
+	margin-top: 1.4em;
+}
+
+/* @name groups inside the lists */
+div.groupHeader {
+	color: var(--lavender);
+	font-weight: 600;
+	margin-top: 14px;
+}
+
+/* ---- Member cards (the detailed documentation) ---------------------------------------- */
+
+.memitem {
+	box-shadow: 0 1px 0 rgba(255, 255, 255, 0.02), 0 8px 24px rgba(0, 0, 0, 0.35);
+	border-radius: var(--radius);
+	margin-bottom: 18px;
+}
+
+.memitem.glow {
+	box-shadow: 0 0 0 1px var(--sakura), 0 0 24px var(--glow-color);
+}
+
+.memtitle {
+	border-color: var(--ink-line);
+	border-radius: var(--radius) var(--radius) 0 0;
+	box-shadow: 0 10px 0 -1px var(--memdef-proto-background-color);
+	color: var(--sakura);
+	font-size: 15px;
+}
+
+.memtitle .permalink a {
+	color: var(--text-faint);
+}
+
+.memproto {
+	border-color: var(--ink-line);
+	border-top-right-radius: var(--radius);
+	font-weight: 500;
+}
+
+.memname {
+	font-size: 13.5px;
+}
+
+.memdoc {
+	background-color: var(--ink-2);
+	border-color: var(--ink-line);
+	border-radius: 0 0 var(--radius) var(--radius);
+	padding: 10px 16px 6px 16px;
+}
+
+.paramname, .paramname em {
+	color: var(--sakura);
+	font-style: normal;
+}
+
+.memtemplate, .memTemplParams {
+	color: var(--lavender);
+}
+
+span.mlabel {
+	border-radius: 999px;
+	padding: 1px 8px;
+	font-size: 11px;
+}
+
+/* ---- Notes, preconditions, warnings --------------------------------------------------- */
+
+dl.warning, dl.attention, dl.important, dl.note, dl.deprecated, dl.bug,
+dl.invariant, dl.pre, dl.post, dl.todo, dl.test, dl.remark {
+	border-left-width: 3px;
+	border-radius: 0 var(--radius) var(--radius) 0;
+	padding: 8px 14px;
+}
+
+/* ---- Code ----------------------------------------------------------------------------- */
+
+div.fragment, pre.fragment {
+	border-radius: var(--radius);
+	padding: 10px 12px;
+}
+
+code, .tt {
+	background-color: var(--sakura-soft);
+	color: var(--sakura);
+	border-radius: 4px;
+	padding: 0 4px;
+	font-family: var(--font-family-monospace);
+	font-size: 0.92em;
+}
+
+/* inside a code block, code spans are plain */
+div.fragment code, div.line code {
+	background: none;
+	padding: 0;
+}
+
+span.comment {
+	font-style: italic;
+}
+
+/* ---- Diagrams ------------------------------------------------------------------------- */
+
+/* Graphviz draws black on white, inside iframes that CSS cannot style: inverting the colours
+   gives light on dark, and turning the hue back keeps the blue arrows blue. */
+div.dynheader {
+	color: var(--sakura);
+	margin-top: 10px;
+}
+
+div.dyncontent img, div.center img, div.center iframe, iframe.dotgraph, object.dotgraph, img.dotgraph {
+	filter: invert(0.9) hue-rotate(180deg);
+	/* the white page of the diagram becomes near black: lighten lets the page show through */
+	mix-blend-mode: lighten;
+	border-radius: var(--radius);
+}
+
+/* ---- Index pages (Classes, Files) ----------------------------------------------------- */
+
+.directory tr.odd {
+	background-color: var(--ink-2);
+}
+
+.directory tr.even {
+	background-color: transparent;
+}
+
+.directory td.desc {
+	color: var(--text-muted);
+}
+
+/* ---- Footer --------------------------------------------------------------------------- */
+
+#nav-path ul {
+	background: var(--ink-2);
+}
+
+.navpath li.footer, address.footer {
+	color: var(--text-faint);
+}
