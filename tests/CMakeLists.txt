@@ -13,6 +13,10 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(lattice_tests
     Logging/LoggerTests.cpp
+    Math/MathsGeneralTests.cpp
+    Math/MatrixTests.cpp
+    Math/QuaternionTests.cpp
+    Math/VectorTests.cpp
 )
 target_link_libraries(lattice_tests PRIVATE
     Lattice::Core
