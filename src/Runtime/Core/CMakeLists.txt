@@ -11,6 +11,10 @@ lattice_add_module(Core
         Public/include/Logging/Logger.h
         Public/include/Logging/Sink/ConsoleSink.h
         Public/include/Logging/Sink/Sink.h
+        Public/include/Math/MathsGeneral.h
+        Public/include/Math/Matrix.h
+        Public/include/Math/Quaternion.h
+        Public/include/Math/Vector.h
 )
 
 # Public: every module that links to Core sees it.
