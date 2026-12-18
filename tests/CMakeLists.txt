@@ -15,6 +15,7 @@ add_executable(lattice_tests
     Core/ClockTests.cpp
     Core/FixedStepperTests.cpp
     Core/TimeTests.cpp
+    Engine/ApplicationTests.cpp
     Geometry/AABBTests.cpp
     Geometry/CapsuleTests.cpp
     Geometry/ClosestPointTests.cpp
@@ -49,6 +50,7 @@ add_executable(lattice_tests
 )
 target_link_libraries(lattice_tests PRIVATE
     Lattice::Core
+    Lattice::Engine
     Lattice::Geometry
     Lattice::Platform
     Lattice::Scene

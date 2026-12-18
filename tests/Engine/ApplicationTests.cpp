@@ -1,0 +1,340 @@
+#include <gtest/gtest.h>
+
+#include <chrono>
+#include <cstddef>
+#include <functional>
+#include <string>
+#include <type_traits>
+#include <variant>
+#include <vector>
+
+#include "Engine/Application.h"
+#include "Platform/Event.h"
+#include "Platform/Key.h"
+#include "Platform/Window.h"
+#include "Scene/Component.h"
+#include "Scene/Node.h"
+#include "Scene/Scene.h"
+#include "Time/Time.h"
+
+// The test posts WM_CLOSE to the window: only the test includes <windows.h>, never the engine.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+
+// ADR-0013, section 7 and 8, and the amendment for step 4: lattice::engine::Application.
+// Every application here has a hidden window (WindowDesc::visible = false) and quits by itself
+// after a given number of frames, counted in onRender (a hidden window is not minimized, so
+// onRender runs every frame).
+
+namespace {
+	using lattice::core::Time;
+	using lattice::engine::Application;
+	using lattice::engine::ApplicationDesc;
+	using lattice::platform::Event;
+	using lattice::platform::Key;
+	using lattice::platform::WindowClosed;
+	using lattice::platform::WindowDesc;
+	using lattice::scene::Component;
+
+	ApplicationDesc hidden()
+	{
+		ApplicationDesc desc;
+		desc.window.title = "Lattice test";
+		desc.window.width = 320;
+		desc.window.height = 240;
+		desc.window.visible = false;
+		return desc;
+	}
+
+	// Records what the application calls, and quits after quitAfter frames (0: from onStartup).
+	class TestApp : public Application {
+	public:
+		TestApp(const ApplicationDesc& desc, int quitAfter) : Application(desc), _quitAfter(quitAfter) {}
+
+		std::vector<std::string> calls;		// "startup", "shutdown"
+		std::vector<float> alphas;			// one per onRender
+		std::vector<Event> events;			// every onEvent
+		std::function<void(TestApp&)> atStartup;	// runs in onStartup, before a quit from there
+
+		[[nodiscard]] int renders() const { return static_cast<int>(alphas.size()); }
+
+	protected:
+		void onStartup() override
+		{
+			calls.emplace_back("startup");
+			if (atStartup)
+				atStartup(*this);
+			if (_quitAfter == 0)
+				requestQuit();
+		}
+
+		void onShutdown() override { calls.emplace_back("shutdown"); }
+
+		void onEvent(const Event& event) override { events.push_back(event); }
+
+		void onRender(float alpha) override
+		{
+			alphas.push_back(alpha);
+			if (renders() >= _quitAfter)
+				requestQuit();
+		}
+
+	private:
+		int _quitAfter;
+	};
+
+	// Counts the scene's update and fixedUpdate calls, and keeps the last step it was given.
+	class Counter : public Component {
+	public:
+		int updates = 0;
+		int fixedUpdates = 0;
+		float lastFixedDeltaTime = 0.0f;
+
+		void update(float /*deltaTime*/) override { ++updates; }
+		void fixedUpdate(float fixedDeltaTime) override
+		{
+			++fixedUpdates;
+			lastFixedDeltaTime = fixedDeltaTime;
+		}
+	};
+}
+
+// =============================================================================================
+// ApplicationDesc
+// =============================================================================================
+
+TEST(EngineApplicationDesc, Defaults)
+{
+	const ApplicationDesc desc;
+	EXPECT_EQ(desc.window.title, WindowDesc{}.title);
+	EXPECT_EQ(desc.window.width, WindowDesc{}.width);
+	EXPECT_EQ(desc.window.height, WindowDesc{}.height);
+	EXPECT_DOUBLE_EQ(desc.fixedTimeStep, 1.0 / 50.0);
+	EXPECT_EQ(desc.maxFixedStepsPerFrame, 5);
+	EXPECT_DOUBLE_EQ(desc.maxFrameTime, 0.25);
+	EXPECT_EQ(desc.targetFrameRate, 0);
+}
+
+// =============================================================================================
+// Construction
+// =============================================================================================
+
+TEST(EngineApplication, IsNeitherCopyableNorMovable)
+{
+	// It owns the window, and the window gave its address to Windows.
+	EXPECT_FALSE(std::is_copy_constructible_v<Application>);
+	EXPECT_FALSE(std::is_copy_assignable_v<Application>);
+	EXPECT_FALSE(std::is_move_constructible_v<Application>);
+	EXPECT_FALSE(std::is_move_assignable_v<Application>);
+}
+
+TEST(EngineApplication, CreatesTheWindowItWasAskedFor)
+{
+	TestApp app(hidden(), 1);
+	EXPECT_EQ(app.window().width(), 320u);
+	EXPECT_EQ(app.window().height(), 240u);
+}
+
+TEST(EngineApplication, TimeBeforeTheFirstFrame)
+{
+	ApplicationDesc desc = hidden();
+	desc.fixedTimeStep = 1.0 / 60.0;
+	const TestApp app(desc, 1);
+
+	const Time& time = app.time();
+	EXPECT_EQ(time.frameCount, 0u);
+	EXPECT_EQ(time.deltaTime, 0.0f);
+	EXPECT_EQ(time.elapsed, 0.0);
+	EXPECT_EQ(time.fixedAlpha, 0.0f);
+	EXPECT_FLOAT_EQ(time.fixedDeltaTime, static_cast<float>(1.0 / 60.0));
+}
+
+TEST(EngineApplication, NoKeyIsDownBeforeTheFirstFrame)
+{
+	const TestApp app(hidden(), 1);
+	EXPECT_FALSE(app.input().isKeyDown(Key::Space));
+}
+
+// =============================================================================================
+// run
+// =============================================================================================
+
+TEST(EngineApplicationRun, ReturnsZero)
+{
+	TestApp app(hidden(), 3);
+	EXPECT_EQ(app.run(), 0);
+}
+
+TEST(EngineApplicationRun, StartsUpAndShutsDownOnceInOrder)
+{
+	TestApp app(hidden(), 3);
+	(void)app.run();
+	EXPECT_EQ(app.calls, (std::vector<std::string>{ "startup", "shutdown" }));
+}
+
+TEST(EngineApplicationRun, RunsUntilAQuitIsRequested)
+{
+	// requestQuit() in the 5th onRender: that frame ends, no 6th one.
+	TestApp app(hidden(), 5);
+	(void)app.run();
+	EXPECT_EQ(app.renders(), 5);
+	EXPECT_EQ(app.time().frameCount, 5u);
+}
+
+TEST(EngineApplicationRun, AQuitFromStartupRunsNoFrame)
+{
+	TestApp app(hidden(), 0);
+	EXPECT_EQ(app.run(), 0);
+	EXPECT_EQ(app.renders(), 0);
+	EXPECT_EQ(app.time().frameCount, 0u);
+	EXPECT_EQ(app.calls, (std::vector<std::string>{ "startup", "shutdown" }));
+}
+
+TEST(EngineApplicationRun, TheSceneExistsAtStartup)
+{
+	TestApp app(hidden(), 1);
+	std::size_t before = 0;
+	app.atStartup = [&before](TestApp& self) {
+		before = self.scene().nodeCount();
+		(void)self.scene().createNode("level");
+	};
+	(void)app.run();
+	EXPECT_GE(before, 1u);	// the root
+	EXPECT_EQ(app.scene().nodeCount(), before + 1);
+}
+
+// =============================================================================================
+// Time
+// =============================================================================================
+
+TEST(EngineApplicationTime, AfterSomeFrames)
+{
+	TestApp app(hidden(), 4);
+	(void)app.run();
+
+	const Time& time = app.time();
+	EXPECT_EQ(time.frameCount, 4u);
+	EXPECT_GE(time.deltaTime, 0.0f);
+	EXPECT_LE(time.deltaTime, 0.25f);
+	EXPECT_GE(time.elapsed, static_cast<double>(time.deltaTime));
+	EXPECT_GE(time.fixedAlpha, 0.0f);
+	EXPECT_LT(time.fixedAlpha, 1.0f);
+}
+
+TEST(EngineApplicationTime, OnRenderGetsTheAlphaOfTheFrame)
+{
+	TestApp app(hidden(), 4);
+	(void)app.run();
+
+	ASSERT_EQ(app.alphas.size(), 4u);
+	for (const float alpha : app.alphas) {
+		EXPECT_GE(alpha, 0.0f);
+		EXPECT_LT(alpha, 1.0f);
+	}
+	EXPECT_EQ(app.alphas.back(), app.time().fixedAlpha);
+}
+
+TEST(EngineApplicationTime, DeltaTimeIsClampedAndElapsedSumsTheClampedDeltas)
+{
+	// Frames of 10 ms at least (the limiter), clamped to 1 ms: the game's time moves 1 ms per frame.
+	// The first frame starts when the clock is reset, after onStartup: it may be shorter.
+	ApplicationDesc desc = hidden();
+	desc.targetFrameRate = 100;
+	desc.maxFrameTime = 0.001;
+	TestApp app(desc, 5);
+	(void)app.run();
+
+	EXPECT_FLOAT_EQ(app.time().deltaTime, 0.001f);
+	EXPECT_GE(app.time().elapsed, 4 * 0.001 - 1e-9);
+	EXPECT_LE(app.time().elapsed, 5 * 0.001 + 1e-9);
+}
+
+// =============================================================================================
+// The scene's updates
+// =============================================================================================
+
+TEST(EngineApplicationScene, UpdatesTheSceneOncePerFrame)
+{
+	TestApp app(hidden(), 6);
+	Counter* counter = nullptr;
+	app.atStartup = [&counter](TestApp& self) {
+		counter = &self.scene().createNode("counter").addComponent<Counter>();
+	};
+	(void)app.run();
+
+	ASSERT_NE(counter, nullptr);
+	EXPECT_EQ(counter->updates, 6);
+}
+
+TEST(EngineApplicationScene, FixedStepsFollowTheTimeAndAreCapped)
+{
+	// Steps of 1 ms, frames of 10 ms at least (the limiter): 10 steps would fit in a frame, the
+	// cap allows 5. The first frame may be shorter (it starts after onStartup): 0 to 5 steps.
+	ApplicationDesc desc = hidden();
+	desc.fixedTimeStep = 0.001;
+	desc.maxFixedStepsPerFrame = 5;
+	desc.targetFrameRate = 100;
+	constexpr int frames = 4;
+	TestApp app(desc, frames);
+	Counter* counter = nullptr;
+	app.atStartup = [&counter](TestApp& self) {
+		counter = &self.scene().createNode("counter").addComponent<Counter>();
+	};
+	(void)app.run();
+
+	ASSERT_NE(counter, nullptr);
+	EXPECT_GE(counter->fixedUpdates, 5 * (frames - 1));
+	EXPECT_LE(counter->fixedUpdates, 5 * frames);
+	EXPECT_FLOAT_EQ(counter->lastFixedDeltaTime, 0.001f);
+	EXPECT_FLOAT_EQ(app.time().fixedDeltaTime, 0.001f);
+}
+
+// =============================================================================================
+// Frame limiter
+// =============================================================================================
+
+TEST(EngineApplicationLimiter, SlowsTheLoopDown)
+{
+	// 50 frames per second: 6 frames take 100 ms at least (120 ms, minus the first one's sleep).
+	ApplicationDesc desc = hidden();
+	desc.targetFrameRate = 50;
+	TestApp app(desc, 6);
+
+	const auto start = std::chrono::steady_clock::now();
+	(void)app.run();
+	const auto duration = std::chrono::steady_clock::now() - start;
+
+	EXPECT_GE(duration, std::chrono::milliseconds(100));
+}
+
+// =============================================================================================
+// Events
+// =============================================================================================
+
+TEST(EngineApplicationEvents, ClosingTheWindowQuits)
+{
+	// The close button or Alt+F4: Windows posts WM_CLOSE. The frame that reads it is the last.
+	TestApp app(hidden(), 1000);
+	app.atStartup = [](TestApp& self) {
+		const auto hwnd = static_cast<HWND>(self.window().nativeHandle().hwnd);
+		PostMessageW(hwnd, WM_CLOSE, 0, 0);
+	};
+	EXPECT_EQ(app.run(), 0);
+	EXPECT_EQ(app.renders(), 1);
+}
+
+TEST(EngineApplicationEvents, OnEventReceivesTheEvents)
+{
+	TestApp app(hidden(), 1000);
+	app.atStartup = [](TestApp& self) {
+		const auto hwnd = static_cast<HWND>(self.window().nativeHandle().hwnd);
+		PostMessageW(hwnd, WM_CLOSE, 0, 0);
+	};
+	(void)app.run();
+
+	bool closed = false;
+	for (const Event& event : app.events)
+		closed = closed || std::holds_alternative<WindowClosed>(event);
+	EXPECT_TRUE(closed);
+}
