@@ -38,10 +38,15 @@ add_executable(lattice_tests
     Math/MatrixTests.cpp
     Math/QuaternionTests.cpp
     Math/VectorTests.cpp
+    Scene/ComponentTests.cpp
+    Scene/SceneTests.cpp
+    Scene/TransformTests.cpp
+    Scene/UpdateTests.cpp
 )
 target_link_libraries(lattice_tests PRIVATE
     Lattice::Core
     Lattice::Geometry
+    Lattice::Scene
     GTest::gtest_main
     lattice_warnings
 )
