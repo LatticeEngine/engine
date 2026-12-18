@@ -38,6 +38,10 @@ add_executable(lattice_tests
     Math/MatrixTests.cpp
     Math/QuaternionTests.cpp
     Math/VectorTests.cpp
+    Platform/EventTests.cpp
+    Platform/InputTests.cpp
+    Platform/Win32InputTests.cpp
+    Platform/WindowTests.cpp
     Scene/ComponentTests.cpp
     Scene/SceneTests.cpp
     Scene/TransformTests.cpp
@@ -46,6 +50,7 @@ add_executable(lattice_tests
 target_link_libraries(lattice_tests PRIVATE
     Lattice::Core
     Lattice::Geometry
+    Lattice::Platform
     Lattice::Scene
     GTest::gtest_main
     lattice_warnings
