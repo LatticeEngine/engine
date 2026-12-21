@@ -1,0 +1,103 @@
+#pragma once
+
+/// @file
+/// The Direct3D 12 device: adapter, device, graphics queue and fence (ADR-0016, step 2).
+
+#include <string>
+#include <string_view>
+#include <memory>
+#include <cstdint>
+#include <array>
+
+// DirectX includes
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+
+#include "RHI/Device.h"
+#include "RHI/Handle.h"
+#include "RHI/Pool.h"
+#include "D3D12/Texture.h"
+
+namespace lattice::d3d12 {
+	/// The RHI device of the Direct3D 12 backend. Created by createDevice() through create(),
+	/// never directly.
+	///
+	/// Runs on the most powerful hardware adapter that supports feature level 12_0. In debug
+	/// builds, the D3D12 debug layer is on (ADR-0016, section 7).
+	class Device final : public rhi::Device
+	{
+	public:
+		/// Creates and initializes the device: debug layer, adapter, device, queue, fence.
+		/// nullptr if one of these steps fails; the reason is in the log.
+		[[nodiscard]] static std::unique_ptr<Device> create();
+		/// Waits for the GPU to finish its work, then releases everything.
+		~Device() override;
+
+		/// Always rhi::Backend::D3D12.
+		[[nodiscard]] rhi::Backend backend() const noexcept override;
+		/// The name of the adapter, from its DXGI description.
+		[[nodiscard]] std::string_view adapterName() const noexcept override;
+		/// A flip-model swap chain on the window, presented by the direct queue. nullptr on failure.
+		[[nodiscard]] std::unique_ptr<rhi::SwapChain> createSwapChain(platform::Window& window) override;
+		/// Signals the fence on the queue and waits until the GPU reaches it.
+		void waitIdle() override;
+
+		// The textures of the backend, found by their handle. Not part of rhi::Device: only the
+		// D3D12 swap chain and command list use them.
+
+		/// Keeps texture in the pool and returns its handle.
+		rhi::TextureHandle addTexture(Texture texture);
+		/// Removes the texture of handle from the pool, which releases its resource. The GPU must no
+		/// longer use it.
+		void removeTexture(rhi::TextureHandle handle);
+		/// The texture of handle, or nullptr if the handle is null or stale.
+		[[nodiscard]] Texture* texture(rhi::TextureHandle handle);
+
+		/// The D3D12 device itself, for the swap chain and the command list to create their objects.
+		[[nodiscard]] ID3D12Device& nativeDevice() const noexcept;
+
+		/// A d3d12::CommandList with one allocator per frame in flight.
+		[[nodiscard]] std::unique_ptr<rhi::CommandList> createCommandList() override;
+		/// Waits for the fence value noted at the end of the last frame of this slot.
+		void beginFrame() override;
+		/// Executes list on the direct queue. list must be a d3d12::CommandList.
+		void submit(rhi::CommandList& list) override;
+		/// Signals the fence on the queue, notes the value for this slot, moves to the next slot.
+		void endFrame() override;
+
+		/// The slot of the current frame, from 0 to rhi::kFramesInFlight - 1. The command list
+		/// records into the allocator of this slot.
+		[[nodiscard]] std::uint32_t frameIndex() const noexcept;
+	private:
+		Device() = default;
+
+		// The steps of create(), in this order. Each one returns false on failure.
+		bool enableDebugLayer();	// debug builds only; must come before createDevice()
+		bool pickAdapter();			// fills _factory, _adapter and _adapterName
+		bool createDevice();
+		bool createQueue();			// the direct (graphics) queue
+		bool createFence();			// the fence and the event to wait on it
+
+		// Blocks until _fence reaches value: at once if the GPU is already there.
+		void waitForFence(std::uint64_t value);
+
+		// Declared in creation order: members are destroyed in reverse, so the fence and the
+		// queue go before the device that created them.
+		Microsoft::WRL::ComPtr<IDXGIFactory6> _factory;
+		Microsoft::WRL::ComPtr<IDXGIAdapter1> _adapter;
+		Microsoft::WRL::ComPtr<ID3D12Device> _device;
+		Microsoft::WRL::ComPtr<ID3D12CommandQueue> _queue;
+		Microsoft::WRL::ComPtr<ID3D12Fence> _fence;
+		std::uint64_t _fenceValue{ 0 };		// last value signalled on _queue
+		HANDLE _fenceEvent{ nullptr };		// set by the fence when it reaches a value
+		std::string _adapterName;
+		// The fence value signalled at the end of the last frame that used each slot; 0: nothing
+		// to wait for.
+		std::array<std::uint64_t, rhi::kFramesInFlight> _frameFenceValues{};
+		std::uint32_t _frameIndex{ 0 };		// the slot of the current frame
+
+		// Last: destroyed first, so its resources go before the device that created them.
+		rhi::Pool<rhi::TextureTag, Texture> _textures;
+	};
+}

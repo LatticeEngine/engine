@@ -15,6 +15,9 @@ add_executable(lattice_tests
     Core/ClockTests.cpp
     Core/FixedStepperTests.cpp
     Core/TimeTests.cpp
+    D3D12RHI/DeviceTests.cpp
+    D3D12RHI/SwapChainTests.cpp
+    D3D12RHI/FrameTests.cpp
     Engine/ApplicationTests.cpp
     Geometry/AABBTests.cpp
     Geometry/CapsuleTests.cpp
@@ -43,6 +46,8 @@ add_executable(lattice_tests
     Platform/InputTests.cpp
     Platform/Win32InputTests.cpp
     Platform/WindowTests.cpp
+    RHI/CreateDeviceTests.cpp
+    RHI/PoolTests.cpp
     Scene/ComponentTests.cpp
     Scene/SceneTests.cpp
     Scene/TransformTests.cpp
@@ -53,6 +58,8 @@ target_link_libraries(lattice_tests PRIVATE
     Lattice::Engine
     Lattice::Geometry
     Lattice::Platform
+    Lattice::RHI
+    Lattice::D3D12RHI
     Lattice::Scene
     GTest::gtest_main
     lattice_warnings
