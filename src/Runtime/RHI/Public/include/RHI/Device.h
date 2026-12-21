@@ -1,0 +1,69 @@
+#pragma once
+
+/// @file
+/// Device: the GPU the engine draws with, behind one interface for every backend (ADR-0016).
+
+#include <cstdint>
+#include <string_view>
+#include <memory>
+
+#include "RHI/Backend.h"
+#include "RHI/CommandList.h"
+
+namespace lattice::platform {
+	class Window;
+}
+
+namespace lattice::rhi {
+	/// How many frames the CPU may record ahead of the GPU: it records frame N + 1 while the GPU
+	/// runs frame N (ADR-0016, section 3). Everything that changes every frame exists this many
+	/// times.
+	inline constexpr std::uint32_t kFramesInFlight = 2;
+
+	class SwapChain;
+
+	/// The GPU, as the engine sees it. Each backend derives from it (D3D12Device first) and the
+	/// engine only ever holds a Device, created by createDevice() (ADR-0016, sections 4 and 5).
+	///
+	/// The device owns the GPU objects, so it cannot be copied. Only a backend can construct one.
+	class Device {
+	public:
+		/// Releases the backend's objects. Virtual: a backend's device is destroyed through a Device.
+		virtual ~Device() = default;
+
+		Device(const Device&) = delete;
+		void operator=(const Device&) = delete;
+
+
+		/// The backend this device runs on.
+		[[nodiscard]] virtual Backend backend() const noexcept  = 0;
+		/// The name of the GPU the device was created on, as the driver gives it. The view stays
+		/// valid as long as the device lives.
+		[[nodiscard]] virtual std::string_view adapterName()  const noexcept = 0;
+
+		/// Creates the swap chain of window, the images it shows (ADR-0016, step 3). nullptr if it
+		/// fails; the reason is in the log. A file that destroys the result includes RHI/SwapChain.h.
+		[[nodiscard]] virtual std::unique_ptr<SwapChain> createSwapChain(platform::Window& window) = 0;
+
+		/// Blocks until the GPU has finished all the work sent to it. Call it before destroying or
+		/// resizing a swap chain: its images may still be in use by a pending present (ADR-0016,
+		/// section 6).
+		virtual void waitIdle() = 0;
+
+		/// Creates a command list, closed. nullptr if it fails; the reason is in the log.
+		[[nodiscard]] virtual std::unique_ptr<CommandList> createCommandList() = 0;
+
+		// A frame: beginFrame(), record (CommandList::begin ... end), submit(), present, endFrame().
+
+		/// Starts a frame: waits until the GPU has finished the frame that used the same slot,
+		/// kFramesInFlight frames ago, so that its per-frame objects can be reused.
+		virtual void beginFrame() = 0;
+		/// Sends a closed command list to the GPU. It runs after the lists submitted before it.
+		virtual void submit(CommandList& list) = 0;
+		/// Ends the frame: marks on the GPU queue where it ends, then moves to the next slot.
+		virtual void endFrame() = 0;
+	protected:
+		/// Only backends construct a device.
+		Device() = default;
+	};
+}

@@ -7,6 +7,7 @@
 
 #include "Logging/Logger.h"
 #include "Platform/Platform.h"
+#include "RHI/CreateDevice.h"
 
 namespace lattice::engine {
 	Application::Application(const ApplicationDesc& desc)
@@ -16,15 +17,39 @@ namespace lattice::engine {
 	{
 		_time.fixedDeltaTime = static_cast<float>(desc.fixedTimeStep);
 
-		if (!_window)
+		// Each step needs the one before: the first failure stops, and run() returns 1.
+		if (!_window) {
 			LATTICE_LOG_ERROR(Core, "Application: the window could not be created");
+			return;
+		}
+
+		// createDevice logs why it fails.
+		_device = rhi::createDevice(desc.backend, *_window);
+		if (!_device)
+			return;
+
+		_swapChain = _device->createSwapChain(*_window);
+		if (!_swapChain) {
+			LATTICE_LOG_ERROR(Renderer, "Application: the swap chain could not be created");
+			return;
+		}
+
+		_commandList = _device->createCommandList();
+		if (!_commandList)
+			LATTICE_LOG_ERROR(Renderer, "Application: the command list could not be created");
 	}
 
-	Application::~Application() = default;
-
-	int Application::run() 
+	Application::~Application()
 	{
-		if (!_window)
+		// The GPU may still run the last frames: the list and the swap chain must not go before.
+		if (_device)
+			_device->waitIdle();
+	}
+
+	int Application::run()
+	{
+		// The list is created last: if it exists, everything before it does.
+		if (!_window || !_commandList)
 			return 1;
 
 		onStartup();
@@ -65,6 +90,16 @@ namespace lattice::engine {
 		return _scene;
 	}
 
+	[[nodiscard]] rhi::Device& Application::device() noexcept
+	{
+		return *_device;
+	}
+
+	[[nodiscard]] rhi::CommandList& Application::commandList() noexcept
+	{
+		return *_commandList;
+	}
+
 	void Application::runFrame()
 	{
 		// When the frame began, for the frame limiter at the end.
@@ -74,6 +109,12 @@ namespace lattice::engine {
 		_input.beginFrame();
 		for (const platform::Event& event : platform::pumpEvents()) {
 			_input.apply(event);
+			// The images follow the window, before the game hears of it. The GPU must no longer
+			// use them (ADR-0016, section 6). resize() ignores 0 x 0 (minimized).
+			if (const auto* resized = std::get_if<platform::WindowResized>(&event)) {
+				_device->waitIdle();
+				_swapChain->resize(resized->width, resized->height);
+			}
 			onEvent(event);
 			if (std::holds_alternative<platform::WindowClosed>(event))
 				requestQuit();
@@ -105,7 +146,7 @@ namespace lattice::engine {
 
 		// 5. Render. Not while minimized: nothing to see, but the game keeps running.
 		if (!_window->isMinimized())
-			onRender(_time.fixedAlpha);
+			renderFrame();
 
 		// 6. Frame limiter: sleep the rest of the frame, so that an empty window does not use a
 		//    whole core. Coarse (Windows' sleep is about 1 ms): the swap chain's vsync will pace
@@ -115,5 +156,26 @@ namespace lattice::engine {
 			std::this_thread::sleep_until(frameStart
 				+ std::chrono::duration_cast<std::chrono::steady_clock::duration>(frameDuration));
 		}
+	}
+
+	void Application::renderFrame()
+	{
+		// Waits for the GPU to finish the frame that used this slot, two frames ago.
+		_device->beginFrame();
+
+		// The back buffer goes from the screen to drawing, is cleared, then the game draws.
+		const rhi::TextureHandle backBuffer = _swapChain->currentBackBuffer();
+		_commandList->begin();
+		_commandList->barrier(backBuffer, rhi::ResourceState::Present, rhi::ResourceState::RenderTarget);
+		_commandList->clearRenderTarget(backBuffer, _desc.clearColor);
+
+		onRender(_time.fixedAlpha);
+
+		// Back to the screen, then sent to the GPU and shown at the next refresh.
+		_commandList->barrier(backBuffer, rhi::ResourceState::RenderTarget, rhi::ResourceState::Present);
+		_commandList->end();
+		_device->submit(*_commandList);
+		_swapChain->present();
+		_device->endFrame();
 	}
 }

@@ -1,0 +1,26 @@
+# RHI: the Render Hardware Interface (ADR-0016): handles and their pools, the abstract device,
+# createDevice.
+lattice_add_module(RHI
+    SOURCES
+        Private/source/RHI/CreateDevice.cpp
+    HEADERS
+        Public/include/RHI/Backend.h
+        Public/include/RHI/Handle.h
+        Public/include/RHI/Pool.h
+        Public/include/RHI/Device.h
+        Public/include/RHI/CreateDevice.h
+        Public/include/RHI/SwapChain.h
+        Public/include/RHI/CommandList.h
+    # Core is public: CommandList.h takes a math::Vec4 colour.
+    PUBLIC_DEPS
+        Lattice::Core
+        Lattice::Platform
+)
+
+# createDevice is the only code that knows the backends: RHI links them privately, and each one
+# defines LATTICE_RHI_<NAME> so that CreateDevice.cpp compiles its case (ADR-0016, section 5).
+# The backends depend on RHI in turn: CMake allows this cycle between static libraries.
+if(WIN32)
+    target_link_libraries(lattice_rhi PRIVATE Lattice::D3D12RHI)
+    target_compile_definitions(lattice_rhi PRIVATE LATTICE_RHI_D3D12)
+endif()

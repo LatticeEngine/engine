@@ -1,10 +1,12 @@
 #pragma once
 
 /// @file
-/// Application: the window, the main loop and the scene, put together (ADR-0013, step 4).
+/// Application: the window, the GPU, the main loop and the scene, put together (ADR-0013, step 4;
+/// ADR-0016, section 6).
 
 #include <memory>
 
+#include "Math/Vector.h"
 #include "Platform/Event.h"
 #include "Platform/Input.h"
 #include "Platform/Window.h"
@@ -12,6 +14,11 @@
 #include "Time/Clock.h"
 #include "Time/FixedStepper.h"
 #include "Time/Time.h"
+
+#include "RHI/Backend.h"
+#include "RHI/CommandList.h"
+#include "RHI/Device.h"
+#include "RHI/SwapChain.h"
 
 namespace lattice::engine {
 	/// How an Application starts: its window and the settings of its main loop.
@@ -22,6 +29,8 @@ namespace lattice::engine {
 		int maxFixedStepsPerFrame = 5;		///< fixed steps run at most per frame; the time left over is dropped
 		double maxFrameTime = 0.25;		///< seconds; a longer frame (breakpoint, window drag) counts as this
 		int targetFrameRate = 0;		///< frames per second the loop sleeps to keep; 0 for no limit
+		rhi::Backend backend = rhi::Backend::Auto;	///< the graphics API; Auto: the OS's default
+		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };	///< the background: red, green, blue, alpha, from 0 to 1
 	};
 
 	/// The base of a game: derive from it, override the hooks, call run().
@@ -30,8 +39,11 @@ namespace lattice::engine {
 	/// Not copyable nor movable: it owns the window and the scene, which cannot move.
 	class Application {
 	public:
-		/// Creates the window. If that fails, an error is logged and run() returns 1.
+		/// Creates the window, then the device, the swap chain of the window and the command list
+		/// of the frames. If one fails, an error is logged and run() returns 1.
 		explicit Application(const ApplicationDesc& desc);
+		/// Waits for the GPU, then destroys the command list, the swap chain, the device and the
+		/// window, in this order.
 		virtual ~Application();
 
 		Application(const Application&) = delete;
@@ -40,7 +52,7 @@ namespace lattice::engine {
 		Application& operator=(Application&&) = delete;
 
 		/// Runs onStartup, the frames until a quit is requested, then onShutdown.
-		/// @return 0, or 1 when the window could not be created (no hook is called then).
+		/// @return 0, or 1 when the window or the GPU could not be set up (no hook is called then).
 		int run();
 		/// Ends the loop after the current frame. Closing the window requests it too.
 		void requestQuit() noexcept;
@@ -54,6 +66,12 @@ namespace lattice::engine {
 		/// The scene the loop updates.
 		[[nodiscard]] scene::Scene& scene() noexcept;
 
+		/// The GPU, to create resources. Only valid when run() can start (see run()).
+		[[nodiscard]] rhi::Device& device() noexcept;
+		/// The command list of the frame. Open during onRender(): the back buffer is then a render
+		/// target, already cleared to clearColor. Record into it, do not begin() nor end() it.
+		[[nodiscard]] rhi::CommandList& commandList() noexcept;
+
 	protected:
 		/// After the window and the scene exist, before the first frame: build the level.
 		virtual void onStartup() {}
@@ -61,15 +79,21 @@ namespace lattice::engine {
 		virtual void onShutdown() {}
 		/// Every event of the frame, after the input took it into account.
 		virtual void onEvent([[maybe_unused]] const platform::Event& event) {}
-		/// Draws the frame. alpha: position between the last two fixed steps, in [0, 1).
-		/// Not called while the window is minimized.
+		/// Draws the frame into commandList(). alpha: position between the last two fixed steps,
+		/// in [0, 1). Not called while the window is minimized.
 		virtual void onRender([[maybe_unused]] float alpha) {}
 
 	private:
 		void runFrame();
+		// Step 5 of a frame: beginFrame, clear, onRender, submit, present, endFrame.
+		void renderFrame();
 
 		ApplicationDesc _desc;
+		// Destroyed in reverse: the list, the swap chain, the device, then the window they use.
 		std::unique_ptr<platform::Window> _window;
+		std::unique_ptr<rhi::Device> _device;
+		std::unique_ptr<rhi::SwapChain> _swapChain;
+		std::unique_ptr<rhi::CommandList> _commandList;
 		platform::Input _input;
 		core::Time _time;
 		core::Clock _clock;

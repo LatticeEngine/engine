@@ -18,8 +18,13 @@
 #include "Time/Time.h"
 
 // The test posts WM_CLOSE to the window: only the test includes <windows.h>, never the engine.
+// (The D3D12 tests in the same executable already get both macros from D3D12RHI.)
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 
 // ADR-0013, section 7 and 8, and the amendment for step 4: lattice::engine::Application.

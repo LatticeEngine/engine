@@ -69,6 +69,7 @@ int main()
 {
 	lattice::engine::ApplicationDesc desc;
 	desc.window.title = "Lattice Sandbox";
+	desc.clearColor = { 0.1f, 0.2f, 0.6f, 1.0f };	// a blue background (ADR-0016, step 3)
 
 	SandboxApp app(desc);
 	return app.run();
