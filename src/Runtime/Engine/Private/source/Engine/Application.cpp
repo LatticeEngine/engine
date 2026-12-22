@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <thread>
 #include <variant>
 
@@ -100,6 +101,11 @@ namespace lattice::engine {
 		return *_commandList;
 	}
 
+	[[nodiscard]] rhi::SwapChain& Application::swapChain() noexcept
+	{
+		return *_swapChain;
+	}
+
 	void Application::runFrame()
 	{
 		// When the frame began, for the frame limiter at the end.
@@ -168,6 +174,14 @@ namespace lattice::engine {
 		_commandList->begin();
 		_commandList->barrier(backBuffer, rhi::ResourceState::Present, rhi::ResourceState::RenderTarget);
 		_commandList->clearRenderTarget(backBuffer, _desc.clearColor);
+
+		// The game draws into the whole back buffer. Its size is read every frame: the viewport
+		// follows the window when it is resized.
+		const std::uint32_t width = _swapChain->width();
+		const std::uint32_t height = _swapChain->height();
+		_commandList->setRenderTarget(backBuffer);
+		_commandList->setViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height) });
+		_commandList->setScissor({ 0, 0, width, height });
 
 		onRender(_time.fixedAlpha);
 

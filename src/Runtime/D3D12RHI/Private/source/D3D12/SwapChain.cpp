@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "D3D12/Device.h"
+#include "D3D12/Format.h"
 #include "Logging/Logger.h"
 
 namespace lattice::d3d12 {
@@ -11,7 +12,7 @@ namespace lattice::d3d12 {
 		DXGI_SWAP_CHAIN_DESC1 desc{};
 		desc.Width = width;
 		desc.Height = height;
-		desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+		desc.Format = toDxgi(kFormat);
 		desc.SampleDesc.Count = 1;
 		desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
 		desc.BufferCount = kBufferCount;

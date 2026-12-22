@@ -1,0 +1,24 @@
+#pragma once
+
+/// @file
+/// The RHI's formats as Direct3D 12 names them. Private: only the backend's sources convert.
+
+#include <dxgiformat.h>
+
+#include "RHI/Format.h"
+
+namespace lattice::d3d12 {
+	/// The DXGI_FORMAT of an rhi::Format. inline: defined in a header that several .cpp files
+	/// include, it must not be one definition per file.
+	[[nodiscard]] inline DXGI_FORMAT toDxgi(rhi::Format format) noexcept
+	{
+		switch (format) {
+		case rhi::Format::Unknown:     return DXGI_FORMAT_UNKNOWN;
+		case rhi::Format::RGBA8Unorm:  return DXGI_FORMAT_R8G8B8A8_UNORM;
+		case rhi::Format::RG32Float:   return DXGI_FORMAT_R32G32_FLOAT;
+		case rhi::Format::RGB32Float:  return DXGI_FORMAT_R32G32B32_FLOAT;
+		case rhi::Format::RGBA32Float: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+		}
+		return DXGI_FORMAT_UNKNOWN;
+	}
+}

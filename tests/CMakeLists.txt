@@ -15,7 +15,10 @@ add_executable(lattice_tests
     Core/ClockTests.cpp
     Core/FixedStepperTests.cpp
     Core/TimeTests.cpp
+    D3D12RHI/BufferTests.cpp
     D3D12RHI/DeviceTests.cpp
+    D3D12RHI/DrawTests.cpp
+    D3D12RHI/PipelineTests.cpp
     D3D12RHI/SwapChainTests.cpp
     D3D12RHI/FrameTests.cpp
     Engine/ApplicationTests.cpp

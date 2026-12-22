@@ -8,6 +8,7 @@
 #include <memory>
 #include <cstdint>
 #include <array>
+#include <vector>
 
 // DirectX includes
 #include <d3d12.h>
@@ -17,6 +18,8 @@
 #include "RHI/Device.h"
 #include "RHI/Handle.h"
 #include "RHI/Pool.h"
+#include "D3D12/Buffer.h"
+#include "D3D12/Pipeline.h"
 #include "D3D12/Texture.h"
 
 namespace lattice::d3d12 {
@@ -69,7 +72,32 @@ namespace lattice::d3d12 {
 		/// The slot of the current frame, from 0 to rhi::kFramesInFlight - 1. The command list
 		/// records into the allocator of this slot.
 		[[nodiscard]] std::uint32_t frameIndex() const noexcept;
+
+		/// A buffer in an upload heap: the CPU writes desc.initialData into it once, the GPU reads
+		/// it from system memory. Enough for a few vertices; big meshes will need a default heap
+		/// and a copy. A null handle on failure.
+		[[nodiscard]] rhi::BufferHandle createBuffer(const rhi::BufferDesc& desc) override;
+		/// Releases the buffer once the GPU is done with the frames that may use it.
+		void destroy(rhi::BufferHandle buffer) override;
+		/// The buffer of handle, or nullptr if the handle is null or stale.
+		[[nodiscard]] Buffer* buffer(rhi::BufferHandle handle);
+
+		/// A pipeline state with an empty root signature: the shaders read no resource yet.
+		/// A null handle on failure.
+		[[nodiscard]] rhi::PipelineHandle createPipeline(const rhi::PipelineDesc& desc) override;
+		/// Releases the pipeline once the GPU is done with the frames that may use it.
+		void destroy(rhi::PipelineHandle pipeline) override;
+		/// The pipeline of handle, or nullptr if the handle is null or stale.
+		[[nodiscard]] Pipeline* pipeline(rhi::PipelineHandle handle);
 	private:
+		// A destroyed resource the GPU may still read: released once the fence reaches fenceValue
+		// (ADR-0016, section 3). One kind per Tag: Pending<rhi::BufferTag>, Pending<rhi::PipelineTag>.
+		template<typename Tag>
+		struct Pending {
+			rhi::Handle<Tag> handle;
+			std::uint64_t fenceValue;	// the next signal after destroy(): it follows all the work that may use the resource
+		};
+
 		Device() = default;
 
 		// The steps of create(), in this order. Each one returns false on failure.
@@ -78,6 +106,14 @@ namespace lattice::d3d12 {
 		bool createDevice();
 		bool createQueue();			// the direct (graphics) queue
 		bool createFence();			// the fence and the event to wait on it
+
+		// Releases the pending buffers and pipelines whose fence value the GPU has reached. After a
+		// wait on the fence: beginFrame() and waitIdle().
+		void releaseCompleted();
+		// The work of releaseCompleted() for one list and its pool. Defined in Device.cpp, the only
+		// file that calls it.
+		template<typename Tag, typename T>
+		static void releaseCompleted(std::vector<Pending<Tag>>& pending, rhi::Pool<Tag, T>& pool, std::uint64_t completed);
 
 		// Blocks until _fence reaches value: at once if the GPU is already there.
 		void waitForFence(std::uint64_t value);
@@ -97,7 +133,13 @@ namespace lattice::d3d12 {
 		std::array<std::uint64_t, rhi::kFramesInFlight> _frameFenceValues{};
 		std::uint32_t _frameIndex{ 0 };		// the slot of the current frame
 
-		// Last: destroyed first, so its resources go before the device that created them.
+		// Destroyed, not yet released.
+		std::vector<Pending<rhi::BufferTag>> _pendingBuffers;
+		std::vector<Pending<rhi::PipelineTag>> _pendingPipelines;
+
+		// Last: destroyed first, so their resources go before the device that created them.
 		rhi::Pool<rhi::TextureTag, Texture> _textures;
+		rhi::Pool<rhi::BufferTag, Buffer> _buffers;
+		rhi::Pool<rhi::PipelineTag, Pipeline> _pipelines;
 	};
 }

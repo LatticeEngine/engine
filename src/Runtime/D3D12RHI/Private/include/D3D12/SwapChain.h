@@ -11,6 +11,7 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+#include "RHI/Format.h"
 #include "RHI/Handle.h"
 #include "RHI/SwapChain.h"
 
@@ -36,6 +37,8 @@ namespace lattice::d3d12 {
 		void resize(std::uint32_t width, std::uint32_t height) override;
 		[[nodiscard]] std::uint32_t width() const noexcept override { return _width; }
 		[[nodiscard]] std::uint32_t height() const noexcept override { return _height; }
+		/// Always kFormat.
+		[[nodiscard]] rhi::Format format() const noexcept override { return kFormat; }
 		/// The handle of the image DXGI gives to draw into this frame.
 		[[nodiscard]] rhi::TextureHandle currentBackBuffer() const noexcept override;
 
@@ -53,6 +56,8 @@ namespace lattice::d3d12 {
 
 		/// One image on screen, one being drawn: the two frames in flight (ADR-0016, section 3).
 		static constexpr UINT kBufferCount = 2;
+		/// 8 bits per channel, the format every display takes without conversion.
+		static constexpr rhi::Format kFormat = rhi::Format::RGBA8Unorm;
 
 		Device* _device{ nullptr };								// owns the images; outlives the swap chain
 		// IDXGISwapChain3: the version that tells which image is the current back buffer.

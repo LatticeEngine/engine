@@ -6,6 +6,7 @@
 #include <cstdint>
 
 #include "RHI/Handle.h"
+#include "RHI/Format.h"
 
 namespace lattice::rhi {
 	/// The images of a window: the GPU draws into the back buffer while the screen shows the front
@@ -29,6 +30,9 @@ namespace lattice::rhi {
 		[[nodiscard]] virtual std::uint32_t width() const noexcept = 0;
 		/// Height of the images, in pixels.
 		[[nodiscard]] virtual std::uint32_t height() const noexcept = 0;
+		/// The format of the images' pixels: the renderTargetFormat of a pipeline that draws into
+		/// them. It does not change with resize().
+		[[nodiscard]] virtual Format format() const noexcept = 0;
 		/// The image to draw into this frame. It changes after each present(): the images take
 		/// turns. Valid until the next resize() or the destruction of the swap chain.
 		[[nodiscard]] virtual TextureHandle currentBackBuffer() const noexcept = 0;

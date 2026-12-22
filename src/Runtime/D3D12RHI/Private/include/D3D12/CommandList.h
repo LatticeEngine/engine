@@ -28,6 +28,14 @@ namespace lattice::d3d12 {
 		void end() override;
 		void barrier(rhi::TextureHandle texture, rhi::ResourceState before, rhi::ResourceState after) override;
 		void clearRenderTarget(rhi::TextureHandle target, const math::Vec4& color) override;
+		void setRenderTarget(rhi::TextureHandle target) override;
+		void setViewport(const rhi::Viewport& viewport) override;
+		void setScissor(const rhi::Rect& rect) override;
+		/// Sets the root signature, the pipeline state and the topology.
+		void setPipeline(rhi::PipelineHandle pipeline) override;
+		void setVertexBuffer(rhi::BufferHandle buffer) override;
+		/// No default for firstVertex here: the one of rhi::CommandList applies.
+		void draw(std::uint32_t vertexCount, std::uint32_t firstVertex) override;
 
 		/// The D3D12 list itself, for the device to submit it.
 		[[nodiscard]] ID3D12GraphicsCommandList& native() const noexcept;
