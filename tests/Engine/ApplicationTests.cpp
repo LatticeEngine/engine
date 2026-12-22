@@ -31,8 +31,9 @@
 // ADR-0013, section 7 and 8, and the amendment for step 4: lattice::engine::Application.
 // Every application here has a hidden window (WindowDesc::visible = false) and quits by itself
 // after a given number of frames, counted in onRender (a hidden window is not minimized, so
-// onRender runs every frame). Running frames needs a GPU that runs Direct3D 12: on a machine
-// without one (CI), the tests that call run() are skipped.
+// onRender runs every frame). Running frames needs an adapter that runs Direct3D 12; a CI runner
+// has one, the Microsoft Basic Render Driver (CPU rendering). On a machine with none at all, the
+// tests that call run() are skipped.
 
 namespace {
 	using lattice::core::Time;
@@ -44,8 +45,8 @@ namespace {
 	using lattice::platform::WindowDesc;
 	using lattice::scene::Component;
 
-	// Whether this machine has a GPU that runs Direct3D 12, asked once. Without one (a CI runner),
-	// Application gets no device and run() returns 1 at once: the tests that run frames skip.
+	// Whether this machine can create a Direct3D 12 device, asked once. Without one, Application
+	// gets no device and run() returns 1 at once: the tests that run frames skip.
 	bool hasGpu()
 	{
 		static const bool has = lattice::d3d12::Device::create() != nullptr;
