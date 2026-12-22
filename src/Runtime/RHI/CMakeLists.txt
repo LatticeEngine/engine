@@ -1,8 +1,9 @@
 # RHI: the Render Hardware Interface (ADR-0016): handles and their pools, the abstract device,
-# createDevice.
+# createDevice, loadShader (ADR-0017).
 lattice_add_module(RHI
     SOURCES
         Private/source/RHI/CreateDevice.cpp
+        Private/source/RHI/Shader.cpp
     HEADERS
         Public/include/RHI/Backend.h
         Public/include/RHI/Handle.h
@@ -11,6 +12,7 @@ lattice_add_module(RHI
         Public/include/RHI/CreateDevice.h
         Public/include/RHI/SwapChain.h
         Public/include/RHI/CommandList.h
+        Public/include/RHI/Shader.h
     # Core is public: CommandList.h takes a math::Vec4 colour.
     PUBLIC_DEPS
         Lattice::Core

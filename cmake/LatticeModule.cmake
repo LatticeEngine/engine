@@ -51,3 +51,107 @@ function(lattice_add_module name)
     # Grouped under "Runtime" in Visual Studio's solution explorer.
     set_target_properties(${target} PROPERTIES FOLDER Runtime)
 endfunction()
+
+# ---------------------------------------------------------------------------------------------------
+# Shaders (ADR-0017)
+# ---------------------------------------------------------------------------------------------------
+
+# DXC, the HLSL compiler: newest Windows SDK first, then the Vulkan SDK. LATTICE_DXC is a cache
+# variable: set it to force another dxc.exe.
+set(_latticeDxcHints "")
+if(WIN32)
+    set(_latticeKitsBin "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/bin")
+    file(GLOB _latticeSdkDirs LIST_DIRECTORIES true "${_latticeKitsBin}/10.*")
+    list(SORT _latticeSdkDirs COMPARE NATURAL ORDER DESCENDING)
+    foreach(_dir IN LISTS _latticeSdkDirs)
+        list(APPEND _latticeDxcHints "${_dir}/x64")
+    endforeach()
+endif()
+if(DEFINED ENV{VULKAN_SDK})
+    list(APPEND _latticeDxcHints "$ENV{VULKAN_SDK}/Bin")
+endif()
+
+find_program(LATTICE_DXC NAMES dxc HINTS ${_latticeDxcHints} DOC "Path to dxc.exe, the HLSL compiler")
+
+if(LATTICE_DXC)
+    message(STATUS "Lattice: HLSL compiler ${LATTICE_DXC}")
+elseif(WIN32)
+    message(FATAL_ERROR "Lattice: dxc.exe not found. Install the Windows SDK (or the Vulkan SDK), "
+                        "or set LATTICE_DXC to the path of dxc.exe.")
+else()
+    message(STATUS "Lattice: dxc not found, shaders will not be compiled")
+endif()
+
+# lattice_add_shaders(<target>
+#     FILES <Name>.<stage>.hlsl ...   stage: vs, ps or cs; entry point: main
+# )
+#
+# Compiles each shader at build time into the shaders/ folder next to <target>'s executable
+# (ADR-0017): Triangle.vs.hlsl becomes shaders/Triangle.vs.dxil. <target> is built after its
+# shaders, a shader that does not compile fails the build, and editing a shader or one of the
+# .hlsli files it includes recompiles it. The shader's own folder is on the include path.
+function(lattice_add_shaders target)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "FILES")
+
+    if(NOT LATTICE_DXC)
+        return()
+    endif()
+    if(NOT ARG_FILES)
+        message(FATAL_ERROR "lattice_add_shaders(${target}): no FILES")
+    endif()
+
+    # The executable's folder, as the build lays it out: <binary dir>/<Config>/ with Visual Studio,
+    # <binary dir>/ with single-configuration generators. OUTPUT cannot use $<TARGET_FILE_DIR>.
+    get_target_property(binaryDir ${target} BINARY_DIR)
+    get_target_property(runtimeDir ${target} RUNTIME_OUTPUT_DIRECTORY)
+    if(runtimeDir)
+        set(binaryDir ${runtimeDir})
+    endif()
+    get_property(multiConfig GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(multiConfig)
+        set(outputDir "${binaryDir}/$<CONFIG>/shaders")
+    else()
+        set(outputDir "${binaryDir}/shaders")
+    endif()
+
+    set(outputs "")
+    set(sources "")
+    foreach(file IN LISTS ARG_FILES)
+        get_filename_component(source ${file} ABSOLUTE)
+        get_filename_component(sourceDir ${source} DIRECTORY)
+        get_filename_component(fileName ${source} NAME)
+
+        # Triangle.vs.hlsl -> stem "Triangle.vs", stage "vs"
+        if(NOT fileName MATCHES "^(.+)\\.(vs|ps|cs)\\.hlsl$")
+            message(FATAL_ERROR "lattice_add_shaders(${target}): ${fileName} is not named "
+                                "<Name>.<vs|ps|cs>.hlsl")
+        endif()
+        set(stem "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")
+        set(stage ${CMAKE_MATCH_2})
+
+        set(output "${outputDir}/${stem}.dxil")
+        set(depfile "${binaryDir}/shaders.dir/$<CONFIG>/${stem}.dxil.d")
+
+        # -MF only writes the list of included files, it does not compile: two calls.
+        # $<SEMICOLON> keeps the Debug flags in one list item until COMMAND_EXPAND_LISTS splits them.
+        set(flags -HV 2021 -WX -Zpc -E main -T ${stage}_6_0 -I ${sourceDir}
+            "$<IF:$<CONFIG:Debug>,-Od$<SEMICOLON>-Zi$<SEMICOLON>-Qembed_debug,-O3>")
+        add_custom_command(
+            OUTPUT ${output}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${outputDir} "${binaryDir}/shaders.dir/$<CONFIG>"
+            COMMAND ${LATTICE_DXC} ${flags} -Fo ${output} -MF ${depfile} ${source}
+            COMMAND ${LATTICE_DXC} ${flags} -Fo ${output} ${source}
+            MAIN_DEPENDENCY ${source}
+            DEPFILE ${depfile}
+            COMMENT "Compiling shader ${fileName}"
+            COMMAND_EXPAND_LISTS
+            VERBATIM
+        )
+        list(APPEND outputs ${output})
+        list(APPEND sources ${source})
+    endforeach()
+
+    add_custom_target(${target}_shaders DEPENDS ${outputs} SOURCES ${sources})
+    set_target_properties(${target}_shaders PROPERTIES FOLDER Shaders)
+    add_dependencies(${target} ${target}_shaders)
+endfunction()
