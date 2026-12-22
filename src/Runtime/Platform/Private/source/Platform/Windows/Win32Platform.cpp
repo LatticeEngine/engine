@@ -3,6 +3,7 @@
 #include "Platform/Windows/Win32Input.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -56,6 +57,27 @@ namespace lattice::platform {
 			}
 		}
 		return {};
+	}
+
+	std::filesystem::path executableDirectory()
+	{
+		// GetModuleFileNameW truncates a path longer than the buffer and then returns exactly the
+		// buffer's size: grow it until the whole path fits (paths can exceed MAX_PATH).
+		std::wstring path(MAX_PATH, L'\0');
+		for (;;) {
+			const DWORD size = static_cast<DWORD>(path.size());
+			const DWORD length = GetModuleFileNameW(nullptr, path.data(), size);	// nullptr: this process's .exe
+			if (length == 0)
+				return {};
+			if (length < size) {
+				path.resize(length);
+				break;
+			}
+			path.resize(path.size() * 2);
+		}
+
+		// ...\Debug\lattice_app.exe -> ...\Debug
+		return std::filesystem::path(path).parent_path();
 	}
 
 }

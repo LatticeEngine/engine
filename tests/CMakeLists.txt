@@ -43,11 +43,13 @@ add_executable(lattice_tests
     Math/QuaternionTests.cpp
     Math/VectorTests.cpp
     Platform/EventTests.cpp
+    Platform/ExecutableDirectoryTests.cpp
     Platform/InputTests.cpp
     Platform/Win32InputTests.cpp
     Platform/WindowTests.cpp
     RHI/CreateDeviceTests.cpp
     RHI/PoolTests.cpp
+    RHI/ShaderTests.cpp
     Scene/ComponentTests.cpp
     Scene/SceneTests.cpp
     Scene/TransformTests.cpp
@@ -63,6 +65,12 @@ target_link_libraries(lattice_tests PRIVATE
     Lattice::Scene
     GTest::gtest_main
     lattice_warnings
+)
+
+# The shaders of the loadShader tests, compiled into shaders/ next to lattice_tests.exe (ADR-0017).
+lattice_add_shaders(lattice_tests FILES
+    Shaders/Test.vs.hlsl
+    Shaders/Test.ps.hlsl
 )
 
 include(GoogleTest)
