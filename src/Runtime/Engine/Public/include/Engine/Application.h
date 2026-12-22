@@ -71,6 +71,9 @@ namespace lattice::engine {
 		/// The command list of the frame. Open during onRender(): the back buffer is then a render
 		/// target, already cleared to clearColor. Record into it, do not begin() nor end() it.
 		[[nodiscard]] rhi::CommandList& commandList() noexcept;
+		/// The window's swap chain: its format() is the renderTargetFormat of the pipelines that
+		/// draw on screen. Only valid when run() can start (see run()).
+		[[nodiscard]] rhi::SwapChain& swapChain() noexcept;
 
 	protected:
 		/// After the window and the scene exist, before the first frame: build the level.
@@ -79,13 +82,16 @@ namespace lattice::engine {
 		virtual void onShutdown() {}
 		/// Every event of the frame, after the input took it into account.
 		virtual void onEvent([[maybe_unused]] const platform::Event& event) {}
-		/// Draws the frame into commandList(). alpha: position between the last two fixed steps,
-		/// in [0, 1). Not called while the window is minimized.
+		/// Draws the frame into commandList(). The back buffer is already the render target, and
+		/// the viewport and scissor cover the whole window: set a pipeline and vertices, then draw.
+		/// alpha: position between the last two fixed steps, in [0, 1). Not called while the
+		/// window is minimized.
 		virtual void onRender([[maybe_unused]] float alpha) {}
 
 	private:
 		void runFrame();
-		// Step 5 of a frame: beginFrame, clear, onRender, submit, present, endFrame.
+		// Step 5 of a frame: beginFrame, clear, set the target, viewport and scissor, onRender,
+		// submit, present, endFrame.
 		void renderFrame();
 
 		ApplicationDesc _desc;

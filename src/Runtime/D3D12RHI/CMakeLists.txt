@@ -6,9 +6,12 @@ lattice_add_module(D3D12RHI
         Private/source/D3D12/CommandList.cpp
     HEADERS
         Public/include/D3D12/Device.h
+        Public/include/D3D12/Buffer.h
         Public/include/D3D12/Texture.h
+        Public/include/D3D12/Pipeline.h
         Private/include/D3D12/SwapChain.h
         Private/include/D3D12/CommandList.h
+        Private/include/D3D12/Format.h
     PUBLIC_DEPS
         Lattice::RHI
         d3d12

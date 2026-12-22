@@ -6,6 +6,7 @@ lattice_add_module(RHI
         Private/source/RHI/Shader.cpp
     HEADERS
         Public/include/RHI/Backend.h
+        Public/include/RHI/Buffer.h
         Public/include/RHI/Handle.h
         Public/include/RHI/Pool.h
         Public/include/RHI/Device.h
@@ -13,6 +14,8 @@ lattice_add_module(RHI
         Public/include/RHI/SwapChain.h
         Public/include/RHI/CommandList.h
         Public/include/RHI/Shader.h
+        Public/include/RHI/Format.h
+        Public/include/RHI/Pipeline.h
     # Core is public: CommandList.h takes a math::Vec4 colour.
     PUBLIC_DEPS
         Lattice::Core

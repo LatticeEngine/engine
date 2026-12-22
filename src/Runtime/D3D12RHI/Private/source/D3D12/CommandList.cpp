@@ -1,6 +1,9 @@
 #include "D3D12/CommandList.h"
 
+#include "D3D12/Buffer.h"
 #include "D3D12/Device.h"
+#include "D3D12/Pipeline.h"
+#include "D3D12/Texture.h"
 #include "Logging/Logger.h"
 
 namespace lattice::d3d12 {
@@ -113,6 +116,86 @@ namespace lattice::d3d12 {
 		// D3D12 wants four floats in a row: red, green, blue, alpha. 0 rectangles: the whole image.
 		const float rgba[4] = { color.x, color.y, color.z, color.w };
 		_list->ClearRenderTargetView(resource->rtv, rgba, 0, nullptr);
+	}
+
+	void CommandList::setRenderTarget(rhi::TextureHandle target)
+	{
+		const Texture* resource = _device->texture(target);
+		if (resource == nullptr)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Render target is a null or destroyed texture (slot {}, generation {})", target.index, target.generation);
+			return;
+		}
+		if (resource->rtv.ptr == 0)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Render target is a texture that is not a render target (slot {})", target.index);
+			return;
+		}
+
+		// One target, no depth buffer.
+		_list->OMSetRenderTargets(1, &resource->rtv, FALSE, nullptr);
+	}
+
+	void CommandList::setViewport(const rhi::Viewport& viewport)
+	{
+		D3D12_VIEWPORT d3dViewport{};
+		d3dViewport.TopLeftX = viewport.x;
+		d3dViewport.TopLeftY = viewport.y;
+		d3dViewport.Width = viewport.width;
+		d3dViewport.Height = viewport.height;
+		d3dViewport.MinDepth = viewport.minDepth;
+		d3dViewport.MaxDepth = viewport.maxDepth;
+		_list->RSSetViewports(1, &d3dViewport);
+	}
+
+	void CommandList::setScissor(const rhi::Rect& rect)
+	{
+		// D3D12 describes a rectangle by its edges, not its size.
+		D3D12_RECT d3dRect{};
+		d3dRect.left = static_cast<LONG>(rect.x);
+		d3dRect.top = static_cast<LONG>(rect.y);
+		d3dRect.right = static_cast<LONG>(rect.x + static_cast<std::int64_t>(rect.width));
+		d3dRect.bottom = static_cast<LONG>(rect.y + static_cast<std::int64_t>(rect.height));
+		_list->RSSetScissorRects(1, &d3dRect);
+	}
+
+	void CommandList::setPipeline(rhi::PipelineHandle handle)
+	{
+		const Pipeline* pipeline = _device->pipeline(handle);
+		if (pipeline == nullptr)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Set of a null or destroyed pipeline (slot {}, generation {})", handle.index, handle.generation);
+			return;
+		}
+
+		// The root signature is set apart from the pipeline state that contains it: the resources
+		// bound to the list stay bound across pipelines that share it.
+		_list->SetGraphicsRootSignature(pipeline->rootSignature.Get());
+		_list->SetPipelineState(pipeline->pipelineState.Get());
+		_list->IASetPrimitiveTopology(pipeline->topology);
+	}
+
+	void CommandList::setVertexBuffer(rhi::BufferHandle handle)
+	{
+		const Buffer* buffer = _device->buffer(handle);
+		if (buffer == nullptr)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Set of a null or destroyed vertex buffer (slot {}, generation {})", handle.index, handle.generation);
+			return;
+		}
+
+		// A view: where the vertices are on the GPU, how many bytes, how far apart.
+		D3D12_VERTEX_BUFFER_VIEW view{};
+		view.BufferLocation = buffer->resource->GetGPUVirtualAddress();
+		view.SizeInBytes = buffer->size;
+		view.StrideInBytes = buffer->stride;
+		_list->IASetVertexBuffers(0, 1, &view);	// slot 0: the InputSlot of the input layout
+	}
+
+	void CommandList::draw(std::uint32_t vertexCount, std::uint32_t firstVertex)
+	{
+		// One instance: the vertices are drawn once.
+		_list->DrawInstanced(vertexCount, 1, firstVertex, 0);
 	}
 
 	ID3D12GraphicsCommandList& CommandList::native() const noexcept

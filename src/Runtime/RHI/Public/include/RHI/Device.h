@@ -8,6 +8,8 @@
 #include <memory>
 
 #include "RHI/Backend.h"
+#include "RHI/Buffer.h"
+#include "RHI/Pipeline.h"
 #include "RHI/CommandList.h"
 
 namespace lattice::platform {
@@ -52,6 +54,20 @@ namespace lattice::rhi {
 
 		/// Creates a command list, closed. nullptr if it fails; the reason is in the log.
 		[[nodiscard]] virtual std::unique_ptr<CommandList> createCommandList() = 0;
+
+		/// Creates a buffer and copies desc.initialData into it, if any. A null handle if it fails;
+		/// the reason is in the log.
+		[[nodiscard]] virtual BufferHandle createBuffer(const BufferDesc& desc) = 0;
+		/// Destroys a buffer. The GPU may still read it in a frame in flight: it is released once
+		/// that frame is done (ADR-0016, section 3). A null handle is ignored.
+		virtual void destroy(BufferHandle buffer) = 0;
+
+		/// Creates a pipeline: its shaders, vertex layout and fixed states, compiled once by the
+		/// driver (ADR-0016, section 1). A null handle if it fails; the reason is in the log.
+		[[nodiscard]] virtual PipelineHandle createPipeline(const PipelineDesc& desc) = 0;
+		/// Destroys a pipeline, once the GPU is done with the frames that may use it, as for
+		/// buffers. A null handle is ignored.
+		virtual void destroy(PipelineHandle pipeline) = 0;
 
 		// A frame: beginFrame(), record (CommandList::begin ... end), submit(), present, endFrame().
 

@@ -1,8 +1,14 @@
+#include <array>
+#include <cstddef>
 #include <format>
 #include <variant>
 
 #include "Engine/Application.h"
 #include "Platform/Event.h"
+#include "RHI/Buffer.h"
+#include "RHI/Format.h"
+#include "RHI/Pipeline.h"
+#include "RHI/Shader.h"
 #include "Scene/Component.h"
 #include "Scene/Node.h"
 
@@ -17,6 +23,27 @@ namespace
 		void fixedUpdate(float /*fixedDeltaTime*/) override { ++fixedSteps; }
 	};
 
+	// One vertex of the triangle: the same fields, in the same order, as VertexInput in
+	// Shaders/Triangle.vs.hlsl.
+	struct Vertex
+	{
+		float position[3];	// clip space: x and y in [-1, 1], y up
+		float color[3];		// red, green, blue in [0, 1]
+	};
+
+	// Red at the top, green bottom right, blue bottom left: the rasterizer blends them in between.
+	constexpr std::array<Vertex, 3> kTriangle{ {
+		{ {  0.0f,  0.5f, 0.0f }, { 1.0f, 0.0f, 0.0f } },
+		{ {  0.5f, -0.5f, 0.0f }, { 0.0f, 1.0f, 0.0f } },
+		{ { -0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f } },
+	} };
+
+	// How the pipeline reads a Vertex: each field, its type, and where it starts in the struct.
+	constexpr std::array<lattice::rhi::VertexAttribute, 2> kLayout{ {
+		{ "POSITION", lattice::rhi::Format::RGB32Float, offsetof(Vertex, position) },
+		{ "COLOR",    lattice::rhi::Format::RGB32Float, offsetof(Vertex, color) },
+	} };
+
 	class SandboxApp final : public lattice::engine::Application
 	{
 	public:
@@ -29,6 +56,39 @@ namespace
 		void onStartup() override
 		{
 			_counter = &scene().createNode("stats").addComponent<StepCounter>();
+
+			// The triangle (ADR-0016, step 5). The shaders are only needed to build the pipeline:
+			// the driver keeps its own copy.
+			using lattice::rhi::ShaderStage;
+			const auto vertexShader = lattice::rhi::loadShader(device().backend(), "Triangle", ShaderStage::Vertex);
+			const auto pixelShader = lattice::rhi::loadShader(device().backend(), "Triangle", ShaderStage::Pixel);
+			if (!vertexShader || !pixelShader)
+			{
+				requestQuit();	// loadShader logged which file is missing
+				return;
+			}
+
+			lattice::rhi::PipelineDesc pipelineDesc;
+			pipelineDesc.vertexShader = &*vertexShader;
+			pipelineDesc.pixelShader = &*pixelShader;
+			pipelineDesc.vertexAttributes = kLayout;
+			pipelineDesc.vertexStride = sizeof(Vertex);
+			pipelineDesc.renderTargetFormat = swapChain().format();
+			pipelineDesc.name = "Triangle";
+			_pipeline = device().createPipeline(pipelineDesc);
+
+			lattice::rhi::BufferDesc bufferDesc;
+			bufferDesc.size = sizeof(kTriangle);
+			bufferDesc.stride = sizeof(Vertex);
+			bufferDesc.initialData = kTriangle.data();
+			bufferDesc.name = "Triangle";
+			_vertices = device().createBuffer(bufferDesc);
+		}
+
+		void onShutdown() override
+		{
+			device().destroy(_vertices);
+			device().destroy(_pipeline);
 		}
 
 		void onEvent(const lattice::platform::Event& event) override
@@ -42,6 +102,11 @@ namespace
 
 		void onRender(float /*alpha*/) override
 		{
+			// The back buffer is already the render target, with a viewport over the whole window.
+			commandList().setPipeline(_pipeline);
+			commandList().setVertexBuffer(_vertices);
+			commandList().draw(3);
+
 			++_frames;
 
 			// Refresh the title once per second, not every frame.
@@ -60,6 +125,8 @@ namespace
 
 	private:
 		StepCounter* _counter = nullptr;
+		lattice::rhi::PipelineHandle _pipeline;
+		lattice::rhi::BufferHandle _vertices;
 		int _frames = 0;
 		double _lastTitleUpdate = 0.0;
 	};
