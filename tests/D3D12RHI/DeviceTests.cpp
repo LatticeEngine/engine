@@ -5,6 +5,8 @@
 #include <type_traits>
 #include <utility>
 
+#include <wrl/client.h>
+
 #include "D3D12/Device.h"
 #include "RHI/Backend.h"
 #include "RHI/Device.h"
@@ -14,8 +16,9 @@
 //
 //   d3d12::Device::create() -> unique_ptr or nullptr, backend(), adapterName(), destructor
 //
-// These tests need a GPU that runs Direct3D 12 at feature level 12_0. On a machine without one
-// (CI), they are skipped.
+// These tests need an adapter that runs Direct3D 12 at feature level 12_0. A machine without a GPU
+// (a CI runner) still has one, the Microsoft Basic Render Driver, which renders on the CPU: the
+// tests run there too. Without any adapter, they are skipped.
 
 namespace {
 	using lattice::d3d12::Device;
@@ -25,6 +28,27 @@ namespace {
 #define LATTICE_CREATE_D3D12_DEVICE(name)                                                   \
 	const std::unique_ptr<Device> name = Device::create();                                  \
 	if (name == nullptr) GTEST_SKIP() << "no GPU running Direct3D 12 on this machine"
+
+	// Microsoft's vendor id: the Basic Render Driver and WARP, which render on the CPU.
+	constexpr UINT kMicrosoftVendorId = 0x1414;
+
+	// Whether the machine has a hardware GPU that runs Direct3D 12 at feature level 12_0, asked
+	// to DXGI directly, without going through Device.
+	bool hasHardwareGpu()
+	{
+		Microsoft::WRL::ComPtr<IDXGIFactory6> factory;
+		if (FAILED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))))
+			return false;
+		Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+		for (UINT index = 0; factory->EnumAdapters1(index, &adapter) != DXGI_ERROR_NOT_FOUND; ++index) {
+			DXGI_ADAPTER_DESC1 desc{};
+			if (FAILED(adapter->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) || desc.VendorId == kMicrosoftVendorId)
+				continue;
+			if (SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, __uuidof(ID3D12Device), nullptr)))
+				return true;
+		}
+		return false;
+	}
 }
 
 TEST(D3D12Device, IsAnRHIDevice)
@@ -70,6 +94,11 @@ TEST(D3D12Device, TheGPUNameHasNoTrailingNullCharacter)
 
 TEST(D3D12Device, TheGPUIsNotTheSoftwareAdapter)
 {
+	// A machine without a GPU (a CI runner) still exposes the Microsoft Basic Render Driver. It
+	// does not carry DXGI_ADAPTER_FLAG_SOFTWARE, so the device runs on it there, and the other
+	// tests really run. Where a GPU exists, the device must pick it over the CPU renderer.
+	if (!hasHardwareGpu())
+		GTEST_SKIP() << "no hardware GPU on this machine: the CPU renderer is the only choice";
 	LATTICE_CREATE_D3D12_DEVICE(device);
 	EXPECT_EQ(device->adapterName().find("Microsoft Basic Render Driver"), std::string_view::npos);
 }
