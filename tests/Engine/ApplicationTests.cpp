@@ -8,6 +8,7 @@
 #include <variant>
 #include <vector>
 
+#include "D3D12/Device.h"
 #include "Engine/Application.h"
 #include "Platform/Event.h"
 #include "Platform/Key.h"
@@ -30,7 +31,8 @@
 // ADR-0013, section 7 and 8, and the amendment for step 4: lattice::engine::Application.
 // Every application here has a hidden window (WindowDesc::visible = false) and quits by itself
 // after a given number of frames, counted in onRender (a hidden window is not minimized, so
-// onRender runs every frame).
+// onRender runs every frame). Running frames needs a GPU that runs Direct3D 12: on a machine
+// without one (CI), the tests that call run() are skipped.
 
 namespace {
 	using lattice::core::Time;
@@ -41,6 +43,14 @@ namespace {
 	using lattice::platform::WindowClosed;
 	using lattice::platform::WindowDesc;
 	using lattice::scene::Component;
+
+	// Whether this machine has a GPU that runs Direct3D 12, asked once. Without one (a CI runner),
+	// Application gets no device and run() returns 1 at once: the tests that run frames skip.
+	bool hasGpu()
+	{
+		static const bool has = lattice::d3d12::Device::create() != nullptr;
+		return has;
+	}
 
 	ApplicationDesc hidden()
 	{
@@ -167,12 +177,16 @@ TEST(EngineApplication, NoKeyIsDownBeforeTheFirstFrame)
 
 TEST(EngineApplicationRun, ReturnsZero)
 {
+	if (!hasGpu())
+		GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
 	TestApp app(hidden(), 3);
 	EXPECT_EQ(app.run(), 0);
 }
 
 TEST(EngineApplicationRun, StartsUpAndShutsDownOnceInOrder)
 {
+	if (!hasGpu())
+		GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
 	TestApp app(hidden(), 3);
 	(void)app.run();
 	EXPECT_EQ(app.calls, (std::vector<std::string>{ "startup", "shutdown" }));
@@ -180,6 +194,8 @@ TEST(EngineApplicationRun, StartsUpAndShutsDownOnceInOrder)
 
 TEST(EngineApplicationRun, RunsUntilAQuitIsRequested)
 {
+	if (!hasGpu())
+		GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
 	// requestQuit() in the 5th onRender: that frame ends, no 6th one.
 	TestApp app(hidden(), 5);
 	(void)app.run();
@@ -189,6 +205,8 @@ TEST(EngineApplicationRun, RunsUntilAQuitIsRequested)
 
 TEST(EngineApplicationRun, AQuitFromStartupRunsNoFrame)
 {
+	if (!hasGpu())
+		GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
 	TestApp app(hidden(), 0);
 	EXPECT_EQ(app.run(), 0);
 	EXPECT_EQ(app.renders(), 0);
@@ -198,6 +216,8 @@ TEST(EngineApplicationRun, AQuitFromStartupRunsNoFrame)
 
 TEST(EngineApplicationRun, TheSceneExistsAtStartup)
 {
+	if (!hasGpu())
+		GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
 	TestApp app(hidden(), 1);
 	std::size_t before = 0;
 	app.atStartup = [&before](TestApp& self) {
@@ -215,6 +235,8 @@ TEST(EngineApplicationRun, TheSceneExistsAtStartup)
 
 TEST(EngineApplicationTime, AfterSomeFrames)
 {
+	if (!hasGpu())
+		GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
 	TestApp app(hidden(), 4);
 	(void)app.run();
 
@@ -229,6 +251,8 @@ TEST(EngineApplicationTime, AfterSomeFrames)
 
 TEST(EngineApplicationTime, OnRenderGetsTheAlphaOfTheFrame)
 {
+	if (!hasGpu())
+		GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
 	TestApp app(hidden(), 4);
 	(void)app.run();
 
@@ -242,6 +266,8 @@ TEST(EngineApplicationTime, OnRenderGetsTheAlphaOfTheFrame)
 
 TEST(EngineApplicationTime, DeltaTimeIsClampedAndElapsedSumsTheClampedDeltas)
 {
+	if (!hasGpu())
+		GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
 	// Frames of 10 ms at least (the limiter), clamped to 1 ms: the game's time moves 1 ms per frame.
 	// The first frame starts when the clock is reset, after onStartup: it may be shorter.
 	ApplicationDesc desc = hidden();
@@ -261,6 +287,8 @@ TEST(EngineApplicationTime, DeltaTimeIsClampedAndElapsedSumsTheClampedDeltas)
 
 TEST(EngineApplicationScene, UpdatesTheSceneOncePerFrame)
 {
+	if (!hasGpu())
+		GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
 	TestApp app(hidden(), 6);
 	Counter* counter = nullptr;
 	app.atStartup = [&counter](TestApp& self) {
@@ -274,6 +302,8 @@ TEST(EngineApplicationScene, UpdatesTheSceneOncePerFrame)
 
 TEST(EngineApplicationScene, FixedStepsFollowTheTimeAndAreCapped)
 {
+	if (!hasGpu())
+		GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
 	// Steps of 1 ms, frames of 10 ms at least (the limiter): 10 steps would fit in a frame, the
 	// cap allows 5. The first frame may be shorter (it starts after onStartup): 0 to 5 steps.
 	ApplicationDesc desc = hidden();
@@ -301,6 +331,8 @@ TEST(EngineApplicationScene, FixedStepsFollowTheTimeAndAreCapped)
 
 TEST(EngineApplicationLimiter, SlowsTheLoopDown)
 {
+	if (!hasGpu())
+		GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
 	// 50 frames per second: 6 frames take 100 ms at least (120 ms, minus the first one's sleep).
 	ApplicationDesc desc = hidden();
 	desc.targetFrameRate = 50;
@@ -319,6 +351,8 @@ TEST(EngineApplicationLimiter, SlowsTheLoopDown)
 
 TEST(EngineApplicationEvents, ClosingTheWindowQuits)
 {
+	if (!hasGpu())
+		GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
 	// The close button or Alt+F4: Windows posts WM_CLOSE. The frame that reads it is the last.
 	TestApp app(hidden(), 1000);
 	app.atStartup = [](TestApp& self) {
@@ -331,6 +365,8 @@ TEST(EngineApplicationEvents, ClosingTheWindowQuits)
 
 TEST(EngineApplicationEvents, OnEventReceivesTheEvents)
 {
+	if (!hasGpu())
+		GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
 	TestApp app(hidden(), 1000);
 	app.atStartup = [](TestApp& self) {
 		const auto hwnd = static_cast<HWND>(self.window().nativeHandle().hwnd);
