@@ -1,5 +1,6 @@
 #include "D3D12/Device.h"
 
+#include <algorithm>
 #include <utility>
 #include <vector>
 #include <cstddef>
@@ -123,6 +124,7 @@ namespace lattice::d3d12 {
 		}
 
 		_device->SetName(L"Lattice device");
+		_constants.emplace(_device.Get());
 		return true;
 	}
 
@@ -280,6 +282,16 @@ namespace lattice::d3d12 {
 		}
 		_frameFenceValues[_frameIndex] = _fenceValue;
 		_frameIndex = (_frameIndex + 1) % rhi::kFramesInFlight;
+
+		// The frame's constants wait for the value just signalled. If the signal failed, the value
+		// is never reached and the pages never come back: memory lost, but never overwritten while
+		// the GPU reads it.
+		_constants->retire(_fenceValue);
+	}
+
+	ConstantAllocator& Device::constants() noexcept
+	{
+		return *_constants;
 	}
 
 	std::uint32_t Device::frameIndex() const noexcept
@@ -355,13 +367,11 @@ namespace lattice::d3d12 {
 
 	void Device::releaseCompleted()
 	{
-		if (_pendingBuffers.empty() && _pendingPipelines.empty())
-			return;
-
-		// Read once: the GPU keeps moving, both lists are checked against the same point.
+		// Read once: the GPU keeps moving, everything is checked against the same point.
 		const std::uint64_t completed = _fence->GetCompletedValue();
 		releaseCompleted(_pendingBuffers, _buffers, completed);
 		releaseCompleted(_pendingPipelines, _pipelines, completed);
+		_constants->releaseCompleted(completed);
 	}
 
 	template<typename Tag, typename T>
@@ -401,23 +411,34 @@ namespace lattice::d3d12 {
 		}
 
 		Pipeline pipeline;
-		D3D12_ROOT_SIGNATURE_DESC rootDesc{};
-		rootDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
-		Microsoft::WRL::ComPtr<ID3DBlob> blob;
-		Microsoft::WRL::ComPtr<ID3DBlob> errors;
-		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors);
-		if (FAILED(hr)) { 
-			// errors holds D3D12's explanation, as text, when it has one.
-			const std::string_view reason = errors ? std::string_view(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize()) : std::string_view{};
-			LATTICE_LOG_ERROR(Renderer, "Could not serialize the root signature of pipeline \"{}\" (HRESULT 0x{:08X}) {}", desc.name, static_cast<unsigned long>(hr), reason);
-			return {}; 
+
+		// The constant buffers of both shaders, slot by slot: a slot both read must have one size.
+		std::uint32_t slotsUsed = 0;	// highest slot + 1
+		for (const rhi::ShaderBytecode* shader : { desc.vertexShader, desc.pixelShader })
+		{
+			const char* stageName = shader == desc.vertexShader ? "vertex" : "pixel";
+			for (const rhi::ShaderBinding& binding : shader->bindings)
+			{
+				if (binding.slot >= rhi::kMaxConstantBufferSlots)
+				{
+					LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": its {} shader reads slot b{}, the last slot is b{}", desc.name, stageName, binding.slot, rhi::kMaxConstantBufferSlots - 1);
+					return {};
+				}
+				std::uint32_t& size = pipeline.constantSizes[binding.slot];
+				if (size != 0 && size != binding.size)
+				{
+					LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": slot b{} is read as {} bytes by the vertex shader and {} bytes by the pixel shader", desc.name, binding.slot, size, binding.size);
+					return {};
+				}
+				size = binding.size;
+				slotsUsed = std::max(slotsUsed, binding.slot + 1u);
+			}
 		}
 
-		hr = _device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&pipeline.rootSignature));
-		if (FAILED(hr)) {
-			LATTICE_LOG_ERROR(Renderer, "Could not create the root signature of pipeline \"{}\" (HRESULT 0x{:08X})", desc.name, static_cast<unsigned long>(hr));
+		pipeline.constantSlots = constantTier(slotsUsed);
+		pipeline.rootSignature = rootSignature(pipeline.constantSlots);
+		if (!pipeline.rootSignature)
 			return {};
-		}
 
 		std::vector<std::string> semantics;
 		semantics.reserve(desc.vertexAttributes.size());
@@ -452,7 +473,7 @@ namespace lattice::d3d12 {
 		psoDesc.RTVFormats[0] = toDxgi(desc.renderTargetFormat);
 		psoDesc.SampleDesc.Count = 1;
 
-		hr = _device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&pipeline.pipelineState));
+		const HRESULT hr = _device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&pipeline.pipelineState));
 		if (FAILED(hr)) {
 			// The debug layer writes the exact reason to the debug output (an input layout semantic
 			// the vertex shader does not read, a shader of the wrong model...).
@@ -460,15 +481,65 @@ namespace lattice::d3d12 {
 			return {};
 		}
 
+		// The root signature is shared: it keeps the name of its tier, given by rootSignature().
 		if (!desc.name.empty()) 
-		{
-			const std::wstring name = toWide(desc.name);
-			pipeline.rootSignature->SetName(name.c_str());
-			pipeline.pipelineState->SetName(name.c_str());
-		}
+			pipeline.pipelineState->SetName(toWide(desc.name).c_str());
 
 		pipeline.topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 		return _pipelines.add(std::move(pipeline));
+	}
+
+	std::uint32_t Device::constantTier(std::uint32_t slotsUsed) noexcept
+	{
+		if (slotsUsed <= 2)
+			return slotsUsed;	// 0, 1, 2
+		if (slotsUsed <= 4)
+			return 4;
+		return rhi::kMaxConstantBufferSlots;	// 8
+	}
+
+	ID3D12RootSignature* Device::rootSignature(std::uint32_t tier)
+	{
+		Microsoft::WRL::ComPtr<ID3D12RootSignature>& cached = _rootSignatures[tier];
+		if (cached)
+			return cached.Get();
+
+		// Parameter i is a root CBV at register bi: setConstants(i, ...) fills it before a draw.
+		std::array<D3D12_ROOT_PARAMETER, rhi::kMaxConstantBufferSlots> parameters{};
+		for (std::uint32_t i = 0; i < tier; ++i)
+		{
+			parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+			parameters[i].Descriptor.ShaderRegister = i;
+			parameters[i].Descriptor.RegisterSpace = 0;
+			parameters[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+		}
+
+		D3D12_ROOT_SIGNATURE_DESC rootDesc{};
+		rootDesc.NumParameters = tier;
+		rootDesc.pParameters = tier > 0 ? parameters.data() : nullptr;
+		rootDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+
+		Microsoft::WRL::ComPtr<ID3DBlob> blob;
+		Microsoft::WRL::ComPtr<ID3DBlob> errors;
+		HRESULT hr = D3D12SerializeRootSignature(&rootDesc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &errors);
+		if (FAILED(hr))
+		{
+			// errors holds D3D12's explanation, as text, when it has one.
+			const std::string_view reason = errors ? std::string_view(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize()) : std::string_view{};
+			LATTICE_LOG_ERROR(Renderer, "Could not serialize the root signature of {} constant buffers (HRESULT 0x{:08X}) {}", tier, static_cast<unsigned long>(hr), reason);
+			return nullptr;
+		}
+
+		hr = _device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&cached));
+		if (FAILED(hr))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create the root signature of {} constant buffers (HRESULT 0x{:08X})", tier, static_cast<unsigned long>(hr));
+			return nullptr;
+		}
+
+		const std::wstring name = L"Lattice root signature, " + std::to_wstring(tier) + L" CBVs";
+		cached->SetName(name.c_str());
+		return cached.Get();
 	}
 
 	void Device::destroy(rhi::PipelineHandle pipeline)

@@ -1,0 +1,6 @@
+# Tools built with the engine and run by the build, like Unreal's Engine/Source/Programs.
+
+# lattice_shader_tool reads DXC's reflection through dxcompiler.dll (ADR-0018, section 4).
+if(WIN32)
+    add_subdirectory(ShaderTool)
+endif()

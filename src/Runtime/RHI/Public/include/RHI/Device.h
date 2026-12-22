@@ -11,6 +11,7 @@
 #include "RHI/Buffer.h"
 #include "RHI/Pipeline.h"
 #include "RHI/CommandList.h"
+#include "RHI/Handle.h"
 
 namespace lattice::platform {
 	class Window;

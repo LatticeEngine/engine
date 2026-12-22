@@ -7,6 +7,7 @@
 
 #include "Logging/Logger.h"
 #include "Platform/Platform.h"
+#include "RHI/ShaderFile.h"
 
 namespace lattice::rhi {
 	namespace {
@@ -33,34 +34,39 @@ namespace lattice::rhi {
 			return "unknown";
 		}
 
-		/// The extension of the compiled files a backend reads; empty when the build makes none
-		/// for it yet (.spv comes with the Vulkan backend, ADR-0017, section 3).
-		std::string_view extension(Backend backend)
+		/// The end of the .shader file names a backend reads, and the bytecode format inside;
+		/// nothing when the build makes no shaders for it yet (ADR-0018, section 5).
+		struct BackendFiles {
+			std::string_view suffix;
+			ShaderFormat format;
+		};
+
+		std::optional<BackendFiles> backendFiles(Backend backend)
 		{
 			switch (backend) {
-			case Backend::D3D12:  return ".dxil";
+			case Backend::D3D12:  return BackendFiles{".d3d12.shader", ShaderFormat::DXIL};
 			case Backend::Auto:
 			case Backend::Vulkan:
-			case Backend::OpenGL: return {};
+			case Backend::OpenGL: return std::nullopt;
 			}
-			return {};
+			return std::nullopt;
 		}
 	}
 
 	std::optional<ShaderBytecode> loadShader(Backend backend, std::string_view name, ShaderStage stage)
 	{
-		const std::string_view ext = extension(backend);
-		if (ext.empty()) {
+		const std::optional<BackendFiles> files = backendFiles(backend);
+		if (!files) {
 			LATTICE_LOG_ERROR(Renderer, "No compiled shaders for backend {}: cannot load {}.{}",
 				backendName(backend), name, stageSuffix(stage));
 			return std::nullopt;
 		}
 
-		// shaders/Triangle.vs.dxil next to the executable.
+		// shaders/Triangle.vs.d3d12.shader next to the executable.
 		std::string fileName{name};
 		fileName += '.';
 		fileName += stageSuffix(stage);
-		fileName += ext;
+		fileName += files->suffix;
 		const std::filesystem::path path = platform::executableDirectory() / "shaders" / fileName;
 
 		// Binary: no newline translation. ate: start at the end, so that tellg() is the size.
@@ -76,13 +82,23 @@ namespace lattice::rhi {
 			return std::nullopt;
 		}
 
-		std::vector<std::byte> code(static_cast<std::size_t>(size));
+		std::vector<std::byte> bytes(static_cast<std::size_t>(size));
 		file.seekg(0);
-		if (!file.read(reinterpret_cast<char*>(code.data()), size)) {
+		if (!file.read(reinterpret_cast<char*>(bytes.data()), size)) {
 			LATTICE_LOG_ERROR(Renderer, "Could not read shader {}", path.string());
 			return std::nullopt;
 		}
 
-		return ShaderBytecode{stage, std::move(code)};
+		// decodeShaderFile logs its own errors, with the path.
+		std::optional<ShaderBytecode> shader = decodeShaderFile(bytes, files->format, path.string());
+		if (!shader) {
+			return std::nullopt;
+		}
+		if (shader->stage != stage) {
+			LATTICE_LOG_ERROR(Renderer, "Shader {} holds a {} shader, not a {} shader",
+				path.string(), stageSuffix(shader->stage), stageSuffix(stage));
+			return std::nullopt;
+		}
+		return shader;
 	}
 }

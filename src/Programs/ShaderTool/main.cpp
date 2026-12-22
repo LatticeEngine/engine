@@ -1,0 +1,326 @@
+/// @file
+/// lattice_shader_tool (ADR-0018, section 4): reads a .dxil compiled by DXC, finds the resources
+/// it reads by reflection, and writes the .shader container that loadShader reads.
+///
+///     lattice_shader_tool --dxc-dir <folder of dxc.exe> --stage vs|ps|cs
+///                         --input <file.dxil> --output <file.shader> [--source <file.hlsl>]
+///
+/// --source only changes the messages: they name the .hlsl file, which the user edits, rather
+/// than the intermediate .dxil.
+///
+/// It runs inside the build: errors go to stderr as "<file>: error: <message>", which Visual
+/// Studio shows in its error list, and the exit code 1 fails the build.
+
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+#include <wrl/client.h>
+
+#include <d3d12shader.h>
+#include <dxcapi.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include "RHI/Shader.h"
+#include "RHI/ShaderFile.h"
+
+namespace {
+	using lattice::rhi::ShaderBinding;
+	using lattice::rhi::ShaderBindingKind;
+	using lattice::rhi::ShaderBytecode;
+	using lattice::rhi::ShaderFormat;
+	using lattice::rhi::ShaderStage;
+	using lattice::rhi::kMaxConstantBufferSlots;
+	using Microsoft::WRL::ComPtr;
+
+	/// What the command line asks for.
+	struct ToolOptions {
+		std::filesystem::path dxcDir;	///< where dxcompiler.dll is: next to dxc.exe
+		std::filesystem::path input;	///< the .dxil written by DXC
+		std::filesystem::path output;	///< the .shader to write
+		std::filesystem::path source;	///< optional: the .hlsl file, named in the messages
+		ShaderStage stage{ShaderStage::Vertex};
+	};
+
+	void printUsage()
+	{
+		std::fputs("usage: lattice_shader_tool --dxc-dir <folder> --stage vs|ps|cs --input <file.dxil> --output <file.shader> [--source <file.hlsl>]\n", stderr);
+	}
+
+	/// "vs", "ps" or "cs", as in shader file names (ADR-0017, section 4).
+	std::optional<ShaderStage> parseStage(std::string_view text)
+	{
+		if (text == "vs") return ShaderStage::Vertex;
+		if (text == "ps") return ShaderStage::Pixel;
+		if (text == "cs") return ShaderStage::Compute;
+		return std::nullopt;
+	}
+
+	/// Reads the "--name value" pairs. Prints the problem and the usage, and returns nothing, if an
+	/// option is unknown, has no value, or is missing.
+	std::optional<ToolOptions> parseArguments(int argc, char** argv)
+	{
+		ToolOptions options;
+		bool hasDxcDir = false, hasStage = false, hasInput = false, hasOutput = false;
+
+		for (int i = 1; i < argc; i += 2) {
+			const std::string_view name = argv[i];
+			if (i + 1 >= argc) {
+				std::fprintf(stderr, "lattice_shader_tool: error: option %s has no value\n", argv[i]);
+				printUsage();
+				return std::nullopt;
+			}
+			const std::string_view value = argv[i + 1];
+
+			if (name == "--dxc-dir") {
+				options.dxcDir = value;
+				hasDxcDir = true;
+			}
+			else if (name == "--stage") {
+				const std::optional<ShaderStage> stage = parseStage(value);
+				if (!stage) {
+					std::fprintf(stderr, "lattice_shader_tool: error: unknown stage %s, expected vs, ps or cs\n", argv[i + 1]);
+					return std::nullopt;
+				}
+				options.stage = *stage;
+				hasStage = true;
+			}
+			else if (name == "--input") {
+				options.input = value;
+				hasInput = true;
+			}
+			else if (name == "--output") {
+				options.output = value;
+				hasOutput = true;
+			}
+			else if (name == "--source") {
+				options.source = value;
+			}
+			else {
+				std::fprintf(stderr, "lattice_shader_tool: error: unknown option %s\n", argv[i]);
+				printUsage();
+				return std::nullopt;
+			}
+		}
+
+		if (!hasDxcDir || !hasStage || !hasInput || !hasOutput) {
+			std::fputs("lattice_shader_tool: error: --dxc-dir, --stage, --input and --output are all required\n", stderr);
+			printUsage();
+			return std::nullopt;
+		}
+		return options;
+	}
+
+	/// Prints "<file>: error: <message>", the form Visual Studio puts in its error list.
+	void printError(const std::filesystem::path& file, const char* message)
+	{
+		std::fprintf(stderr, "%s: error: %s\n", file.string().c_str(), message);
+	}
+
+	/// The same, with the failed HRESULT.
+	void printError(const std::filesystem::path& file, const char* message, HRESULT hr)
+	{
+		std::fprintf(stderr, "%s: error: %s (HRESULT 0x%08X)\n", file.string().c_str(), message, static_cast<unsigned>(hr));
+	}
+
+	/// The whole file, or nothing if it cannot be opened or read.
+	std::optional<std::vector<std::byte>> readFile(const std::filesystem::path& path)
+	{
+		std::ifstream file(path, std::ios::binary | std::ios::ate);
+		if (!file) {
+			return std::nullopt;
+		}
+		const std::streamsize size = file.tellg();
+		if (size < 0) {
+			return std::nullopt;
+		}
+		std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+		file.seekg(0);
+		if (!file.read(reinterpret_cast<char*>(bytes.data()), size)) {
+			return std::nullopt;
+		}
+		return bytes;
+	}
+
+	/// Loads dxcompiler.dll from dxcDir and creates DXC's utility object. The DLL is never
+	/// unloaded: the COM objects it creates run its code until they are destroyed, and the process
+	/// ends soon after. Returns null, after printing why, on failure.
+	ComPtr<IDxcUtils> loadDxcUtils(const std::filesystem::path& dxcDir)
+	{
+		const std::filesystem::path dllPath = dxcDir / "dxcompiler.dll";
+		const HMODULE module = LoadLibraryW(dllPath.c_str());
+		if (!module) {
+			printError(dllPath, "could not load the DXC library", HRESULT_FROM_WIN32(GetLastError()));
+			return nullptr;
+		}
+
+		const auto createInstance = reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(module, "DxcCreateInstance"));
+		if (!createInstance) {
+			printError(dllPath, "has no DxcCreateInstance function");
+			return nullptr;
+		}
+
+		ComPtr<IDxcUtils> utils;
+		const HRESULT hr = createInstance(CLSID_DxcUtils, IID_PPV_ARGS(&utils));
+		if (FAILED(hr)) {
+			printError(dllPath, "could not create IDxcUtils", hr);
+			return nullptr;
+		}
+		return utils;
+	}
+
+	/// The reflection of a DXIL container: what the shader reads. Null on failure; the caller
+	/// prints the error, with the shader's path.
+	ComPtr<ID3D12ShaderReflection> reflect(IDxcUtils* utils, std::span<const std::byte> dxil, HRESULT& hr)
+	{
+		const DxcBuffer buffer{
+			.Ptr = dxil.data(),
+			.Size = dxil.size(),
+			.Encoding = 0,	// bytecode, not text
+		};
+		ComPtr<ID3D12ShaderReflection> reflection;
+		hr = utils->CreateReflection(&buffer, IID_PPV_ARGS(&reflection));
+		if (FAILED(hr)) {
+			return nullptr;
+		}
+		return reflection;
+	}
+
+	/// The constant buffers the shader reads, as bindings. Prints an error naming the resource,
+	/// and returns nothing, for anything the engine cannot bind yet (ADR-0018, section 4).
+	std::optional<std::vector<ShaderBinding>> collectBindings(ID3D12ShaderReflection* reflection, const std::filesystem::path& input)
+	{
+		D3D12_SHADER_DESC desc{};
+		HRESULT hr = reflection->GetDesc(&desc);
+		if (FAILED(hr)) {
+			printError(input, "could not read the shader description", hr);
+			return std::nullopt;
+		}
+
+		std::vector<ShaderBinding> bindings;
+		bindings.reserve(desc.BoundResources);
+		char message[256];
+
+		for (UINT i = 0; i < desc.BoundResources; ++i) {
+			D3D12_SHADER_INPUT_BIND_DESC bind{};
+			hr = reflection->GetResourceBindingDesc(i, &bind);
+			if (FAILED(hr)) {
+				printError(input, "could not read a resource binding", hr);
+				return std::nullopt;
+			}
+
+			if (bind.Type != D3D_SIT_CBUFFER) {
+				std::snprintf(message, sizeof(message),
+					"uses %s, a texture, sampler or UAV: the engine binds only constant buffers for now (ADR-0018)", bind.Name);
+				printError(input, message);
+				return std::nullopt;
+			}
+			if (bind.Space != 0) {
+				std::snprintf(message, sizeof(message), "%s is in register space %u: only space 0 is used", bind.Name, bind.Space);
+				printError(input, message);
+				return std::nullopt;
+			}
+			if (bind.BindCount != 1) {
+				std::snprintf(message, sizeof(message), "%s is an array of constant buffers: not supported", bind.Name);
+				printError(input, message);
+				return std::nullopt;
+			}
+			if (bind.BindPoint >= kMaxConstantBufferSlots) {
+				std::snprintf(message, sizeof(message), "%s uses b%u, the last slot is b%u",
+					bind.Name, bind.BindPoint, kMaxConstantBufferSlots - 1);
+				printError(input, message);
+				return std::nullopt;
+			}
+
+			// Owned by the reflection: not a COM reference to release.
+			ID3D12ShaderReflectionConstantBuffer* buffer = reflection->GetConstantBufferByName(bind.Name);
+			D3D12_SHADER_BUFFER_DESC bufferDesc{};
+			hr = buffer->GetDesc(&bufferDesc);
+			if (FAILED(hr)) {
+				std::snprintf(message, sizeof(message), "could not read the size of %s", bind.Name);
+				printError(input, message, hr);
+				return std::nullopt;
+			}
+
+			bindings.push_back(ShaderBinding{
+				ShaderBindingKind::ConstantBuffer,
+				static_cast<std::uint8_t>(bind.BindPoint),
+				bufferDesc.Size,
+			});
+		}
+		return bindings;
+	}
+
+	/// Writes the bytes to the file, replacing it. Returns whether it worked.
+	bool writeFile(const std::filesystem::path& path, std::span<const std::byte> bytes)
+	{
+		std::ofstream file(path, std::ios::binary | std::ios::trunc);
+		if (!file) {
+			return false;
+		}
+		file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+		return static_cast<bool>(file);
+	}
+}
+
+int main(int argc, char** argv)
+{
+	const std::optional<ToolOptions> options = parseArguments(argc, argv);
+	if (!options) {
+		return 1;
+	}
+
+	// The file named in the messages about the shader itself.
+	const std::filesystem::path& shown = options->source.empty() ? options->input : options->source;
+
+	std::optional<std::vector<std::byte>> dxil = readFile(options->input);
+	if (!dxil) {
+		printError(options->input, "could not read the compiled shader");
+		return 1;
+	}
+
+	const ComPtr<IDxcUtils> utils = loadDxcUtils(options->dxcDir);
+	if (!utils) {
+		return 1;
+	}
+
+	HRESULT hr = S_OK;
+	const ComPtr<ID3D12ShaderReflection> reflection = reflect(utils.Get(), *dxil, hr);
+	if (!reflection) {
+		printError(shown, "DXC could not read its reflection: is it a DXIL container compiled without -Qstrip_reflect?", hr);
+		return 1;
+	}
+
+	std::optional<std::vector<ShaderBinding>> bindings = collectBindings(reflection.Get(), shown);
+	if (!bindings) {
+		return 1;
+	}
+
+	ShaderBytecode shader;
+	shader.stage = options->stage;
+	shader.code = std::move(*dxil);
+	shader.bindings = std::move(*bindings);
+
+	// Written last, in one go: a failed run leaves no partial .shader for the build to trust.
+	const std::vector<std::byte> file = lattice::rhi::encodeShaderFile(shader, ShaderFormat::DXIL);
+	if (!writeFile(options->output, file)) {
+		printError(options->output, "could not write the shader file");
+		std::error_code ignored;
+		std::filesystem::remove(options->output, ignored);
+		return 1;
+	}
+
+	return 0;
+}

@@ -1,9 +1,12 @@
 #include <array>
 #include <cstddef>
 #include <format>
+#include <numbers>
 #include <variant>
 
 #include "Engine/Application.h"
+#include "Math/Matrix.h"
+#include "Math/Vector.h"
 #include "Platform/Event.h"
 #include "RHI/Buffer.h"
 #include "RHI/Format.h"
@@ -37,6 +40,12 @@ namespace
 		{ {  0.5f, -0.5f, 0.0f }, { 0.0f, 1.0f, 0.0f } },
 		{ { -0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f } },
 	} };
+
+	// The cbuffer Transform of Shaders/Triangle.vs.hlsl reads a float4x4: the 64 bytes of a Mat4.
+	static_assert(sizeof(lattice::math::Mat4) == 64);
+
+	// A quarter turn per second: one whole turn in four seconds.
+	constexpr float kTurnsPerSecond = 0.25f;
 
 	// How the pipeline reads a Vertex: each field, its type, and where it starts in the struct.
 	constexpr std::array<lattice::rhi::VertexAttribute, 2> kLayout{ {
@@ -103,6 +112,15 @@ namespace
 		void onRender(float /*alpha*/) override
 		{
 			// The back buffer is already the render target, with a viewport over the whole window.
+			using lattice::math::Mat4;
+			const float angle = static_cast<float>(time().elapsed) * kTurnsPerSecond * 2.0f * std::numbers::pi_v<float>;
+
+			// Clip space spans [-1, 1] on both axes of a window that is not square: without this, the
+			// triangle stretches as it turns. A camera's projection will do it later.
+			const float aspect = static_cast<float>(swapChain().height()) / static_cast<float>(swapChain().width());
+			const Mat4 world = Mat4::scaling(lattice::math::Vec3(aspect, 1.0f, 1.0f)) * Mat4::rotationZ(angle);
+
+			commandList().setConstants(0, world);
 			commandList().setPipeline(_pipeline);
 			commandList().setVertexBuffer(_vertices);
 			commandList().draw(3);
