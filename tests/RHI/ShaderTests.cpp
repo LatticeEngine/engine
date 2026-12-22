@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -8,18 +11,25 @@
 #include <vector>
 
 #include "Logging/Logger.h"
+#include "Platform/Platform.h"
 #include "RHI/Shader.h"
+#include "RHI/ShaderFile.h"
 
-// ADR-0017, section 5: rhi::loadShader. The build compiles tests/Shaders/Test.vs.hlsl and
-// Test.ps.hlsl into shaders/ next to lattice_tests.exe (lattice_add_shaders in
-// tests/CMakeLists.txt). No GPU is needed: loading only reads files.
+// ADR-0017, section 5, and ADR-0018, section 4: rhi::loadShader. The build compiles
+// tests/Shaders/*.hlsl into .shader files in shaders/ next to lattice_tests.exe
+// (lattice_add_shaders in tests/CMakeLists.txt). No GPU is needed: loading only reads files.
 
 namespace {
 	using lattice::Logger;
 	using lattice::logging::Category;
 	using lattice::logging::Level;
 	using lattice::rhi::Backend;
+	using lattice::rhi::ShaderBinding;
+	using lattice::rhi::ShaderBindingKind;
+	using lattice::rhi::ShaderBytecode;
+	using lattice::rhi::ShaderFormat;
 	using lattice::rhi::ShaderStage;
+	using lattice::rhi::encodeShaderFile;
 	using lattice::rhi::loadShader;
 
 	class CaptureSink : public lattice::logging::Sink {
@@ -66,6 +76,34 @@ namespace {
 			&& code[0] == std::byte{'D'} && code[1] == std::byte{'X'}
 			&& code[2] == std::byte{'B'} && code[3] == std::byte{'C'};
 	}
+
+	// A .shader file written by the test itself into shaders/, removed at the end of the test.
+	class ScratchShaderFile {
+	public:
+		ScratchShaderFile(std::string_view fileName, const std::vector<std::byte>& bytes)
+			: _path(lattice::platform::executableDirectory() / "shaders" / fileName)
+		{
+			std::ofstream file(_path, std::ios::binary | std::ios::trunc);
+			file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+		}
+		~ScratchShaderFile()
+		{
+			std::error_code ignored;
+			std::filesystem::remove(_path, ignored);
+		}
+		ScratchShaderFile(const ScratchShaderFile&) = delete;
+		ScratchShaderFile& operator=(const ScratchShaderFile&) = delete;
+
+	private:
+		std::filesystem::path _path;
+	};
+
+	const ShaderBinding* findSlot(const ShaderBytecode& shader, std::uint8_t slot)
+	{
+		const auto it = std::find_if(shader.bindings.begin(), shader.bindings.end(),
+			[slot](const ShaderBinding& binding) { return binding.slot == slot; });
+		return it == shader.bindings.end() ? nullptr : &*it;
+	}
 }
 
 TEST_F(LoadShader, ReadsACompiledVertexShader)
@@ -99,7 +137,7 @@ TEST_F(LoadShader, AMissingShaderLogsItsPath)
 	const std::optional shader = loadShader(Backend::D3D12, "DoesNotExist", ShaderStage::Vertex);
 	EXPECT_FALSE(shader.has_value());
 	ASSERT_EQ(errors.size(), 1u);
-	EXPECT_NE(errors[0].find("DoesNotExist.vs.dxil"), std::string::npos);
+	EXPECT_NE(errors[0].find("DoesNotExist.vs.d3d12.shader"), std::string::npos);
 	EXPECT_NE(errors[0].find("shaders"), std::string::npos);
 }
 
@@ -108,7 +146,7 @@ TEST_F(LoadShader, AMissingStageLogsAnError)
 	// Test.cs.hlsl does not exist: the compute stage has no file.
 	EXPECT_FALSE(loadShader(Backend::D3D12, "Test", ShaderStage::Compute).has_value());
 	ASSERT_EQ(errors.size(), 1u);
-	EXPECT_NE(errors[0].find("Test.cs.dxil"), std::string::npos);
+	EXPECT_NE(errors[0].find("Test.cs.d3d12.shader"), std::string::npos);
 }
 
 TEST_F(LoadShader, BackendsWithoutCompiledShadersLogAnError)
@@ -119,4 +157,56 @@ TEST_F(LoadShader, BackendsWithoutCompiledShadersLogAnError)
 	EXPECT_NE(errors[0].find("Auto"), std::string::npos);
 	EXPECT_NE(errors[1].find("Vulkan"), std::string::npos);
 	EXPECT_NE(errors[2].find("OpenGL"), std::string::npos);
+}
+
+TEST_F(LoadShader, AShaderWithoutConstantsHasNoBindings)
+{
+	const std::optional shader = loadShader(Backend::D3D12, "Test", ShaderStage::Vertex);
+	ASSERT_TRUE(shader.has_value());
+	EXPECT_TRUE(shader->bindings.empty());
+}
+
+TEST_F(LoadShader, TheBindingsComeFromReflection)
+{
+	const std::optional shader = loadShader(Backend::D3D12, "Constants", ShaderStage::Vertex);
+	ASSERT_TRUE(shader.has_value());
+	EXPECT_TRUE(startsWithDxbc(shader->code));
+	ASSERT_EQ(shader->bindings.size(), 2u);
+
+	const ShaderBinding* camera = findSlot(*shader, 0);
+	ASSERT_NE(camera, nullptr);
+	EXPECT_EQ(camera->kind, ShaderBindingKind::ConstantBuffer);
+	EXPECT_EQ(camera->size, 64u);
+
+	const ShaderBinding* object = findSlot(*shader, 2);
+	ASSERT_NE(object, nullptr);
+	EXPECT_EQ(object->size, 32u);
+	EXPECT_TRUE(errors.empty());
+}
+
+TEST_F(LoadShader, AConstantBufferTheShaderNeverReadsIsNotABinding)
+{
+	const std::optional shader = loadShader(Backend::D3D12, "Constants", ShaderStage::Vertex);
+	ASSERT_TRUE(shader.has_value());
+	EXPECT_EQ(findSlot(*shader, 1), nullptr);
+}
+
+TEST_F(LoadShader, AnInvalidFileLogsItsPath)
+{
+	const ScratchShaderFile scratch("Invalid.vs.d3d12.shader", {std::byte{'D'}, std::byte{'X'}, std::byte{'B'}, std::byte{'C'}});
+	EXPECT_FALSE(loadShader(Backend::D3D12, "Invalid", ShaderStage::Vertex).has_value());
+	ASSERT_EQ(errors.size(), 1u);
+	EXPECT_NE(errors[0].find("Invalid.vs.d3d12.shader"), std::string::npos);
+}
+
+TEST_F(LoadShader, AFileOfAnotherStageIsRefused)
+{
+	ShaderBytecode pixel;
+	pixel.stage = ShaderStage::Pixel;
+	pixel.code = {std::byte{0}};
+	const ScratchShaderFile scratch("WrongStage.vs.d3d12.shader", encodeShaderFile(pixel, ShaderFormat::DXIL));
+
+	EXPECT_FALSE(loadShader(Backend::D3D12, "WrongStage", ShaderStage::Vertex).has_value());
+	ASSERT_EQ(errors.size(), 1u);
+	EXPECT_NE(errors[0].find("WrongStage.vs.d3d12.shader"), std::string::npos);
 }

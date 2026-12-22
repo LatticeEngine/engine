@@ -16,9 +16,12 @@ add_executable(lattice_tests
     Core/FixedStepperTests.cpp
     Core/TimeTests.cpp
     D3D12RHI/BufferTests.cpp
+    D3D12RHI/ConstantsTests.cpp
+    D3D12RHI/ConstantAllocatorTests.cpp
     D3D12RHI/DeviceTests.cpp
     D3D12RHI/DrawTests.cpp
     D3D12RHI/PipelineTests.cpp
+    D3D12RHI/RootSignatureTests.cpp
     D3D12RHI/SwapChainTests.cpp
     D3D12RHI/FrameTests.cpp
     Engine/ApplicationTests.cpp
@@ -53,6 +56,7 @@ add_executable(lattice_tests
     RHI/CreateDeviceTests.cpp
     RHI/PoolTests.cpp
     RHI/ShaderTests.cpp
+    RHI/ShaderFileTests.cpp
     Scene/ComponentTests.cpp
     Scene/SceneTests.cpp
     Scene/TransformTests.cpp
@@ -70,10 +74,13 @@ target_link_libraries(lattice_tests PRIVATE
     lattice_warnings
 )
 
-# The shaders of the loadShader tests, compiled into shaders/ next to lattice_tests.exe (ADR-0017).
+# The shaders of the loadShader tests, compiled into shaders/ next to lattice_tests.exe
+# (ADR-0017, ADR-0018).
 lattice_add_shaders(lattice_tests FILES
     Shaders/Test.vs.hlsl
     Shaders/Test.ps.hlsl
+    Shaders/Constants.vs.hlsl
+    Shaders/Constants.ps.hlsl
 )
 
 include(GoogleTest)

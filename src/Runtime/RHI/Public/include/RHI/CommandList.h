@@ -5,6 +5,7 @@
 /// section 1).
 
 #include <cstdint>
+#include <type_traits>
 
 #include "Math/Vector.h"
 #include "RHI/Handle.h"
@@ -77,6 +78,19 @@ namespace lattice::rhi {
 		virtual void setPipeline(PipelineHandle pipeline) = 0;
 		/// The following draws read their vertices from buffer, a vertex buffer.
 		virtual void setVertexBuffer(BufferHandle buffer) = 0;
+		/// Copies size bytes from data at once, and binds them to constant buffer slot slot (the
+		/// HLSL cbuffer at register(b<slot>)) for the following draws (ADR-0018, section 2). data
+		/// can be reused right after the call. The binding stays across setPipeline. Slots go from
+		/// 0 to kMaxConstantBufferSlots - 1; a constant buffer is at most 64 KiB.
+		virtual void setConstants(std::uint32_t slot, const void* data, std::uint32_t size) = 0;
+		/// setConstants(slot, &value, sizeof(T)): value's layout must match the HLSL cbuffer,
+		/// which packs its members into 16-byte vectors.
+		template<typename T>
+		void setConstants(std::uint32_t slot, const T& value)
+		{
+			static_assert(std::is_trivially_copyable_v<T>, "constants are copied as bytes");
+			setConstants(slot, &value, static_cast<std::uint32_t>(sizeof(T)));
+		}
 		/// Draws vertexCount vertices of the vertex buffer, from firstVertex: 3 for one triangle.
 		/// The default argument is here only: an override that repeated it could give another one.
 		virtual void draw(std::uint32_t vertexCount, std::uint32_t firstVertex = 0) = 0;

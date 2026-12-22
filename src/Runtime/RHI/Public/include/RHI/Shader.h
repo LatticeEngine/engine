@@ -1,8 +1,9 @@
 #pragma once
 
 /// @file
-/// Shaders in the RHI: compiled bytecode, loaded from the shaders/ folder next to the executable
-/// (ADR-0017, section 5). There is no shader object: the bytecode goes into a pipeline description.
+/// Shaders in the RHI: compiled bytecode and the resources it reads, loaded from the shaders/
+/// folder next to the executable (ADR-0017, section 5; ADR-0018, section 4). There is no shader
+/// object: the bytecode goes into a pipeline description.
 
 #include <cstddef>
 #include <cstdint>
@@ -20,16 +21,33 @@ namespace lattice::rhi {
 		Compute = 2		///< outside the draw pipeline: Name.cs.hlsl
 	};
 
-	/// One compiled shader, in the format of one backend (DXIL for D3D12).
-	struct ShaderBytecode {
-		ShaderStage stage{ShaderStage::Vertex};
-		std::vector<std::byte> code;	///< the file's bytes, as the backend's API takes them
+	/// What kind of resource a shader reads through a binding (ADR-0018). Textures and samplers
+	/// come with their own ADR.
+	enum class ShaderBindingKind : std::uint8_t {
+		ConstantBuffer = 0,	///< a cbuffer at register bN, set with CommandList::setConstants
 	};
 
-	/// Reads shaders/<name>.<stage>.<extension> next to the executable: loadShader(Backend::D3D12,
-	/// "Triangle", ShaderStage::Vertex) reads shaders/Triangle.vs.dxil. The extension comes from
-	/// the backend; only D3D12 has compiled shaders for now.
-	/// On failure (a backend without shaders, a missing or unreadable file) logs an error with the
-	/// full path, in category Renderer, and returns nothing.
+	/// One resource a shader reads, found by reflection when the shader is built (ADR-0018,
+	/// section 4).
+	struct ShaderBinding {
+		ShaderBindingKind kind{ ShaderBindingKind::ConstantBuffer };
+		std::uint8_t slot{ 0 };		///< the register number: 2 for register(b2)
+		std::uint32_t size{ 0 };	///< the bytes the shader reads, as HLSL packs its cbuffer
+	};
+
+	/// One compiled shader, in the format of one backend (DXIL for D3D12), with its bindings.
+	struct ShaderBytecode {
+		ShaderStage stage{ShaderStage::Vertex};
+		std::vector<std::byte> code;	///< the bytecode, as the backend's API takes it
+		std::vector<ShaderBinding> bindings;	///< the resources it reads, in no particular order
+	};
+
+	
+
+	/// Reads the .shader file shaders/<name>.<stage>.<backend>.shader next to the executable:
+	/// loadShader(Backend::D3D12, "Triangle", ShaderStage::Vertex) reads
+	/// shaders/Triangle.vs.d3d12.shader. Only D3D12 has compiled shaders for now.
+	/// On failure (a backend without shaders, a missing, unreadable or invalid file, a file of
+	/// another stage) logs an error with the full path, in category Renderer, and returns nothing.
 	[[nodiscard]] std::optional<ShaderBytecode> loadShader(Backend backend, std::string_view name, ShaderStage stage);
 }

@@ -53,7 +53,7 @@ function(lattice_add_module name)
 endfunction()
 
 # ---------------------------------------------------------------------------------------------------
-# Shaders (ADR-0017)
+# Shaders (ADR-0017, ADR-0018)
 # ---------------------------------------------------------------------------------------------------
 
 # DXC, the HLSL compiler: newest Windows SDK first, then the Vulkan SDK. LATTICE_DXC is a cache
@@ -87,9 +87,11 @@ endif()
 # )
 #
 # Compiles each shader at build time into the shaders/ folder next to <target>'s executable
-# (ADR-0017): Triangle.vs.hlsl becomes shaders/Triangle.vs.dxil. <target> is built after its
-# shaders, a shader that does not compile fails the build, and editing a shader or one of the
-# .hlsli files it includes recompiles it. The shader's own folder is on the include path.
+# (ADR-0017): DXC writes Triangle.vs.dxil in the build's shaders.dir/, then lattice_shader_tool
+# reads its reflection and writes shaders/Triangle.vs.d3d12.shader (ADR-0018, section 4).
+# <target> is built after its shaders, a shader that does not compile or that uses a resource the
+# engine cannot bind fails the build, and editing a shader, one of the .hlsli files it includes or
+# the tool rebuilds it. The shader's own folder is on the include path.
 function(lattice_add_shaders target)
     cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "FILES")
 
@@ -99,6 +101,12 @@ function(lattice_add_shaders target)
     if(NOT ARG_FILES)
         message(FATAL_ERROR "lattice_add_shaders(${target}): no FILES")
     endif()
+    if(NOT TARGET lattice_shader_tool)
+        message(FATAL_ERROR "lattice_add_shaders(${target}): the lattice_shader_tool target does not exist")
+    endif()
+
+    # The tool loads dxcompiler.dll from the folder of dxc.exe.
+    get_filename_component(dxcDir ${LATTICE_DXC} DIRECTORY)
 
     # The executable's folder, as the build lays it out: <binary dir>/<Config>/ with Visual Studio,
     # <binary dir>/ with single-configuration generators. OUTPUT cannot use $<TARGET_FILE_DIR>.
@@ -129,8 +137,10 @@ function(lattice_add_shaders target)
         set(stem "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")
         set(stage ${CMAKE_MATCH_2})
 
-        set(output "${outputDir}/${stem}.dxil")
-        set(depfile "${binaryDir}/shaders.dir/$<CONFIG>/${stem}.dxil.d")
+        set(intermediateDir "${binaryDir}/shaders.dir/$<CONFIG>")
+        set(dxil "${intermediateDir}/${stem}.dxil")
+        set(depfile "${intermediateDir}/${stem}.dxil.d")
+        set(output "${outputDir}/${stem}.d3d12.shader")
 
         # -MF only writes the list of included files, it does not compile: two calls.
         # $<SEMICOLON> keeps the Debug flags in one list item until COMMAND_EXPAND_LISTS splits them.
@@ -138,10 +148,14 @@ function(lattice_add_shaders target)
             "$<IF:$<CONFIG:Debug>,-Od$<SEMICOLON>-Zi$<SEMICOLON>-Qembed_debug,-O3>")
         add_custom_command(
             OUTPUT ${output}
-            COMMAND ${CMAKE_COMMAND} -E make_directory ${outputDir} "${binaryDir}/shaders.dir/$<CONFIG>"
-            COMMAND ${LATTICE_DXC} ${flags} -Fo ${output} -MF ${depfile} ${source}
-            COMMAND ${LATTICE_DXC} ${flags} -Fo ${output} ${source}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${outputDir} ${intermediateDir}
+            COMMAND ${LATTICE_DXC} ${flags} -Fo ${dxil} -MF ${depfile} ${source}
+            COMMAND ${LATTICE_DXC} ${flags} -Fo ${dxil} ${source}
+            COMMAND $<TARGET_FILE:lattice_shader_tool> --dxc-dir ${dxcDir} --stage ${stage}
+                    --input ${dxil} --output ${output} --source ${source}
             MAIN_DEPENDENCY ${source}
+            # The tool is built first, and a new tool rewrites every .shader file.
+            DEPENDS lattice_shader_tool
             DEPFILE ${depfile}
             COMMENT "Compiling shader ${fileName}"
             COMMAND_EXPAND_LISTS

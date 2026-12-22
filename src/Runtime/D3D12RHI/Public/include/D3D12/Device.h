@@ -8,6 +8,7 @@
 #include <memory>
 #include <cstdint>
 #include <array>
+#include <optional>
 #include <vector>
 
 // DirectX includes
@@ -19,6 +20,7 @@
 #include "RHI/Handle.h"
 #include "RHI/Pool.h"
 #include "D3D12/Buffer.h"
+#include "D3D12/ConstantAllocator.h"
 #include "D3D12/Pipeline.h"
 #include "D3D12/Texture.h"
 
@@ -73,6 +75,11 @@ namespace lattice::d3d12 {
 		/// records into the allocator of this slot.
 		[[nodiscard]] std::uint32_t frameIndex() const noexcept;
 
+		/// The upload memory of the current frame's constants, for CommandList::setConstants
+		/// (ADR-0018, section 2). endFrame() retires its pages, beginFrame() and waitIdle() take
+		/// back the ones the GPU is done with.
+		[[nodiscard]] ConstantAllocator& constants() noexcept;
+
 		/// A buffer in an upload heap: the CPU writes desc.initialData into it once, the GPU reads
 		/// it from system memory. Enough for a few vertices; big meshes will need a default heap
 		/// and a copy. A null handle on failure.
@@ -82,8 +89,9 @@ namespace lattice::d3d12 {
 		/// The buffer of handle, or nullptr if the handle is null or stale.
 		[[nodiscard]] Buffer* buffer(rhi::BufferHandle handle);
 
-		/// A pipeline state with an empty root signature: the shaders read no resource yet.
-		/// A null handle on failure.
+		/// A pipeline state and its root signature, of the tier its shaders' constant buffers need,
+		/// from the device's cache (ADR-0018, section 3). A null handle on failure, among them two
+		/// shaders reading the same slot with different sizes.
 		[[nodiscard]] rhi::PipelineHandle createPipeline(const rhi::PipelineDesc& desc) override;
 		/// Releases the pipeline once the GPU is done with the frames that may use it.
 		void destroy(rhi::PipelineHandle pipeline) override;
@@ -115,6 +123,13 @@ namespace lattice::d3d12 {
 		template<typename Tag, typename T>
 		static void releaseCompleted(std::vector<Pending<Tag>>& pending, rhi::Pool<Tag, T>& pool, std::uint64_t completed);
 
+		// The tier of root signature for slotsUsed constant buffer slots (highest slot + 1): rounded
+		// up to 0, 1, 2, 4 or 8.
+		static std::uint32_t constantTier(std::uint32_t slotsUsed) noexcept;
+		// The root signature of a tier, from the cache, created the first time. Null on failure,
+		// after logging why.
+		ID3D12RootSignature* rootSignature(std::uint32_t tier);
+
 		// Blocks until _fence reaches value: at once if the GPU is already there.
 		void waitForFence(std::uint64_t value);
 
@@ -138,6 +153,10 @@ namespace lattice::d3d12 {
 		std::vector<Pending<rhi::PipelineTag>> _pendingPipelines;
 
 		// Last: destroyed first, so their resources go before the device that created them.
+		// Empty until createDevice(): the allocator needs the device to create its pages.
+		std::optional<ConstantAllocator> _constants;
+		// The root signatures by tier, indexed by the tier itself: only 0, 1, 2, 4 and 8 are used.
+		std::array<Microsoft::WRL::ComPtr<ID3D12RootSignature>, rhi::kMaxConstantBufferSlots + 1> _rootSignatures;
 		rhi::Pool<rhi::TextureTag, Texture> _textures;
 		rhi::Pool<rhi::BufferTag, Buffer> _buffers;
 		rhi::Pool<rhi::PipelineTag, Pipeline> _pipelines;

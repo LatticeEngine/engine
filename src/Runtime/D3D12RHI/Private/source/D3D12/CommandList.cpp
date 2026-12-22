@@ -1,6 +1,10 @@
 #include "D3D12/CommandList.h"
 
+#include <cstring>
+#include <optional>
+
 #include "D3D12/Buffer.h"
+#include "D3D12/ConstantAllocator.h"
 #include "D3D12/Device.h"
 #include "D3D12/Pipeline.h"
 #include "D3D12/Texture.h"
@@ -69,6 +73,14 @@ namespace lattice::d3d12 {
 		{
 			LATTICE_LOG_ERROR(Renderer, "Could not reset the command list (HRESULT 0x{:08X})", static_cast<unsigned long>(hr));
 		}
+
+		// A reset list has nothing bound, and the last frame's constants are in pages the
+		// allocator may already give to this frame.
+		_constants = {};
+		_rootSignature = nullptr;
+		_hasPipeline = false;
+		_pipelineSlots = 0;
+		_pipelineSizes = {};
 	}
 
 	void CommandList::end()
@@ -168,11 +180,50 @@ namespace lattice::d3d12 {
 			return;
 		}
 
-		// The root signature is set apart from the pipeline state that contains it: the resources
-		// bound to the list stay bound across pipelines that share it.
-		_list->SetGraphicsRootSignature(pipeline->rootSignature.Get());
+		// The root signature is set apart from the pipeline state: the constants bound to the list
+		// stay bound across pipelines that share it. Another one forgets them: bind them again.
+		if (pipeline->rootSignature.Get() != _rootSignature)
+		{
+			_rootSignature = pipeline->rootSignature.Get();
+			_list->SetGraphicsRootSignature(_rootSignature);
+			for (std::uint32_t slot = 0; slot < pipeline->constantSlots; ++slot)
+			{
+				if (_constants[slot].gpu != 0)
+					_list->SetGraphicsRootConstantBufferView(slot, _constants[slot].gpu);
+			}
+		}
+
+		_hasPipeline = true;
+		_pipelineSlots = pipeline->constantSlots;
+		_pipelineSizes = pipeline->constantSizes;
 		_list->SetPipelineState(pipeline->pipelineState.Get());
 		_list->IASetPrimitiveTopology(pipeline->topology);
+	}
+
+	void CommandList::setConstants(std::uint32_t slot, const void* data, std::uint32_t size)
+	{
+		if (slot >= rhi::kMaxConstantBufferSlots)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Set of constants at slot b{}: the last slot is b{}", slot, rhi::kMaxConstantBufferSlots - 1);
+			return;
+		}
+		if (data == nullptr)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Set of constants at slot b{} from a null pointer", slot);
+			return;
+		}
+
+		// The allocator logs why when it refuses (0 bytes, more than 64 KiB).
+		const std::optional<ConstantAllocator::Allocation> allocation = _device->constants().allocate(size);
+		if (!allocation)
+			return;
+
+		std::memcpy(allocation->cpu, data, size);
+		_constants[slot] = { allocation->gpu, size };
+
+		// Bound now if the root signature set has this slot; else by the next setPipeline.
+		if (slot < _pipelineSlots)
+			_list->SetGraphicsRootConstantBufferView(slot, allocation->gpu);
 	}
 
 	void CommandList::setVertexBuffer(rhi::BufferHandle handle)
@@ -194,6 +245,30 @@ namespace lattice::d3d12 {
 
 	void CommandList::draw(std::uint32_t vertexCount, std::uint32_t firstVertex)
 	{
+		if (!_hasPipeline)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Draw skipped: no pipeline is set");
+			return;
+		}
+
+		// An unset root CBV makes the GPU read an invalid address: check every slot the shaders read.
+		for (std::uint32_t slot = 0; slot < rhi::kMaxConstantBufferSlots; ++slot)
+		{
+			const std::uint32_t needed = _pipelineSizes[slot];
+			if (needed == 0)
+				continue;
+			if (_constants[slot].gpu == 0)
+			{
+				LATTICE_LOG_ERROR(Renderer, "Draw skipped: the pipeline reads b{}, and no setConstants set it", slot);
+				return;
+			}
+			if (_constants[slot].size < needed)
+			{
+				LATTICE_LOG_ERROR(Renderer, "Draw skipped: the pipeline reads {} bytes at b{}, setConstants set only {}", needed, slot, _constants[slot].size);
+				return;
+			}
+		}
+
 		// One instance: the vertices are drawn once.
 		_list->DrawInstanced(vertexCount, 1, firstVertex, 0);
 	}
