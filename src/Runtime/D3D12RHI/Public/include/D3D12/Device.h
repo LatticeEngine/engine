@@ -41,6 +41,9 @@ namespace lattice::d3d12 {
 		/// How many depth targets can exist at once: the size of the heap of their views. One more
 		/// makes createTexture fail.
 		static constexpr std::uint32_t kMaxDepthTargets = 64;
+		/// The same for the textures of TextureUsage::RenderTarget. The images of a swap chain do not
+		/// count: it has its own heap.
+		static constexpr std::uint32_t kMaxRenderTargets = 64;
 
 		/// Creates and initializes the device: debug layer, adapter, device, queue, fence,
 		/// descriptor heaps. nullptr if one of these steps fails; the reason is in the log.
@@ -115,8 +118,9 @@ namespace lattice::d3d12 {
 
 		/// A texture in video memory. A depth target gets its view (ADR-0019, section 2): it is created
 		/// ready to be written as depth, and stays in that state. The levels of a sampled texture are
-		/// copied by the uploader, like the data of a buffer (ADR-0020, section 2). A null handle on
-		/// failure, among them no view left in the heap.
+		/// copied by the uploader, like the data of a buffer (ADR-0020, section 2). A render target gets
+		/// two views, to draw into it and to read it, and is created in the RenderTarget state
+		/// (ADR-0021, section 9). A null handle on failure, among them no view left in a heap.
 		[[nodiscard]] rhi::TextureHandle createTexture(const rhi::TextureDesc& desc) override;
 		/// Releases the texture and its view once the GPU is done with the frames that may use them.
 		/// Refuses an image of the swap chain, which is not its own.
@@ -151,7 +155,9 @@ namespace lattice::d3d12 {
 		bool createDevice();
 		bool createQueue();			// the direct (graphics) queue
 		bool createFence();			// the fence and the event to wait on it
-		bool createDsvHeap();		// the heap of the depth views, all of them free
+		bool createTargetHeaps();	// the heaps of the render target and depth views, all of them free
+		// One of them: count views of a type, whose addresses go to free.
+		bool createTargetHeap(D3D12_DESCRIPTOR_HEAP_TYPE type, std::uint32_t count, Microsoft::WRL::ComPtr<ID3D12DescriptorHeap>& heap, std::vector<D3D12_CPU_DESCRIPTOR_HANDLE>& free);
 
 		// Releases the pending buffers, pipelines and textures whose fence value the GPU has reached. After a
 		// wait on the fence: beginFrame() and waitIdle().
@@ -174,9 +180,10 @@ namespace lattice::d3d12 {
 		// after logging why.
 		ID3D12RootSignature* rootSignature(const RootSignatureKey& key);
 
-		// The two usages of createTexture(), which has checked the size.
+		// The three usages of createTexture(), which has checked the size.
 		rhi::TextureHandle createDepthTarget(const rhi::TextureDesc& desc);
 		rhi::TextureHandle createSampledTexture(const rhi::TextureDesc& desc);
+		rhi::TextureHandle createRenderTarget(const rhi::TextureDesc& desc);
 
 		// Sends the copies recorded by the uploader, if any. Before each submit(), so that the draws
 		// find their data, and before each signal: a resource destroyed since then is released once
@@ -211,6 +218,9 @@ namespace lattice::d3d12 {
 		// createTexture() takes one, removeTexture() gives it back.
 		Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> _dsvHeap;
 		std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> _freeDsvs;
+		// The same for the render targets.
+		Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> _rtvHeap;
+		std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> _freeRtvs;
 
 		// Last: destroyed first, so their resources go before the device that created them.
 		// Empty until createDevice(): the allocator needs the device to create its pages.

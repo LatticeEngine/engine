@@ -76,7 +76,7 @@ namespace lattice::d3d12 {
 	private:
 		CommandList() = default;
 
-		// The checks common to draw() and drawIndexed(): a pipeline, a depth target that matches it,
+		// The checks common to draw() and drawIndexed(): a pipeline, targets that match it,
 		// and the constants, textures and samplers it reads.
 		// Logs why when it returns false.
 		bool canDraw() const;
@@ -117,6 +117,8 @@ namespace lattice::d3d12 {
 		std::uint32_t _textureParameter{0};
 		std::uint32_t _samplerParameter{0};
 		std::uint32_t _indexCount{0};					// indices in the current index buffer; 0: none set
+		rhi::Format _targetFormat{ rhi::Format::Unknown };	// of the current render target; Unknown: none set
+		rhi::Format _pipelineTargetFormat{ rhi::Format::Unknown };	// Pipeline::renderTargetFormat of the current pipeline
 		rhi::Format _depthFormat{rhi::Format::Unknown};	// of the current depth target; Unknown: none set
 		rhi::Format _pipelineDepthFormat{ rhi::Format::Unknown };	// Pipeline::depthFormat of the current pipeline
 		std::vector<rhi::ReadbackHandle> _readbacks;	// recorded since begin()

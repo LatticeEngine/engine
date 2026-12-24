@@ -16,8 +16,8 @@ namespace lattice::rhi {
 		Format format{ Format::Unknown };	///< of one pixel: the format of the texture
 		std::uint32_t width{ 0 };			///< in pixels
 		std::uint32_t height{ 0 };			///< in pixels
-		/// The rows from top to bottom, with nothing between them: pixel (x, y) of a format of
-		/// 4 bytes starts at (y * width + x) * 4.
+		/// The rows from top to bottom, with nothing between them: pixel (x, y) starts at
+		/// (y * width + x) * bytesPerPixel(format).
 		std::vector<std::byte> pixels;
 	};
 }

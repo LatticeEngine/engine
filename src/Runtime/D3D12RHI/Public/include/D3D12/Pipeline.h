@@ -47,6 +47,9 @@ namespace lattice::d3d12 {
 		[[nodiscard]] std::uint32_t textureParameter() const noexcept { return constantSlots; }
 		/// The root parameter of the table of samplers, if there is one: the last.
 		[[nodiscard]] std::uint32_t samplerParameter() const noexcept { return constantSlots + (textureSlots > 0 ? 1 : 0); }
+		/// The format of the render target it draws into. The command list compares it to the target set
+		/// before a draw.
+		rhi::Format renderTargetFormat{ rhi::Format::Unknown };
 		/// The format of the depth target it draws with; Unknown: drawn without one. The command list
 		/// compares it to the target set before a draw.
 		rhi::Format depthFormat{ rhi::Format::Unknown };

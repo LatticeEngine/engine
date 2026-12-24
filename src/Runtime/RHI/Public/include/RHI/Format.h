@@ -17,6 +17,23 @@ namespace lattice::rhi {
 		RGB32Float = 3,		///< 3 floats: a position, a normal, a colour
 		RGBA32Float = 4,	///< 4 floats: a colour with alpha
 		D32Float = 5,		///< 1 float: the depth of a pixel, for a depth target (ADR-0019)
-		RGBA8UnormSrgb = 6	///< RGBA8Unorm holding sRGB colours: linear once read by a shader, converted back when written (ADR-0020). An image of colours, the back buffer
+		RGBA8UnormSrgb = 6,	///< RGBA8Unorm holding sRGB colours: linear once read by a shader, converted back when written (ADR-0020). An image of colours, the back buffer
+		RGBA16Float = 7		///< 4 floats of 16 bits: a colour that can be above 1, up to 65504, for a render target (ADR-0021)
 	};
+
+	/// The size of one pixel, or of one field of a vertex; 0 for Unknown.
+	[[nodiscard]] constexpr std::uint32_t bytesPerPixel(Format format) noexcept
+	{
+		switch (format) {
+		case Format::Unknown:        return 0;
+		case Format::RGBA8Unorm:     return 4;
+		case Format::RG32Float:      return 8;
+		case Format::RGB32Float:     return 12;
+		case Format::RGBA32Float:    return 16;
+		case Format::D32Float:       return 4;
+		case Format::RGBA8UnormSrgb: return 4;
+		case Format::RGBA16Float:    return 8;
+		}
+		return 0;
+	}
 }

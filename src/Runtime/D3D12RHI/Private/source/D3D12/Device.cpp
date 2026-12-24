@@ -202,26 +202,32 @@ namespace lattice::d3d12 {
 		return true;
 	}
 
-	bool Device::createDsvHeap()
+	bool Device::createTargetHeaps()
+	{
+		return createTargetHeap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, kMaxDepthTargets, _dsvHeap, _freeDsvs)
+			&& createTargetHeap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kMaxRenderTargets, _rtvHeap, _freeRtvs);
+	}
+
+	bool Device::createTargetHeap(D3D12_DESCRIPTOR_HEAP_TYPE type, std::uint32_t count, Microsoft::WRL::ComPtr<ID3D12DescriptorHeap>& heap, std::vector<D3D12_CPU_DESCRIPTOR_HANDLE>& free)
 	{
 		D3D12_DESCRIPTOR_HEAP_DESC desc{};
-		desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-		desc.NumDescriptors = kMaxDepthTargets;
+		desc.Type = type;
+		desc.NumDescriptors = count;
 
-		const HRESULT hr = _device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&_dsvHeap));
+		const HRESULT hr = _device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap));
 		if (FAILED(hr))
 		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create the depth-stencil view heap (HRESULT 0x{:08X})", static_cast<unsigned long>(hr));
+			LATTICE_LOG_ERROR(Renderer, "Could not create the {} view heap (HRESULT 0x{:08X})", type == D3D12_DESCRIPTOR_HEAP_TYPE_DSV ? "depth-stencil" : "render target", static_cast<unsigned long>(hr));
 			return false;
 		}
 
 		// The size of a view depends on the GPU. Every place of the heap starts free.
-		const UINT dsvSize = _device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-		D3D12_CPU_DESCRIPTOR_HANDLE dsv = _dsvHeap->GetCPUDescriptorHandleForHeapStart();
-		for (std::uint32_t i = 0; i < kMaxDepthTargets; ++i)
+		const UINT viewSize = _device->GetDescriptorHandleIncrementSize(type);
+		D3D12_CPU_DESCRIPTOR_HANDLE view = heap->GetCPUDescriptorHandleForHeapStart();
+		for (std::uint32_t i = 0; i < count; ++i)
 		{
-			_freeDsvs.push_back(dsv);
-			dsv.ptr += dsvSize;
+			free.push_back(view);
+			view.ptr += viewSize;
 		}
 		return true;
 	}
@@ -284,7 +290,7 @@ namespace lattice::d3d12 {
 
 		// The steps in order. The first failure stops everything: the half-built device is
 		// destroyed with the unique_ptr, and the destructor copes with missing members.
-		if (!device->enableDebugLayer() || !device->pickAdapter() || !device->createDevice() || !device->createQueue() || !device->createFence() || !device->createDsvHeap())
+		if (!device->enableDebugLayer() || !device->pickAdapter() || !device->createDevice() || !device->createQueue() || !device->createFence() || !device->createTargetHeaps())
 		{
 			return nullptr;
 		}
@@ -318,10 +324,13 @@ namespace lattice::d3d12 {
 
 	void Device::removeTexture(rhi::TextureHandle handle)
 	{
-		// Its view goes back to the free ones. An image of the swap chain has none.
+		// Its views go back to the free ones. Not the one of an image of the swap chain, which has its
+		// own heap.
 		const Texture* removed = texture(handle);
 		if (removed != nullptr && removed->dsv.ptr != 0)
 			_freeDsvs.push_back(removed->dsv);
+		if (removed != nullptr && removed->rtv.ptr != 0 && removed->ownedByDevice)
+			_freeRtvs.push_back(removed->rtv);
 		if (removed != nullptr && removed->srv.ptr != 0)
 			_descriptors->removeView(removed->srv);
 
@@ -534,6 +543,7 @@ namespace lattice::d3d12 {
 		}
 
 		Pipeline pipeline;
+		pipeline.renderTargetFormat = desc.renderTargetFormat;
 		pipeline.depthFormat = desc.depthFormat;
 
 		// What both shaders read, slot by slot: a constant buffer both read must have one size.
@@ -654,6 +664,7 @@ namespace lattice::d3d12 {
 		{
 		case rhi::TextureUsage::DepthTarget:	return createDepthTarget(desc);
 		case rhi::TextureUsage::Sampled:		return createSampledTexture(desc);
+		case rhi::TextureUsage::RenderTarget:	return createRenderTarget(desc);
 		}
 		LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": unknown usage {}", desc.name, static_cast<int>(desc.usage));
 		return {};
@@ -712,7 +723,7 @@ namespace lattice::d3d12 {
 		texture.srv = _descriptors->addView(*texture.resource.Get());
 		if (texture.srv.ptr == 0)
 		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the {} sampled textures of the device are all in use", desc.name, DescriptorHeaps::kMaxTextures);
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the {} textures shaders can read are all in use", desc.name, DescriptorHeaps::kMaxTextures);
 			return {};
 		}
 
@@ -785,6 +796,75 @@ namespace lattice::d3d12 {
 		texture.dsv = _freeDsvs.back();
 		_freeDsvs.pop_back();
 		_device->CreateDepthStencilView(texture.resource.Get(), nullptr, texture.dsv);
+		texture.format = desc.format;
+		texture.ownedByDevice = true;
+		return addTexture(std::move(texture));
+	}
+
+	rhi::TextureHandle Device::createRenderTarget(const rhi::TextureDesc& desc)
+	{
+		if (desc.format != rhi::Format::RGBA16Float && desc.format != rhi::Format::RGBA8Unorm && desc.format != rhi::Format::RGBA8UnormSrgb)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a render target must be RGBA16Float, RGBA8Unorm or RGBA8UnormSrgb", desc.name);
+			return {};
+		}
+
+		if (!desc.levels.empty())
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": a render target takes no levels, it is drawn into", desc.name);
+			return {};
+		}
+
+		// The view is taken at the end, once nothing can fail; this only checks that there is one.
+		if (_freeRtvs.empty())
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the {} render targets of the device are all in use", desc.name, kMaxRenderTargets);
+			return {};
+		}
+
+		D3D12_HEAP_PROPERTIES heap{};
+		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+		D3D12_RESOURCE_DESC resourceDesc{};
+		resourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		resourceDesc.Width = desc.width;
+		resourceDesc.Height = desc.height;
+		resourceDesc.DepthOrArraySize = 1;
+		resourceDesc.MipLevels = 1;
+		resourceDesc.Format = toDxgi(desc.format);
+		resourceDesc.SampleDesc.Count = 1;
+		resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+		resourceDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+
+		// The colour clears will use, known in advance: faster clears.
+		D3D12_CLEAR_VALUE clearValue{};
+		clearValue.Format = resourceDesc.Format;
+		clearValue.Color[0] = desc.clearColor.x;
+		clearValue.Color[1] = desc.clearColor.y;
+		clearValue.Color[2] = desc.clearColor.z;
+		clearValue.Color[3] = desc.clearColor.w;
+
+		Texture texture;
+		const HRESULT hr = _device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &resourceDesc, D3D12_RESOURCE_STATE_RENDER_TARGET, &clearValue, IID_PPV_ARGS(&texture.resource));
+		if (FAILED(hr))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\" of {}x{} (HRESULT 0x{:08X})", desc.name, desc.width, desc.height, static_cast<unsigned long>(hr));
+			return {};
+		}
+
+		if (!desc.name.empty())
+			texture.resource->SetName(toWide(desc.name).c_str());
+
+		texture.srv = _descriptors->addView(*texture.resource.Get());
+		if (texture.srv.ptr == 0)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the {} textures shaders can read are all in use", desc.name, DescriptorHeaps::kMaxTextures);
+			return {};
+		}
+
+		texture.rtv = _freeRtvs.back();
+		_freeRtvs.pop_back();
+		_device->CreateRenderTargetView(texture.resource.Get(), nullptr, texture.rtv);
 		texture.format = desc.format;
 		texture.ownedByDevice = true;
 		return addTexture(std::move(texture));
@@ -870,7 +950,7 @@ namespace lattice::d3d12 {
 		if (readback->fenceValue == 0 || _fence->GetCompletedValue() < readback->fenceValue)
 			return std::nullopt;
 
-		const std::size_t rowSize = static_cast<std::size_t>(readback->width) * 4;	// RGBA8: 4 bytes per pixel
+		const std::size_t rowSize = static_cast<std::size_t>(readback->width) * rhi::bytesPerPixel(readback->format);
 		const D3D12_RANGE readRange{ 0, static_cast<std::size_t>(readback->rowPitch) * (readback->height - 1) + rowSize };
 		void* mapped = nullptr;
 		const HRESULT hr = readback->resource->Map(0, &readRange, &mapped);
