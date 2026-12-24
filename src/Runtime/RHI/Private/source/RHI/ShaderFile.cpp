@@ -3,14 +3,15 @@
 #include <array>
 #include <cassert>
 #include <limits>
+#include <string>
+#include <utility>
 
 #include "Logging/Logger.h"
 
 namespace lattice::rhi {
 	namespace {
-		/// Sizes of the fixed parts of the layout (see ShaderFile.h).
+		/// Size of the fixed part of the layout (see ShaderFile.h).
 		constexpr std::size_t kHeaderSize = 16;
-		constexpr std::size_t kBindingSize = 8;
 
 		void appendU8(std::vector<std::byte>& out, std::uint8_t value)
 		{
@@ -32,15 +33,28 @@ namespace lattice::rhi {
 			}
 		}
 
-		/// Reads the layout's fields one after the other. The caller checks the sizes first:
-		/// reading past the end is a bug, caught by the asserts.
+		/// A name: its length, then its characters.
+		void appendName(std::vector<std::byte>& out, std::string_view name)
+		{
+			assert(name.size() <= std::numeric_limits<std::uint16_t>::max());
+			appendU16(out, static_cast<std::uint16_t>(name.size()));
+			for (char c : name) {
+				appendU8(out, static_cast<std::uint8_t>(c));
+			}
+		}
+
+		/// Reads the layout's fields one after the other. Past the end, a read gives zeros and
+		/// isPastEnd() becomes true for good: the caller checks it once after several reads.
 		class ByteReader {
 		public:
 			explicit ByteReader(std::span<const std::byte> bytes) noexcept : _bytes(bytes) {}
 
 			std::uint8_t readU8() noexcept
 			{
-				assert(_offset < _bytes.size());
+				if (_offset >= _bytes.size()) {
+					_isPastEnd = true;
+					return 0;
+				}
 				return std::to_integer<std::uint8_t>(_bytes[_offset++]);
 			}
 
@@ -62,18 +76,34 @@ namespace lattice::rhi {
 				return value;
 			}
 
-			/// The next count bytes, as a view into the buffer.
+			/// The next count bytes, as a view into the buffer; none if fewer are left.
 			std::span<const std::byte> readBytes(std::size_t count) noexcept
 			{
-				assert(count <= _bytes.size() - _offset);
+				if (count > remaining()) {
+					_isPastEnd = true;
+					return {};
+				}
 				const std::span<const std::byte> part = _bytes.subspan(_offset, count);
 				_offset += count;
 				return part;
 			}
 
+			/// Its length, then its characters.
+			std::string readName()
+			{
+				const std::span<const std::byte> characters = readBytes(readU16());
+				return std::string(reinterpret_cast<const char*>(characters.data()), characters.size());
+			}
+
+			/// The bytes not read yet.
+			std::size_t remaining() const noexcept { return _bytes.size() - _offset; }
+			/// Whether a read asked for more bytes than there were.
+			bool isPastEnd() const noexcept { return _isPastEnd; }
+
 		private:
 			std::span<const std::byte> _bytes;
 			std::size_t _offset = 0;
+			bool _isPastEnd = false;
 		};
 
 		/// Stage values a file may hold: the ones ShaderStage defines.
@@ -84,6 +114,38 @@ namespace lattice::rhi {
 
 		/// Binding kinds a file may hold: the ones ShaderBindingKind defines.
 		constexpr std::uint8_t kBindingKindCount = static_cast<std::uint8_t>(ShaderBindingKind::Sampler) + 1;
+		/// The same for ShaderValueType.
+		constexpr std::uint8_t kValueTypeCount = static_cast<std::uint8_t>(ShaderValueType::Float4) + 1;
+
+		/// Reads the members of a binding into it. Logs an error and returns false if one is wrong.
+		bool readMembers(ByteReader& reader, std::uint16_t count, ShaderBinding& binding, std::string_view sourceName)
+		{
+			for (std::uint16_t i = 0; i < count; ++i) {
+				const std::uint8_t typeValue = reader.readU8();
+				ShaderMember member;
+				member.offset = reader.readU32();
+				member.name = reader.readName();
+
+				if (reader.isPastEnd()) {
+					LATTICE_LOG_ERROR(Renderer, "Shader file {} ends in the middle of the members of {}", sourceName, binding.name);
+					return false;
+				}
+				if (typeValue >= kValueTypeCount) {
+					LATTICE_LOG_ERROR(Renderer, "Shader file {}: member {} of {} has an unknown type {}", sourceName, member.name, binding.name, typeValue);
+					return false;
+				}
+				member.type = static_cast<ShaderValueType>(typeValue);
+
+				// Values are copied at this offset later: it must be inside the buffer.
+				if (member.offset >= binding.size || valueSize(member.type) > binding.size - member.offset) {
+					LATTICE_LOG_ERROR(Renderer, "Shader file {}: member {} at byte {} does not fit in the {} bytes of {}",
+						sourceName, member.name, member.offset, binding.size, binding.name);
+					return false;
+				}
+				binding.members.push_back(std::move(member));
+			}
+			return true;
+		}
 	}
 
 	std::vector<std::byte> encodeShaderFile(const ShaderBytecode& shader, ShaderFormat format)
@@ -92,7 +154,7 @@ namespace lattice::rhi {
 		assert(shader.code.size() <= std::numeric_limits<std::uint32_t>::max());
 
 		std::vector<std::byte> out;
-		out.reserve(kHeaderSize + kBindingSize * shader.bindings.size() + shader.code.size());
+		out.reserve(kHeaderSize + shader.code.size());	// the bindings are small next to the bytecode
 
 		// Header
 		for (char c : kShaderFileMagic) {
@@ -108,8 +170,15 @@ namespace lattice::rhi {
 		for (const ShaderBinding& binding : shader.bindings) {
 			appendU8(out, static_cast<std::uint8_t>(binding.kind));
 			appendU8(out, binding.slot);
-			appendU16(out, 0);	// reserved
+			assert(binding.members.size() <= std::numeric_limits<std::uint16_t>::max());
+			appendU16(out, static_cast<std::uint16_t>(binding.members.size()));
 			appendU32(out, binding.size);
+			appendName(out, binding.name);
+			for (const ShaderMember& member : binding.members) {
+				appendU8(out, static_cast<std::uint8_t>(member.type));
+				appendU32(out, member.offset);
+				appendName(out, member.name);
+			}
 		}
 
 		// Bytecode
@@ -158,26 +227,22 @@ namespace lattice::rhi {
 		const std::uint16_t bindingCount = reader.readU16();
 		const std::uint32_t codeSize = reader.readU32();
 
-		// The parts must fill the file exactly: nothing missing, nothing after the bytecode.
-		const std::uint64_t announced = kHeaderSize + std::uint64_t{kBindingSize} * bindingCount + codeSize;
-		if (announced != bytes.size()) {
-			LATTICE_LOG_ERROR(Renderer, "Shader file {} is {} bytes, its header announces {} ({} bindings, {} bytes of bytecode)",
-				sourceName, bytes.size(), announced, bindingCount, codeSize);
-			return std::nullopt;
-		}
-
 		ShaderBytecode shader;
 		shader.stage = static_cast<ShaderStage>(stage);
 
 		// Bindings
-		shader.bindings.reserve(bindingCount);
 		std::array<std::uint32_t, kBindingKindCount> usedSlots{};	// per kind, bit N set once slot N is seen
 		for (std::uint16_t i = 0; i < bindingCount; ++i) {
 			const std::uint8_t kindValue = reader.readU8();
 			const std::uint8_t slot = reader.readU8();
-			reader.readU16();	// reserved
+			const std::uint16_t memberCount = reader.readU16();
 			const std::uint32_t size = reader.readU32();
+			std::string name = reader.readName();
 
+			if (reader.isPastEnd()) {
+				LATTICE_LOG_ERROR(Renderer, "Shader file {} ends in the middle of binding {} of {}", sourceName, i, bindingCount);
+				return std::nullopt;
+			}
 			if (kindValue >= kBindingKindCount) {
 				LATTICE_LOG_ERROR(Renderer, "Shader file {}: binding {} has an unknown kind {}", sourceName, i, kindValue);
 				return std::nullopt;
@@ -195,10 +260,19 @@ namespace lattice::rhi {
 			}
 			usedSlots[kindValue] |= 1u << slot;
 
-			shader.bindings.push_back(ShaderBinding{kind, slot, size});
+			ShaderBinding binding{kind, slot, size, std::move(name), {}};
+			if (!readMembers(reader, memberCount, binding, sourceName)) {
+				return std::nullopt;
+			}
+			shader.bindings.push_back(std::move(binding));
 		}
 
-		// Bytecode
+		// Bytecode: it must fill the rest of the file exactly.
+		if (reader.remaining() != codeSize) {
+			LATTICE_LOG_ERROR(Renderer, "Shader file {} has {} bytes of bytecode, its header announces {}",
+				sourceName, reader.remaining(), codeSize);
+			return std::nullopt;
+		}
 		const std::span<const std::byte> code = reader.readBytes(codeSize);
 		shader.code.assign(code.begin(), code.end());
 		return shader;

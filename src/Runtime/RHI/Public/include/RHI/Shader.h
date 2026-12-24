@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -29,12 +30,44 @@ namespace lattice::rhi {
 		Sampler = 2			///< a SamplerState at register sN
 	};
 
+	/// The type of a member of a constant buffer (ADR-0021, section 6): those a material can set by
+	/// name, and Other for all the rest.
+	enum class ShaderValueType : std::uint8_t {
+		Other = 0,		///< a matrix, an array, a structure, an integer...: set with the whole buffer only
+		Float = 1,		///< float
+		Float2 = 2,		///< float2
+		Float3 = 3,		///< float3
+		Float4 = 4		///< float4
+	};
+
+	/// The bytes of a value of this type; 0 for Other, whose size is not known.
+	[[nodiscard]] constexpr std::uint32_t valueSize(ShaderValueType type) noexcept
+	{
+		switch (type) {
+		case ShaderValueType::Other:  return 0;
+		case ShaderValueType::Float:  return 4;
+		case ShaderValueType::Float2: return 8;
+		case ShaderValueType::Float3: return 12;
+		case ShaderValueType::Float4: return 16;
+		}
+		return 0;
+	}
+
+	/// One member of a constant buffer: float roughness; in a cbuffer (ADR-0021, section 6).
+	struct ShaderMember {
+		std::string name;			///< as written in the HLSL
+		ShaderValueType type{ ShaderValueType::Other };
+		std::uint32_t offset{ 0 };	///< where it starts in the buffer, in bytes, as HLSL packs it
+	};
+
 	/// One resource a shader reads, found by reflection when the shader is built (ADR-0018,
 	/// section 4).
 	struct ShaderBinding {
 		ShaderBindingKind kind{ ShaderBindingKind::ConstantBuffer };
 		std::uint8_t slot{ 0 };		///< the register number: 2 for register(b2)
 		std::uint32_t size{ 0 };	///< the bytes the shader reads, as HLSL packs its cbuffer; 0 for a texture or a sampler
+		std::string name;			///< as written in the HLSL (ADR-0021, section 6)
+		std::vector<ShaderMember> members;	///< of a constant buffer, those the shader does not read included; empty for the others
 	};
 
 	/// One compiled shader, in the format of one backend (DXIL for D3D12), with its bindings.
