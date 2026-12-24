@@ -1051,11 +1051,11 @@ TEST(MatFactory, RotationAxisIsARotation)
 	EXPECT_TRUE(Mat3::rotationAxis(axis, -0.8f).nearlyEqual(r.transposed()));
 }
 
-// ---- Factories: view and projection (ADR-0008, section 6; ADR-0007, sections 1 and 5) ------------
+// ---- Factories: view and projection (ADR-0008, section 6; ADR-0007, section 1; ADR-0019, section 4) --
 // Mat4 only. lookAt(eye, target, up) builds the view matrix: the camera sits at eye and looks
 // along +Z of view space, with +X to its right and +Y up (left-handed). perspective and
 // orthographic map view space to the Direct3D clip space: x and y in [-1, 1] with y up,
-// depth in [0, 1] (0 on the near plane, 1 on the far plane).
+// depth in [0, 1], reversed: 1 on the near plane, 0 on the far plane.
 
 namespace {
 	template<typename M>
@@ -1183,38 +1183,49 @@ TEST(MatView, InverseOfTheViewPlacesTheCamera)
 
 TEST(MatProjection, PerspectiveMatchesTheReferenceMatrix)
 {
-	// ADR-0007, section 5.
+	// ADR-0019, section 4: reversed-Z.
 	const float fovY = 1.2f, aspect = 16.0f / 9.0f, n = 0.5f, f = 200.0f;
 	const float ys = 1.0f / std::tan(fovY / 2);
 	const float xs = ys / aspect;
 	Mat4 expected = Mat4::fromRows(
 		Vec4(xs, 0, 0, 0),
 		Vec4(0, ys, 0, 0),
-		Vec4(0, 0, f / (f - n), -n * f / (f - n)),
+		Vec4(0, 0, -n / (f - n), n * f / (f - n)),
 		Vec4(0, 0, 1, 0));
 
 	EXPECT_TRUE(Mat4::perspective(fovY, aspect, n, f).nearlyEqual(expected));
 }
 
-TEST(MatProjection, PerspectiveMapsNearToZeroAndFarToOne)
+TEST(MatProjection, PerspectiveMapsNearToOneAndFarToZero)
 {
 	Mat4 p = Mat4::perspective(pi / 3, 1.5f, 0.1f, 100.0f);
 
-	EXPECT_NEAR(toNdc(p * point(0, 0, 0.1f)).z, 0.0f, 1e-6f);
-	EXPECT_NEAR(toNdc(p * point(0, 0, 100.0f)).z, 1.0f, 1e-5f);
-	EXPECT_NEAR(toNdc(p * point(2, -1, 0.1f)).z, 0.0f, 1e-6f);	// the whole near plane, not just its centre
+	EXPECT_NEAR(toNdc(p * point(0, 0, 0.1f)).z, 1.0f, 1e-6f);
+	EXPECT_NEAR(toNdc(p * point(0, 0, 100.0f)).z, 0.0f, 1e-6f);
+	EXPECT_NEAR(toNdc(p * point(2, -1, 0.1f)).z, 1.0f, 1e-6f);	// the whole near plane, not just its centre
 }
 
-TEST(MatProjection, PerspectiveDepthGrowsWithDistance)
+TEST(MatProjection, PerspectiveDepthShrinksWithDistance)
 {
 	Mat4 p = Mat4::perspective(pi / 3, 1.5f, 0.1f, 100.0f);
-	float previous = -1.0f;
+	float previous = 2.0f;
 
 	for (float z : { 0.1f, 0.5f, 1.0f, 10.0f, 50.0f, 100.0f }) {
 		float depth = toNdc(p * point(0, 0, z)).z;
-		EXPECT_GT(depth, previous) << "z = " << z;
+		EXPECT_LT(depth, previous) << "z = " << z;
 		previous = depth;
 	}
+}
+
+TEST(MatProjection, PerspectiveTellsDistantSurfacesApart)
+{
+	// What reversed-Z is for: 500 units away, two surfaces 1 cm apart keep different depths. With
+	// near at 0 and far at 1, both would round to the same float.
+	Mat4 p = Mat4::perspective(pi / 3, 1.5f, 0.1f, 1000.0f);
+
+	const float closer = toNdc(p * point(0, 0, 500.0f)).z;
+	const float farther = toNdc(p * point(0, 0, 500.01f)).z;
+	EXPECT_GT(closer, farther);
 }
 
 TEST(MatProjection, PerspectiveCopiesTheDistanceIntoW)
@@ -1254,9 +1265,9 @@ TEST(MatProjection, OrthographicMapsTheBoxCornersToTheClipCorners)
 {
 	Mat4 o = Mat4::orthographic(-4, 6, -1, 3, 2, 12);
 
-	EXPECT_TRUE((o * point(-4, -1, 2)).nearlyEqual(point(-1, -1, 0), 1e-6f));
-	EXPECT_TRUE((o * point(6, 3, 12)).nearlyEqual(point(1, 1, 1), 1e-6f));
-	EXPECT_TRUE((o * point(6, -1, 2)).nearlyEqual(point(1, -1, 0), 1e-6f));
+	EXPECT_TRUE((o * point(-4, -1, 2)).nearlyEqual(point(-1, -1, 1), 1e-6f));
+	EXPECT_TRUE((o * point(6, 3, 12)).nearlyEqual(point(1, 1, 0), 1e-6f));
+	EXPECT_TRUE((o * point(6, -1, 2)).nearlyEqual(point(1, -1, 1), 1e-6f));
 }
 
 TEST(MatProjection, OrthographicMapsTheBoxCentreToTheClipCentre)
@@ -1277,15 +1288,15 @@ TEST(MatProjection, OrthographicKeepsWAtOne)
 	EXPECT_EQ(o[2][3], 0.0f);
 }
 
-TEST(MatProjection, SymmetricOrthographicHasNoOffset)
+TEST(MatProjection, SymmetricOrthographicOnlyOffsetsDepth)
 {
-	// A box centred on the view axis only scales x and y.
+	// A box centred on the view axis only scales x and y. Depth goes from 1 (near) down to 0 (far).
 	Mat4 o = Mat4::orthographic(-10, 10, -5, 5, 0, 100);
 
 	EXPECT_TRUE(o.nearlyEqual(Mat4::fromRows(
 		Vec4(0.1f, 0, 0, 0),
 		Vec4(0, 0.2f, 0, 0),
-		Vec4(0, 0, 0.01f, 0),
+		Vec4(0, 0, -0.01f, 1),
 		Vec4(0, 0, 0, 1))));
 }
 
