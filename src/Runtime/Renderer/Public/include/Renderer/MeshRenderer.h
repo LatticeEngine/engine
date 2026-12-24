@@ -1,0 +1,73 @@
+#pragma once
+
+/// @file
+/// MeshRenderer: the component that makes a node visible (ADR-0021, section 2).
+
+#include <cstdint>
+#include <tuple>
+
+#include "Geometry/DynamicBVH.h"
+#include "Renderer/Material.h"
+#include "Renderer/Mesh.h"
+#include "Scene/Component.h"
+#include "Scene/Transform.h"
+
+namespace lattice::renderer {
+	class Renderer;
+
+	/// Draws a mesh with a material, where its node is. It only refers to them: a hundred crates share
+	/// one mesh and one material, made by the Renderer.
+	///
+	/// While its node is active, it is known by the Renderer of its scene (Scene::addSystem); in a scene
+	/// without one, it does nothing.
+	///
+	/// With a null mesh or material, the object is not drawn. If one was destroyed, it is not drawn
+	/// either, and an error is logged, once.
+	///
+	/// @note A negative scale (a mirror) shows the inside of the mesh: the engine hides the triangles
+	/// seen from behind, and a mirror turns them over.
+	class MeshRenderer final : public scene::Component {
+	public:
+		/// Added with it if the node has none.
+		using Requires = std::tuple<scene::Transform>;
+
+		/// Nothing to draw yet.
+		MeshRenderer() = default;
+		/// Draws mesh with material.
+		MeshRenderer(MeshHandle mesh, MaterialHandle material) noexcept : _mesh(mesh), _material(material) {}
+
+		/// @name What it draws
+		/// @{
+
+		/// The mesh, null if there is none.
+		[[nodiscard]] MeshHandle mesh() const noexcept { return _mesh; }
+		/// Another mesh, from the next frame drawn.
+		void setMesh(MeshHandle mesh);
+		/// The material, null if there is none.
+		[[nodiscard]] MaterialHandle material() const noexcept { return _material; }
+		/// Another material, from the next frame drawn. Only this object changes.
+		void setMaterial(MaterialHandle material) noexcept;
+
+		/// @}
+
+		/// @name Component
+		/// @{
+
+		/// Makes itself known by the Renderer of the scene.
+		void onEnable() override;
+		/// The Renderer forgets it.
+		void onDisable() override;
+
+		/// @}
+
+	private:
+		friend class Renderer;	// sets _proxy, _missingLogged and _draw
+
+		MeshHandle _mesh;
+		MaterialHandle _material;
+		Renderer* _renderer = nullptr;	// the one that knows it; null while disabled
+		geometry::DynamicBVH::ProxyId _proxy = geometry::DynamicBVH::NULL_PROXY;	// its box in the tree of _renderer; none without a mesh
+		std::uint32_t _draw = 0;	// its place in the draws of the last frame that drew it
+		bool _missingLogged = false;	// its mesh or its material no longer exists, and the log says so
+	};
+}

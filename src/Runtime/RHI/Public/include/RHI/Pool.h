@@ -23,6 +23,12 @@ namespace lattice::rhi {
 		void remove(Handle<Tag> handle);
 		/// The object of handle, or nullptr if the handle is null or stale.
 		[[nodiscard]] T* get(Handle<Tag> handle);
+		/// @overload
+		[[nodiscard]] const T* get(Handle<Tag> handle) const;
+		/// Calls function(object) on each object, in the order of the slots. function must not add nor
+		/// remove any.
+		template<typename Function>
+		void forEach(Function&& function);
 
 	private:
 		struct Slot {
@@ -81,5 +87,22 @@ namespace lattice::rhi {
 			return nullptr;
 		}
 		return &*slot.object;
+	}
+
+	template<typename Tag, typename T>
+	const T* Pool<Tag, T>::get(Handle<Tag> handle) const
+	{
+		return const_cast<Pool*>(this)->get(handle);	// get changes nothing
+	}
+
+	template<typename Tag, typename T>
+	template<typename Function>
+	void Pool<Tag, T>::forEach(Function&& function)
+	{
+		for (Slot& slot : _slots) {
+			if (slot.object.has_value()) {
+				function(*slot.object);
+			}
+		}
 	}
 }

@@ -101,6 +101,56 @@ namespace lattice::scene {
 		markDirty();
 	}
 
+	// ---- Interpolation -------------------------------------------------------------------------
+
+	void Transform::setInterpolated(bool interpolated) noexcept
+	{
+		if (interpolated == _interpolated)
+			return;
+		_interpolated = interpolated;
+		_hasPrevious = false;
+	}
+
+	bool Transform::isInterpolatedInHierarchy() const noexcept
+	{
+		for (const Transform* transform = this; transform != nullptr; transform = transform->parentTransform())
+			if (transform->_interpolated)
+				return true;
+		return false;
+	}
+
+	void Transform::savePrevious() noexcept
+	{
+		_previousPosition = _position;
+		_previousRotation = _rotation;
+		_previousScale = _scale;
+		_hasPrevious = true;
+	}
+
+	Mat4 Transform::renderMatrix(float alpha) const
+	{
+		if (!isInterpolatedInHierarchy())
+			return worldMatrix();
+
+		// The values are blended, not the matrices: an object that turns keeps its size.
+		Mat4 local;
+		if (isBetweenSteps())
+			local = Mat4::translation(_previousPosition + (_position - _previousPosition) * alpha)
+				* Mat4(Quat::slerp(_previousRotation, _rotation, alpha).toRotationMatrix())
+				* Mat4::scaling(_previousScale + (_scale - _previousScale) * alpha);
+		else
+			local = localMatrix();
+		const Transform* parent = parentTransform();
+		return parent != nullptr ? parent->renderMatrix(alpha) * local : local;
+	}
+
+	Quat Transform::renderRotation(float alpha) const
+	{
+		const Quat local = isBetweenSteps() ? Quat::slerp(_previousRotation, _rotation, alpha) : _rotation;
+		const Transform* parent = parentTransform();
+		return parent != nullptr ? parent->renderRotation(alpha) * local : local;
+	}
+
 	// ---- Chain and dirty flags -----------------------------------------------------------------
 
 	const Transform* Transform::parentTransform() const noexcept

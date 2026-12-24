@@ -82,6 +82,78 @@ else()
     message(STATUS "Lattice: dxc not found, shaders will not be compiled")
 endif()
 
+# The folder of <target>'s executable, as the build lays it out: <binary dir>/<Config>/ with Visual
+# Studio, <binary dir>/ with single-configuration generators. OUTPUT cannot use $<TARGET_FILE_DIR>.
+# baseVar receives the same folder without the configuration.
+function(_lattice_executable_dir target baseVar dirVar)
+    get_target_property(binaryDir ${target} BINARY_DIR)
+    get_target_property(runtimeDir ${target} RUNTIME_OUTPUT_DIRECTORY)
+    if(runtimeDir)
+        set(binaryDir ${runtimeDir})
+    endif()
+    set(${baseVar} "${binaryDir}" PARENT_SCOPE)
+    get_property(multiConfig GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(multiConfig)
+        set(${dirVar} "${binaryDir}/$<CONFIG>" PARENT_SCOPE)
+    else()
+        set(${dirVar} "${binaryDir}" PARENT_SCOPE)
+    endif()
+endfunction()
+
+# The command that compiles one shader for <target>, common to lattice_add_shaders and
+# lattice_add_surfaces.
+#     STEM          <Name>.<stage>, the start of the names of the files it writes
+#     STAGE         vs, ps or cs
+#     KIND          shader, or surface: the tool then checks the slots it reads (ADR-0021)
+#     COMPILED      the file given to DXC
+#     SOURCE        the file its author edits, named in the messages; often the same
+#     INCLUDE_DIRS  where #include looks
+#     OUTPUT        the variable that receives the path of the .shader file
+function(_lattice_add_shader_command target)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "STEM;STAGE;KIND;COMPILED;SOURCE;OUTPUT" "INCLUDE_DIRS")
+
+    if(NOT TARGET lattice_shader_tool)
+        message(FATAL_ERROR "Shaders of ${target}: the lattice_shader_tool target does not exist")
+    endif()
+
+    # The tool loads dxcompiler.dll from the folder of dxc.exe.
+    get_filename_component(dxcDir ${LATTICE_DXC} DIRECTORY)
+
+    _lattice_executable_dir(${target} binaryDir executableDir)
+    set(outputDir "${executableDir}/shaders")
+    set(intermediateDir "${binaryDir}/shaders.dir/$<CONFIG>")
+    set(dxil "${intermediateDir}/${ARG_STEM}.dxil")
+    set(depfile "${intermediateDir}/${ARG_STEM}.dxil.d")
+    set(output "${outputDir}/${ARG_STEM}.d3d12.shader")
+    get_filename_component(fileName ${ARG_SOURCE} NAME)
+
+    set(includes "")
+    foreach(dir IN LISTS ARG_INCLUDE_DIRS)
+        list(APPEND includes -I ${dir})
+    endforeach()
+
+    # -MF only writes the list of included files, it does not compile: two calls.
+    # $<SEMICOLON> keeps the Debug flags in one list item until COMMAND_EXPAND_LISTS splits them.
+    set(flags -HV 2021 -WX -Zpc -E main -T ${ARG_STAGE}_6_0 ${includes}
+        "$<IF:$<CONFIG:Debug>,-Od$<SEMICOLON>-Zi$<SEMICOLON>-Qembed_debug,-O3>")
+    add_custom_command(
+        OUTPUT ${output}
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${outputDir} ${intermediateDir}
+        COMMAND ${LATTICE_DXC} ${flags} -Fo ${dxil} -MF ${depfile} ${ARG_COMPILED}
+        COMMAND ${LATTICE_DXC} ${flags} -Fo ${dxil} ${ARG_COMPILED}
+        COMMAND $<TARGET_FILE:lattice_shader_tool> --dxc-dir ${dxcDir} --stage ${ARG_STAGE} --kind ${ARG_KIND}
+                --input ${dxil} --output ${output} --source ${ARG_SOURCE}
+        MAIN_DEPENDENCY ${ARG_SOURCE}
+        # The tool is built first, and a new tool rewrites every .shader file.
+        DEPENDS lattice_shader_tool ${ARG_COMPILED}
+        DEPFILE ${depfile}
+        COMMENT "Compiling shader ${fileName}"
+        COMMAND_EXPAND_LISTS
+        VERBATIM
+    )
+    set(${ARG_OUTPUT} ${output} PARENT_SCOPE)
+endfunction()
+
 # lattice_add_shaders(<target>
 #     FILES <Name>.<stage>.hlsl ...   stage: vs, ps or cs; entry point: main
 # )
@@ -101,27 +173,6 @@ function(lattice_add_shaders target)
     if(NOT ARG_FILES)
         message(FATAL_ERROR "lattice_add_shaders(${target}): no FILES")
     endif()
-    if(NOT TARGET lattice_shader_tool)
-        message(FATAL_ERROR "lattice_add_shaders(${target}): the lattice_shader_tool target does not exist")
-    endif()
-
-    # The tool loads dxcompiler.dll from the folder of dxc.exe.
-    get_filename_component(dxcDir ${LATTICE_DXC} DIRECTORY)
-
-    # The executable's folder, as the build lays it out: <binary dir>/<Config>/ with Visual Studio,
-    # <binary dir>/ with single-configuration generators. OUTPUT cannot use $<TARGET_FILE_DIR>.
-    get_target_property(binaryDir ${target} BINARY_DIR)
-    get_target_property(runtimeDir ${target} RUNTIME_OUTPUT_DIRECTORY)
-    if(runtimeDir)
-        set(binaryDir ${runtimeDir})
-    endif()
-    get_property(multiConfig GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
-    if(multiConfig)
-        set(outputDir "${binaryDir}/$<CONFIG>/shaders")
-    else()
-        set(outputDir "${binaryDir}/shaders")
-    endif()
-
     set(outputs "")
     set(sources "")
     foreach(file IN LISTS ARG_FILES)
@@ -134,33 +185,8 @@ function(lattice_add_shaders target)
             message(FATAL_ERROR "lattice_add_shaders(${target}): ${fileName} is not named "
                                 "<Name>.<vs|ps|cs>.hlsl")
         endif()
-        set(stem "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}")
-        set(stage ${CMAKE_MATCH_2})
-
-        set(intermediateDir "${binaryDir}/shaders.dir/$<CONFIG>")
-        set(dxil "${intermediateDir}/${stem}.dxil")
-        set(depfile "${intermediateDir}/${stem}.dxil.d")
-        set(output "${outputDir}/${stem}.d3d12.shader")
-
-        # -MF only writes the list of included files, it does not compile: two calls.
-        # $<SEMICOLON> keeps the Debug flags in one list item until COMMAND_EXPAND_LISTS splits them.
-        set(flags -HV 2021 -WX -Zpc -E main -T ${stage}_6_0 -I ${sourceDir}
-            "$<IF:$<CONFIG:Debug>,-Od$<SEMICOLON>-Zi$<SEMICOLON>-Qembed_debug,-O3>")
-        add_custom_command(
-            OUTPUT ${output}
-            COMMAND ${CMAKE_COMMAND} -E make_directory ${outputDir} ${intermediateDir}
-            COMMAND ${LATTICE_DXC} ${flags} -Fo ${dxil} -MF ${depfile} ${source}
-            COMMAND ${LATTICE_DXC} ${flags} -Fo ${dxil} ${source}
-            COMMAND $<TARGET_FILE:lattice_shader_tool> --dxc-dir ${dxcDir} --stage ${stage}
-                    --input ${dxil} --output ${output} --source ${source}
-            MAIN_DEPENDENCY ${source}
-            # The tool is built first, and a new tool rewrites every .shader file.
-            DEPENDS lattice_shader_tool
-            DEPFILE ${depfile}
-            COMMENT "Compiling shader ${fileName}"
-            COMMAND_EXPAND_LISTS
-            VERBATIM
-        )
+        _lattice_add_shader_command(${target} STEM ${CMAKE_MATCH_1}.${CMAKE_MATCH_2} STAGE ${CMAKE_MATCH_2}
+            KIND shader COMPILED ${source} SOURCE ${source} INCLUDE_DIRS ${sourceDir} OUTPUT output)
         list(APPEND outputs ${output})
         list(APPEND sources ${source})
     endforeach()
@@ -168,6 +194,75 @@ function(lattice_add_shaders target)
     add_custom_target(${target}_shaders DEPENDS ${outputs} SOURCES ${sources})
     set_target_properties(${target}_shaders PROPERTIES FOLDER Shaders)
     add_dependencies(${target} ${target}_shaders)
+endfunction()
+
+# lattice_add_surfaces(<target>
+#     FILES <Name>.surface.hlsl ...   optional: without it, only the surface of the engine
+# )
+#
+# Compiles surface shaders into the shaders/ folder next to <target>'s executable (ADR-0021,
+# section 5), with the Standard surface and the shaders of the engine: a program that uses the
+# Renderer calls it once, even without a surface of its own. Crate.surface.hlsl gives
+# shaders/Crate.surface.ps.d3d12.shader.
+#
+# Each file is compiled between SurfaceBefore.hlsli and SurfaceAfter.hlsli. It is included, not
+# copied: an error names it, with the right line. The build also fails if it reads a slot of the
+# engine.
+function(lattice_add_surfaces target)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "FILES")
+
+    if(NOT LATTICE_DXC)
+        return()
+    endif()
+
+    get_filename_component(engineDir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/Runtime/Renderer/Shaders" ABSOLUTE)
+    _lattice_executable_dir(${target} binaryDir executableDir)
+
+    # The shaders of the engine: the vertex shader of the surfaces, and the two of the tone mapping.
+    set(outputs "")
+    set(sources "${engineDir}/SurfaceBefore.hlsli" "${engineDir}/SurfaceAfter.hlsli"
+        "${engineDir}/Lighting.hlsli")
+    foreach(stem IN ITEMS LatticeSurface.vs LatticeFullScreen.vs LatticeToneMapping.ps)
+        string(REGEX MATCH "[^.]+$" stage ${stem})
+        set(source "${engineDir}/${stem}.hlsl")
+        _lattice_add_shader_command(${target} STEM ${stem} STAGE ${stage}
+            KIND shader COMPILED ${source} SOURCE ${source} INCLUDE_DIRS ${engineDir} OUTPUT output)
+        list(APPEND outputs ${output})
+        list(APPEND sources ${source})
+    endforeach()
+
+    set(names "")
+    foreach(file IN ITEMS "${engineDir}/Standard.surface.hlsl" LISTS ARG_FILES)
+        get_filename_component(source ${file} ABSOLUTE)
+        get_filename_component(sourceDir ${source} DIRECTORY)
+        get_filename_component(fileName ${source} NAME)
+        if(NOT fileName MATCHES "^(.+)\\.surface\\.hlsl$")
+            message(FATAL_ERROR "lattice_add_surfaces(${target}): ${fileName} is not named <Name>.surface.hlsl")
+        endif()
+        set(name ${CMAKE_MATCH_1})
+        if(name IN_LIST names)
+            message(FATAL_ERROR "lattice_add_surfaces(${target}): there are two surfaces named ${name} "
+                                "(Standard is the one of the engine)")
+        endif()
+        list(APPEND names ${name})
+
+        # Written only when it changes: running CMake again does not compile everything again.
+        set(wrapper "${binaryDir}/shaders.dir/${name}.surface.ps.hlsl")
+        file(CONFIGURE OUTPUT ${wrapper} CONTENT
+"// Written by lattice_add_surfaces: edit ${fileName}.
+#include \"SurfaceBefore.hlsli\"
+#include \"${source}\"
+#include \"SurfaceAfter.hlsli\"
+" @ONLY)
+        _lattice_add_shader_command(${target} STEM ${name}.surface.ps STAGE ps
+            KIND surface COMPILED ${wrapper} SOURCE ${source} INCLUDE_DIRS ${engineDir} ${sourceDir} OUTPUT output)
+        list(APPEND outputs ${output})
+        list(APPEND sources ${source})
+    endforeach()
+
+    add_custom_target(${target}_surfaces DEPENDS ${outputs} SOURCES ${sources})
+    set_target_properties(${target}_surfaces PROPERTIES FOLDER Shaders)
+    add_dependencies(${target} ${target}_surfaces)
 endfunction()
 
 # ---------------------------------------------------------------------------------------------------
@@ -185,18 +280,8 @@ function(lattice_add_assets target)
         message(FATAL_ERROR "lattice_add_assets(${target}): no FILES")
     endif()
 
-    # The executable's folder, as in lattice_add_shaders.
-    get_target_property(binaryDir ${target} BINARY_DIR)
-    get_target_property(runtimeDir ${target} RUNTIME_OUTPUT_DIRECTORY)
-    if(runtimeDir)
-        set(binaryDir ${runtimeDir})
-    endif()
-    get_property(multiConfig GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
-    if(multiConfig)
-        set(outputDir "${binaryDir}/$<CONFIG>/assets")
-    else()
-        set(outputDir "${binaryDir}/assets")
-    endif()
+    _lattice_executable_dir(${target} binaryDir executableDir)
+    set(outputDir "${executableDir}/assets")
 
     set(outputs "")
     set(sources "")

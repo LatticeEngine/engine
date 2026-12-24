@@ -1,237 +1,388 @@
-#include <array>
-#include <cstddef>
-#include <cstdint>
+#include <algorithm>
+#include <cmath>
 #include <format>
 #include <numbers>
 #include <optional>
+#include <string>
+#include <string_view>
+#include <tuple>
 #include <variant>
+#include <vector>
 
 #include "Engine/Application.h"
 #include "Engine/ImageTexture.h"
 #include "Image/Image.h"
 #include "Math/Color.h"
 #include "Math/MathsGeneral.h"
-#include "Math/Matrix.h"
+#include "Math/Quaternion.h"
 #include "Math/Vector.h"
 #include "Platform/Event.h"
+#include "Platform/Input.h"
 #include "Platform/Platform.h"
-#include "RHI/Buffer.h"
-#include "RHI/Format.h"
-#include "RHI/Pipeline.h"
-#include "RHI/Sampler.h"
-#include "RHI/Shader.h"
+#include "Platform/Window.h"
+#include "RHI/Handle.h"
+#include "Renderer/Camera.h"
+#include "Renderer/Light.h"
+#include "Renderer/MeshRenderer.h"
+#include "Renderer/Renderer.h"
+#include "Renderer/Shapes.h"
 #include "Scene/Component.h"
 #include "Scene/Node.h"
+#include "Scene/Transform.h"
+
+// The demo of ADR-0021, step 12: a floor, a crate and spheres from polished to matte, at nightfall, lit
+// by a low sun, a bulb that goes around and a torch that sweeps. It describes a scene and draws nothing.
+//
+// Drag with the left button to turn around the scene, wheel to come closer, 1, 2 and 3 to turn
+// the sun, the bulb and the torch on or off, Escape to quit.
 
 namespace
 {
-	// Counts the fixed steps the scene runs, so the title can show them per second.
-	class StepCounter final : public lattice::scene::Component
+	using lattice::math::Quat;
+	using lattice::math::Vec3;
+	using lattice::math::Vec4;
+	using lattice::math::toRadians;
+	using lattice::renderer::Camera;
+	using lattice::renderer::Light;
+	using lattice::renderer::LightType;
+	using lattice::renderer::MaterialHandle;
+	using lattice::renderer::MeshHandle;
+	using lattice::renderer::MeshRenderer;
+	using lattice::scene::Component;
+	using lattice::scene::Node;
+	using lattice::scene::Transform;
+
+	constexpr float kTurn = 2.0f * std::numbers::pi_v<float>;
+
+	// A colour picked on screen, as the engine wants it.
+	Vec4 color(float red, float green, float blue)
+	{
+		return lattice::math::srgbToLinear(Vec4(red, green, blue, 1.0f));
+	}
+
+	// Something that moves at each fixed step, drawn smoothly between two (ADR-0021, section 11).
+	class Motion : public Component
 	{
 	public:
-		int fixedSteps = 0;
+		using Requires = std::tuple<Transform>;
 
-		void fixedUpdate(float /*fixedDeltaTime*/) override { ++fixedSteps; }
+		// How long a whole cycle takes, in seconds.
+		explicit Motion(float period) : _period(period) {}
+
+		void onAttach() override { node().transform()->setInterpolated(true); }
+
+		void fixedUpdate(float fixedDeltaTime) override
+		{
+			_angle = std::fmod(_angle + fixedDeltaTime / _period * kTurn, kTurn);
+			move(*node().transform(), _angle);
+		}
+
+	protected:
+		// angle goes from 0 to a whole turn during a cycle.
+		virtual void move(Transform& transform, float angle) = 0;
+
+	private:
+		float _period;
+		float _angle = 0.0f;
 	};
 
-	// One vertex of the cube: the same fields, in the same order, as VertexInput in
-	// Shaders/Cube.vs.hlsl.
-	struct Vertex
+	// Turns on itself.
+	class Spin final : public Motion
 	{
-		float position[3];	// in the cube's own space, y up; the matrices place it on screen
-		float uv[2];		// where in the image: (0, 0) is its top left corner, (1, 1) its bottom right one
+	public:
+		using Motion::Motion;
+
+	protected:
+		void move(Transform& transform, float angle) override
+		{
+			transform.setRotation(Quat::fromAxisAngle(Vec3::UNIT_Y, angle));
+		}
 	};
 
-	// A cube of side 1 around the origin. Each face shows the whole image, so a corner has a
-	// different uv on each of its 3 faces: 4 vertices per face, 24 in all. Those of a face go clockwise
-	// seen from outside, from its top left corner, or culling would hide it (ADR-0019, section 5).
-	constexpr std::array<Vertex, 24> kVertices{ {
-		// Front.
-		{ { -0.5f,  0.5f, -0.5f }, { 0.0f, 0.0f } },
-		{ {  0.5f,  0.5f, -0.5f }, { 1.0f, 0.0f } },
-		{ {  0.5f, -0.5f, -0.5f }, { 1.0f, 1.0f } },
-		{ { -0.5f, -0.5f, -0.5f }, { 0.0f, 1.0f } },
-		// Back.
-		{ {  0.5f,  0.5f,  0.5f }, { 0.0f, 0.0f } },
-		{ { -0.5f,  0.5f,  0.5f }, { 1.0f, 0.0f } },
-		{ { -0.5f, -0.5f,  0.5f }, { 1.0f, 1.0f } },
-		{ {  0.5f, -0.5f,  0.5f }, { 0.0f, 1.0f } },
-		// Right.
-		{ {  0.5f,  0.5f, -0.5f }, { 0.0f, 0.0f } },
-		{ {  0.5f,  0.5f,  0.5f }, { 1.0f, 0.0f } },
-		{ {  0.5f, -0.5f,  0.5f }, { 1.0f, 1.0f } },
-		{ {  0.5f, -0.5f, -0.5f }, { 0.0f, 1.0f } },
-		// Left.
-		{ { -0.5f,  0.5f,  0.5f }, { 0.0f, 0.0f } },
-		{ { -0.5f,  0.5f, -0.5f }, { 1.0f, 0.0f } },
-		{ { -0.5f, -0.5f, -0.5f }, { 1.0f, 1.0f } },
-		{ { -0.5f, -0.5f,  0.5f }, { 0.0f, 1.0f } },
-		// Top.
-		{ { -0.5f,  0.5f,  0.5f }, { 0.0f, 0.0f } },
-		{ {  0.5f,  0.5f,  0.5f }, { 1.0f, 0.0f } },
-		{ {  0.5f,  0.5f, -0.5f }, { 1.0f, 1.0f } },
-		{ { -0.5f,  0.5f, -0.5f }, { 0.0f, 1.0f } },
-		// Bottom.
-		{ { -0.5f, -0.5f, -0.5f }, { 0.0f, 0.0f } },
-		{ {  0.5f, -0.5f, -0.5f }, { 1.0f, 0.0f } },
-		{ {  0.5f, -0.5f,  0.5f }, { 1.0f, 1.0f } },
-		{ { -0.5f, -0.5f,  0.5f }, { 0.0f, 1.0f } },
-	} };
+	// Goes around a point, on a flat ellipse.
+	class GoAround final : public Motion
+	{
+	public:
+		GoAround(float period, const Vec3& center, float radiusX, float radiusZ)
+			: Motion(period), _center(center), _radiusX(radiusX), _radiusZ(radiusZ) {}
 
-	// One face per line: its two triangles share two vertices.
-	constexpr std::array<std::uint16_t, 36> kIndices{
-		 0,  1,  2,  0,  2,  3,
-		 4,  5,  6,  4,  6,  7,
-		 8,  9, 10,  8, 10, 11,
-		12, 13, 14, 12, 14, 15,
-		16, 17, 18, 16, 18, 19,
-		20, 21, 22, 20, 22, 23,
+	protected:
+		void move(Transform& transform, float angle) override
+		{
+			transform.setPosition(_center + Vec3(std::cos(angle) * _radiusX, 0.0f, std::sin(angle) * _radiusZ));
+		}
+
+	private:
+		Vec3 _center;
+		float _radiusX;
+		float _radiusZ;
 	};
 
-	// Each cbuffer of Shaders/Cube.vs.hlsl holds a float4x4: the 64 bytes of a Mat4.
-	static_assert(sizeof(lattice::math::Mat4) == 64);
+	// Looks from one side to the other. Angles in radians.
+	class Sweep final : public Motion
+	{
+	public:
+		Sweep(float period, float pitch, float yaw, float width)
+			: Motion(period), _pitch(pitch), _yaw(yaw), _width(width) {}
 
-	// A quarter turn per second: one whole turn in four seconds.
-	constexpr float kTurnsPerSecond = 0.25f;
+	protected:
+		void move(Transform& transform, float angle) override
+		{
+			transform.setRotation(Quat::fromEuler(_pitch, _yaw + std::sin(angle) * _width, 0.0f));
+		}
 
-	// How the pipeline reads a Vertex: each field, its type, and where it starts in the struct.
-	constexpr std::array<lattice::rhi::VertexAttribute, 2> kLayout{ {
-		{ "POSITION", lattice::rhi::Format::RGB32Float, offsetof(Vertex, position) },
-		{ "TEXCOORD", lattice::rhi::Format::RG32Float,  offsetof(Vertex, uv) },
-	} };
+	private:
+		float _pitch;
+		float _yaw;
+		float _width;
+	};
+
+	// Turns the camera around the scene: slowly by itself, until the mouse takes over.
+	class Orbit final : public Component
+	{
+	public:
+		using Requires = std::tuple<Transform>;
+
+		// input must outlive the component.
+		explicit Orbit(const lattice::platform::Input& input) : _input(&input) {}
+
+		void update(float deltaTime) override
+		{
+			if (_input->isMouseButtonDown(lattice::platform::MouseButton::Left))
+			{
+				_byItself = false;
+				_yaw += _input->mouseDelta().x * kRadiansPerPixel;
+				_pitch += _input->mouseDelta().y * kRadiansPerPixel;
+			}
+			if (_byItself)
+				_yaw += deltaTime * kTurn / kSecondsPerTurn;
+			_yaw = std::fmod(_yaw, kTurn);
+			_pitch = std::clamp(_pitch, toRadians(3.0f), toRadians(85.0f));	// above the floor
+			_distance = std::clamp(_distance * std::pow(0.9f, _input->wheelDelta()), 2.5f, 15.0f);
+
+			const Quat rotation = Quat::fromEuler(_pitch, _yaw, 0.0f);
+			const Vec3 forward = rotation.toRotationMatrix()[2];	// the image of +Z
+			node().transform()->setRotation(rotation);
+			node().transform()->setPosition(Vec3(0.0f, 0.5f, 0.0f) - forward * _distance);
+		}
+
+	private:
+		static constexpr float kRadiansPerPixel = 0.005f;
+		static constexpr float kSecondsPerTurn = 45.0f;
+
+		const lattice::platform::Input* _input;
+		bool _byItself = true;
+		float _yaw = 0.0f;
+		float _pitch = toRadians(22.0f);
+		float _distance = 6.5f;
+	};
+
+	// Shows the frames and the fixed steps per second in the title of the window.
+	class TitleStats final : public Component
+	{
+	public:
+		// window must outlive the component.
+		explicit TitleStats(lattice::platform::Window& window) : _window(&window) {}
+
+		void fixedUpdate(float /*fixedDeltaTime*/) override { ++_steps; }
+
+		void update(float deltaTime) override
+		{
+			++_frames;
+			_elapsed += deltaTime;
+			if (_elapsed < 1.0f)	// once per second, not every frame
+				return;
+			_window->setTitle(std::format("Lattice Sandbox | {:.0f} FPS | {:.0f} fixed steps/s", _frames / _elapsed, _steps / _elapsed));
+			_frames = 0;
+			_steps = 0;
+			_elapsed = 0.0f;
+		}
+
+	private:
+		lattice::platform::Window* _window;
+		int _frames = 0;
+		int _steps = 0;
+		float _elapsed = 0.0f;
+	};
 
 	class SandboxApp final : public lattice::engine::Application
 	{
 	public:
-		explicit SandboxApp(const lattice::engine::ApplicationDesc& desc)
-			: Application(desc)
-		{
-		}
+		using Application::Application;
 
 	protected:
 		void onStartup() override
 		{
-			_counter = &scene().createNode("stats").addComponent<StepCounter>();
-
-			// The cube (ADR-0019, step 6). The shaders are only needed to build the pipeline:
-			// the driver keeps its own copy.
-			using lattice::rhi::ShaderStage;
-			const auto vertexShader = lattice::rhi::loadShader(device().backend(), "Cube", ShaderStage::Vertex);
-			const auto pixelShader = lattice::rhi::loadShader(device().backend(), "Cube", ShaderStage::Pixel);
-			if (!vertexShader || !pixelShader)
+			const lattice::rhi::TextureHandle crateImage = loadTexture("Crate.png", lattice::image::ColorSpace::Srgb);
+			const lattice::rhi::TextureHandle tileNormals = loadTexture("TileNormals.png", lattice::image::ColorSpace::Linear);
+			if (crateImage.isNull() || tileNormals.isNull())
 			{
-				requestQuit();	// loadShader logged which file is missing
+				requestQuit();	// the reason is in the log
 				return;
 			}
 
-			lattice::rhi::PipelineDesc pipelineDesc;
-			pipelineDesc.vertexShader = &*vertexShader;
-			pipelineDesc.pixelShader = &*pixelShader;
-			pipelineDesc.vertexAttributes = kLayout;
-			pipelineDesc.vertexStride = sizeof(Vertex);
-			pipelineDesc.renderTargetFormat = swapChain().format();
-			pipelineDesc.depthFormat = depthFormat();
-			pipelineDesc.name = "Cube";
-			_pipeline = device().createPipeline(pipelineDesc);
-
-			lattice::rhi::BufferDesc bufferDesc;
-			bufferDesc.size = sizeof(kVertices);
-			bufferDesc.stride = sizeof(Vertex);
-			bufferDesc.initialData = kVertices.data();
-			bufferDesc.name = "Cube vertices";
-			_vertices = device().createBuffer(bufferDesc);
-
-			lattice::rhi::BufferDesc indexDesc;
-			indexDesc.usage = lattice::rhi::BufferUsage::Index;
-			indexDesc.size = sizeof(kIndices);
-			indexDesc.stride = sizeof(kIndices[0]);	// 2 bytes: 16-bit indices
-			indexDesc.initialData = kIndices.data();
-			indexDesc.name = "Cube indices";
-			_indices = device().createBuffer(indexDesc);
-
-			// The image on the faces (ADR-0020, step 9). The device copies the pixels: image can go.
-			std::optional<lattice::image::Image> image = lattice::image::loadImage(
-				lattice::platform::executableDirectory() / "assets" / "Crate.png", lattice::image::ColorSpace::Srgb);
-			if (!image)
-			{
-				requestQuit();	// loadImage logged why
-				return;
-			}
-			lattice::image::generateMips(*image);
-			_texture = lattice::engine::createTexture(device(), *image, "Crate");
-
-			lattice::rhi::SamplerDesc samplerDesc;
-			samplerDesc.addressU = lattice::rhi::AddressMode::Clamp;	// one image per face: no tiles
-			samplerDesc.addressV = lattice::rhi::AddressMode::Clamp;
-			samplerDesc.maxAnisotropy = 8;	// keeps the top face, seen at a grazing angle, sharp
-			_sampler = device().createSampler(samplerDesc);
+			scene().createNode("stats").addComponent<TitleStats>(window());
+			makeCamera();
+			makeObjects(crateImage, tileNormals);
+			makeLights();
 		}
 
 		void onShutdown() override
 		{
-			device().destroy(_texture);	// the sampler belongs to the device
-			device().destroy(_indices);
-			device().destroy(_vertices);
-			device().destroy(_pipeline);
+			// The renderer owns the meshes and the materials, but not the textures they read.
+			for (const MaterialHandle material : _texturedMaterials)
+				renderer().destroy(material);
+			for (const lattice::rhi::TextureHandle texture : _textures)
+				device().destroy(texture);
 		}
 
 		void onEvent(const lattice::platform::Event& event) override
 		{
-			if (const auto* key = std::get_if<lattice::platform::KeyPressed>(&event);
-				key && key->key == lattice::platform::Key::Escape)
+			using lattice::platform::Key;
+			const auto* pressed = std::get_if<lattice::platform::KeyPressed>(&event);
+			if (pressed == nullptr || pressed->repeat)
+				return;
+			switch (pressed->key)
 			{
-				requestQuit();
+			case Key::Escape: requestQuit(); break;
+			case Key::Num1: toggle("sun"); break;
+			case Key::Num2: toggle("bulb"); break;
+			case Key::Num3: toggle("torch"); break;
+			default: break;
 			}
 		}
 
-		void onRender(float /*alpha*/) override
+	private:
+		void makeCamera()
 		{
-			// The back buffer and the depth buffer are already set, with a viewport over the whole window.
-			using lattice::math::Mat4;
-			using lattice::math::Vec3;
-			const float angle = static_cast<float>(time().elapsed) * kTurnsPerSecond * 2.0f * std::numbers::pi_v<float>;
-
-			// The camera, once per frame: a little above the cube, looking at its center. The aspect
-			// follows the window, so the cube keeps its proportions when it is resized.
-			const float aspect = static_cast<float>(swapChain().width()) / static_cast<float>(swapChain().height());
-			const Mat4 view = Mat4::lookAt(Vec3(0.0f, 1.5f, -3.0f), Vec3(0.0f, 0.0f, 0.0f), Vec3(0.0f, 1.0f, 0.0f));
-			const Mat4 projection = Mat4::perspective(lattice::math::toRadians(45.0f), aspect, 0.1f, 100.0f);
-			commandList().setConstants(0, projection * view);
-
-			// The cube: its place in the world, then its 36 indices.
-			commandList().setPipeline(_pipeline);
-			commandList().setVertexBuffer(_vertices);
-			commandList().setIndexBuffer(_indices);
-			commandList().setTexture(0, _texture);
-			commandList().setSampler(0, _sampler);
-			commandList().setConstants(1, Mat4::rotationY(angle));
-			commandList().drawIndexed(static_cast<std::uint32_t>(kIndices.size()));
-
-			++_frames;
-
-			// Refresh the title once per second, not every frame.
-			const double sinceLast = time().elapsed - _lastTitleUpdate;
-			if (sinceLast < 1.0)
-				return;
-
-			const double fps = _frames / sinceLast;
-			const double stepsPerSecond = _counter->fixedSteps / sinceLast;
-			window().setTitle(std::format("Lattice Sandbox | {:.0f} FPS | {:.0f} fixed steps/s", fps, stepsPerSecond));
-
-			_frames = 0;
-			_counter->fixedSteps = 0;
-			_lastTitleUpdate = time().elapsed;
+			Node& node = scene().createNode("camera");
+			node.addComponent<Camera>().setExposure(3.5f);	// nightfall: a bulb is as bright as the sky
+			node.addComponent<Orbit>(input());
 		}
 
-	private:
-		StepCounter* _counter = nullptr;
-		lattice::rhi::PipelineHandle _pipeline;
-		lattice::rhi::BufferHandle _vertices;
-		lattice::rhi::BufferHandle _indices;
-		lattice::rhi::TextureHandle _texture;
-		lattice::rhi::SamplerHandle _sampler;
-		int _frames = 0;
-		double _lastTitleUpdate = 0.0;
+		void makeObjects(lattice::rhi::TextureHandle crateImage, lattice::rhi::TextureHandle tileNormals)
+		{
+			// The floor: a surface of the sandbox, the others use the one of the engine.
+			const MaterialHandle floor = renderer().createMaterial({ "Floor", "Floor" });
+			_texturedMaterials.push_back(floor);
+			if (lattice::renderer::Material* material = renderer().material(floor))
+			{
+				material->set("tileColor", color(0.62f, 0.60f, 0.57f).xyz());
+				material->set("tileRoughness", 0.35f);
+				material->set("jointColor", color(0.25f, 0.24f, 0.23f).xyz());
+				material->set("tiles", 16.0f);
+				material->setTexture("tileNormals", tileNormals);
+			}
+			scene().createNode("floor").addComponent<MeshRenderer>(
+				renderer().createMesh(lattice::renderer::makePlane(12.0f, 12.0f), "Floor"), floor);
+
+			const MaterialHandle wood = makeMaterial("Crate", Vec4(1.0f, 1.0f, 1.0f, 1.0f), 0.0f, 0.7f);
+			_texturedMaterials.push_back(wood);
+			if (lattice::renderer::Material* material = renderer().material(wood))
+				material->setTexture("baseColorMap", crateImage);
+			_cube = renderer().createMesh(lattice::renderer::makeCube(), "Cube");
+			Node& crate = scene().createNode("crate");
+			crate.addComponent<Transform>(Vec3(0.0f, 0.5f, 1.5f));
+			crate.addComponent<MeshRenderer>(_cube, wood);
+			crate.addComponent<Spin>(12.0f);
+
+			// Two rows of spheres, from polished on the left to matte on the right: plastic, then gold.
+			_sphere = renderer().createMesh(lattice::renderer::makeSphere(0.4f, 64, 32), "Sphere");
+			constexpr int kCount = 5;
+			for (int i = 0; i < kCount; ++i)
+			{
+				const float roughness = 0.15f + 0.15f * static_cast<float>(i);
+				const float x = static_cast<float>(i - kCount / 2);
+				makeSphere(Vec3(x, 0.4f, 0.0f), makeMaterial("Plastic", color(0.75f, 0.12f, 0.10f), 0.0f, roughness));
+				makeSphere(Vec3(x, 0.4f, -1.2f), makeMaterial("Gold", color(1.0f, 0.86f, 0.57f), 1.0f, roughness));
+			}
+		}
+
+		void makeLights()
+		{
+			// What comes from the whole sky, and what the ground sends back, in lux.
+			renderer().setAmbientLight({ Vec3(2.0f, 3.0f, 5.0f), Vec3(0.8f, 0.7f, 0.6f) });
+
+			Node& sun = scene().createNode("sun");
+			sun.addComponent<Transform>(Vec3(0.0f, 0.0f, 0.0f), Quat::fromEuler(toRadians(20.0f), toRadians(60.0f), 0.0f));
+			Light& sunLight = sun.addComponent<Light>(LightType::Directional);
+			sunLight.setIntensity(12.0f);	// almost set
+			sunLight.setColor(color(1.0f, 0.70f, 0.45f).xyz());
+
+			// A bulb of 60 W, with a small sphere of 5 cm to see it. It gives out 800 lumens: over its
+			// surface, 800 / (pi * 4 * pi * 0.05^2) is about 8000 cd/m2.
+			const Vec3 warm = color(1.0f, 0.85f, 0.65f).xyz();
+			Node& bulb = scene().createNode("bulb");
+			bulb.addComponent<Transform>();
+			bulb.addComponent<GoAround>(10.0f, Vec3(0.0f, 1.6f, 0.2f), 2.2f, 1.6f);
+			Light& bulbLight = bulb.addComponent<Light>(LightType::Point);
+			bulbLight.setIntensity(800.0f);
+			bulbLight.setColor(warm);
+			bulbLight.setRange(8.0f);
+			const MaterialHandle glass = makeMaterial("Bulb", Vec4(0.0f, 0.0f, 0.0f, 1.0f), 0.0f, 1.0f);
+			if (lattice::renderer::Material* material = renderer().material(glass))
+				material->set("emissive", warm * 8000.0f);
+			Node& glow = scene().createNode("glow", bulb);
+			glow.addComponent<Transform>().setScale(Vec3(0.125f, 0.125f, 0.125f));
+			glow.addComponent<MeshRenderer>(_sphere, glass);
+
+			// A torch on the left, which sweeps over the spheres.
+			Node& torch = scene().createNode("torch");
+			torch.addComponent<Transform>(Vec3(-3.5f, 1.5f, -2.8f));
+			torch.addComponent<Sweep>(8.0f, toRadians(20.0f), toRadians(50.0f), toRadians(25.0f));
+			Light& torchLight = torch.addComponent<Light>(LightType::Spot);
+			torchLight.setIntensity(1000.0f);
+			torchLight.setColor(color(0.85f, 0.92f, 1.0f).xyz());
+			torchLight.setRange(10.0f);
+			torchLight.setAngles(toRadians(10.0f), toRadians(16.0f));
+			Node& body = scene().createNode("body", torch);
+			body.addComponent<Transform>(Vec3(0.0f, 0.0f, -0.15f)).setScale(Vec3(0.08f, 0.08f, 0.3f));
+			body.addComponent<MeshRenderer>(_cube, makeMaterial("Torch", color(0.2f, 0.2f, 0.22f), 0.0f, 0.4f));
+		}
+
+		void makeSphere(const Vec3& position, MaterialHandle material)
+		{
+			Node& node = scene().createNode("sphere");
+			node.addComponent<Transform>(position);
+			node.addComponent<MeshRenderer>(_sphere, material);
+		}
+
+		MaterialHandle makeMaterial(std::string_view name, const Vec4& baseColor, float metallic, float roughness)
+		{
+			const MaterialHandle handle = renderer().createStandardMaterial(name);
+			if (lattice::renderer::Material* material = renderer().material(handle))
+			{
+				material->set("baseColor", baseColor);
+				material->set("metallic", metallic);
+				material->set("roughness", roughness);
+			}
+			return handle;
+		}
+
+		// A texture from assets/, with its mipmaps; a null handle if it fails.
+		lattice::rhi::TextureHandle loadTexture(const std::string& file, lattice::image::ColorSpace colorSpace)
+		{
+			std::optional<lattice::image::Image> image = lattice::image::loadImage(
+				lattice::platform::executableDirectory() / "assets" / file, colorSpace);
+			if (!image)
+				return {};
+			lattice::image::generateMips(*image);
+			const lattice::rhi::TextureHandle texture = lattice::engine::createTexture(device(), *image, file);
+			_textures.push_back(texture);
+			return texture;
+		}
+
+		// Turns a node of the root on or off, with its children.
+		void toggle(std::string_view name)
+		{
+			if (Node* node = scene().root().findChild(name))
+				node->setActive(!node->activeSelf());
+		}
+
+		MeshHandle _cube;
+		MeshHandle _sphere;
+		std::vector<MaterialHandle> _texturedMaterials;
+		std::vector<lattice::rhi::TextureHandle> _textures;
 	};
 }
 
@@ -239,8 +390,7 @@ int main()
 {
 	lattice::engine::ApplicationDesc desc;
 	desc.window.title = "Lattice Sandbox";
-	// A blue background, chosen as seen on screen: the engine expects linear colours (ADR-0020).
-	desc.clearColor = lattice::math::srgbToLinear(lattice::math::Vec4(0.1f, 0.2f, 0.6f, 1.0f));
+	desc.clearColor = color(0.10f, 0.13f, 0.24f);	// the sky, at nightfall
 
 	SandboxApp app(desc);
 	return app.run();

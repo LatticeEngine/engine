@@ -251,6 +251,30 @@ TEST(RHIPool, FreedSlotsAreReusedBeforeTheVectorGrows)
 	EXPECT_EQ(e.index, 2u);
 }
 
+TEST(RHIPool, AConstPoolGivesConstObjects)
+{
+	StringPool pool;
+	const BufferHandle handle = pool.add("a");
+	const StringPool& view = pool;
+	static_assert(std::is_same_v<decltype(view.get(handle)), const std::string*>);
+	EXPECT_EQ(view.get(handle), pool.get(handle));
+	EXPECT_EQ(view.get(BufferHandle{}), nullptr);
+}
+
+TEST(RHIPool, ForEachVisitsWhatIsLeft)
+{
+	StringPool pool;
+	pool.forEach([](std::string&) { ADD_FAILURE() << "an empty pool has nothing to visit"; });
+	pool.add("a");
+	const BufferHandle removed = pool.add("b");
+	pool.add("c");
+	pool.remove(removed);
+
+	std::string visited;
+	pool.forEach([&](std::string& object) { visited += object; });
+	EXPECT_EQ(visited, "ac");
+}
+
 // ---- Pool: misuse -------------------------------------------------------------------------------
 
 TEST(RHIPoolDeathTest, RemovingAStaleHandleAssertsInDebug)

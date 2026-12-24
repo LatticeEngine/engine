@@ -97,6 +97,10 @@ namespace lattice::scene {
 		else if (_transform != nullptr)
 			_transform->markDirty();
 
+		// Its previous local values were those of the old parent.
+		if (_transform != nullptr)
+			_transform->resetInterpolation();
+
 		// Under a parent with another state: the subtree changes state too.
 		if (isActiveInHierarchy() != wasActive)
 			notifyActiveChanged(!wasActive);

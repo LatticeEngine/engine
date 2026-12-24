@@ -35,6 +35,7 @@ add_executable(lattice_tests
     D3D12RHI/TextureTests.cpp
     D3D12RHI/UploadTests.cpp
     Engine/ApplicationDepthTests.cpp
+    Engine/ApplicationSceneTests.cpp
     Engine/ApplicationTests.cpp
     Engine/ImageTextureTests.cpp
     Geometry/AABBTests.cpp
@@ -72,7 +73,14 @@ add_executable(lattice_tests
     RHI/PoolTests.cpp
     RHI/ShaderTests.cpp
     RHI/ShaderFileTests.cpp
+    Renderer/LightingTests.cpp
+    Renderer/MaterialTests.cpp
+    Renderer/MeshTests.cpp
+    Renderer/SceneRenderingTests.cpp
+    Renderer/ShapesTests.cpp
+    Renderer/SurfaceTests.cpp
     Scene/ComponentTests.cpp
+    Scene/InterpolationTests.cpp
     Scene/SceneTests.cpp
     Scene/SystemTests.cpp
     Scene/TransformTests.cpp
@@ -86,6 +94,7 @@ target_link_libraries(lattice_tests PRIVATE
     Lattice::Platform
     Lattice::RHI
     Lattice::D3D12RHI
+    Lattice::Renderer
     Lattice::Scene
     GTest::gtest_main
     lattice_warnings
@@ -94,6 +103,8 @@ target_link_libraries(lattice_tests PRIVATE
 # DepthTests.cpp and ApplicationDepthTests.cpp count the pixels drawn with a query on the native
 # command list: they include the backend's private CommandList.h.
 target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Runtime/D3D12RHI/Private/include)
+# MaterialTests.cpp and SurfaceTests.cpp write a surface by hand and draw without a scene.
+target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Runtime/Renderer/Private/include)
 
 # The shaders of the loadShader tests, compiled into shaders/ next to lattice_tests.exe
 # (ADR-0017, ADR-0018).
@@ -105,10 +116,18 @@ lattice_add_shaders(lattice_tests FILES
     Shaders/FullScreen.vs.hlsl
     Shaders/Bright.ps.hlsl
     Shaders/Members.ps.hlsl
+    Shaders/Normals.vs.hlsl
+    Shaders/Normals.ps.hlsl
     Shaders/Textured.ps.hlsl
     Shaders/Sampling.vs.hlsl
     Shaders/Sampling.ps.hlsl
     Shaders/SamplingTwo.ps.hlsl
+)
+
+# The surfaces of the material tests, and the ones of the engine (ADR-0021).
+lattice_add_surfaces(lattice_tests FILES
+    Surfaces/Values.surface.hlsl
+    Surfaces/Normals.surface.hlsl
 )
 
 include(GoogleTest)
@@ -120,4 +139,10 @@ if(LATTICE_DXC)
         COMMAND ${CMAKE_COMMAND} -DDXC=${LATTICE_DXC} -DTOOL=$<TARGET_FILE:lattice_shader_tool>
                 -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/ShaderTool/$<CONFIG>
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/ShaderTool/RefusedShaders.cmake)
+    # The same for surfaces: the slots of the engine, and where errors are shown (ADR-0021, section 5).
+    add_test(NAME ShaderTool.RefusesWrongSurfaces
+        COMMAND ${CMAKE_COMMAND} -DDXC=${LATTICE_DXC} -DTOOL=$<TARGET_FILE:lattice_shader_tool>
+                -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/SurfaceTool/$<CONFIG>
+                -DENGINE_DIR=${PROJECT_SOURCE_DIR}/src/Runtime/Renderer/Shaders
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/ShaderTool/RefusedSurfaces.cmake)
 endif()

@@ -85,7 +85,8 @@ namespace lattice::scene {
 		/// components in the order they were added; only nodes active in the hierarchy. What is
 		/// added, created or activated during a pass waits for the next one.
 		void update(float deltaTime);
-		/// The same with fixedUpdate(fixedDeltaTime). The main loop decides how often to call it.
+		/// The same with fixedUpdate(fixedDeltaTime), after keeping the place of the interpolated
+		/// transforms (Transform::setInterpolated). The main loop decides how often to call it.
 		void fixedUpdate(float fixedDeltaTime);
 
 		/// Recomputes every dirty world matrix, top down, and lists the transforms that moved since
