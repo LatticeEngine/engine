@@ -12,6 +12,7 @@
 #include "RHI/Pipeline.h"
 #include "RHI/CommandList.h"
 #include "RHI/Handle.h"
+#include "RHI/Texture.h"
 
 namespace lattice::platform {
 	class Window;
@@ -69,6 +70,14 @@ namespace lattice::rhi {
 		/// Destroys a pipeline, once the GPU is done with the frames that may use it, as for
 		/// buffers. A null handle is ignored.
 		virtual void destroy(PipelineHandle pipeline) = 0;
+
+		/// Creates a texture: a depth target, the only usage for now (ADR-0019, section 2). A null
+		/// handle if it fails; the reason is in the log.
+		[[nodiscard]] virtual TextureHandle createTexture(const TextureDesc& desc) = 0;
+		/// Destroys a texture, once the GPU is done with the frames that may use it, as for
+		/// buffers. A null handle is ignored. The images of a swap chain belong to it: refused, with
+		/// an error in the log.
+		virtual void destroy(TextureHandle texture) = 0;
 
 		// A frame: beginFrame(), record (CommandList::begin ... end), submit(), present, endFrame().
 

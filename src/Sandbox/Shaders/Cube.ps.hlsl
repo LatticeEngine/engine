@@ -1,6 +1,6 @@
-// The triangle's pixel shader (ADR-0017): run once per pixel the triangle covers.
+// The cube's pixel shader (ADR-0017): run once per pixel its visible faces cover.
 
-// What the vertex shader wrote (Triangle.vs.hlsl, VertexOutput), matched by semantic. color has
+// What the vertex shader wrote (Cube.vs.hlsl, VertexOutput), matched by semantic. color has
 // been interpolated between the three vertices by the rasterizer.
 struct PixelInput
 {

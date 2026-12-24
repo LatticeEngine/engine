@@ -15,6 +15,7 @@ namespace lattice::rhi {
 		RGBA8Unorm = 1,		///< 4 x 8 bits read as [0, 1]: the back buffer's pixels
 		RG32Float = 2,		///< 2 floats: a texture coordinate
 		RGB32Float = 3,		///< 3 floats: a position, a normal, a colour
-		RGBA32Float = 4		///< 4 floats: a colour with alpha
+		RGBA32Float = 4,	///< 4 floats: a colour with alpha
+		D32Float = 5		///< 1 float: the depth of a pixel, for a depth target (ADR-0019)
 	};
 }

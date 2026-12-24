@@ -7,11 +7,16 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include "RHI/Format.h"
+
 namespace lattice::d3d12 {
 	/// A texture of the D3D12 backend: its GPU memory and, when it can be drawn into, the address of
-	/// its render target view. The device owns it; the engine only sees its handle.
+	/// its view as a render target or as a depth target. The device owns it; the engine only sees its handle.
 	struct Texture {
 		Microsoft::WRL::ComPtr<ID3D12Resource> resource;	///< the GPU memory
 		D3D12_CPU_DESCRIPTOR_HANDLE rtv{};					///< its view as a render target; ptr 0 if none
+		D3D12_CPU_DESCRIPTOR_HANDLE dsv{};					///< its view as a depth target; ptr 0 if none
+		rhi::Format format{ rhi::Format::Unknown };			///< the one asked for, that a pipeline must match; not filled for an image of the swap chain
+		bool ownedByDevice{ false };						///< created by Device::createTexture; false for an image of the swap chain, which Device::destroy refuses
 	};
 }

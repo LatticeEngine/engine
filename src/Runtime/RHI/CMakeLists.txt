@@ -17,6 +17,7 @@ lattice_add_module(RHI
         Public/include/RHI/Shader.h
         Public/include/RHI/ShaderFile.h
         Public/include/RHI/Format.h
+        Public/include/RHI/Texture.h
         Public/include/RHI/Pipeline.h
     # Core is public: CommandList.h takes a math::Vec4 colour.
     PUBLIC_DEPS

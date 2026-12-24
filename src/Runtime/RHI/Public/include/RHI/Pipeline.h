@@ -17,6 +17,14 @@ namespace lattice::rhi {
 		TriangleList = 0	///< every 3 vertices make one triangle
 	};
 
+	/// Which triangles are not drawn, by the side they show. A triangle shows its front when its
+	/// vertices appear clockwise (ADR-0010), whatever the backend.
+	enum class CullMode : std::uint8_t {
+		None = 0,	///< draw them all
+		Back = 1,	///< skip the ones seen from the back: never visible on a closed object
+		Front = 2	///< skip the ones seen from the front
+	};
+
 	/// One field of a vertex, as the vertex shader reads it.
 	struct VertexAttribute {
 		std::string_view semantic;			///< the HLSL semantic of the shader's input: "POSITION", "COLOR"
@@ -24,8 +32,8 @@ namespace lattice::rhi {
 		std::uint32_t offset{0};			///< in bytes from the start of the vertex: offsetof(Vertex, field)
 	};
 
-	/// Everything needed to create a pipeline. Blend, depth and rasterizer states are fixed for
-	/// now (no blending, no depth test, no culling); they will join the desc when they are needed.
+	/// Everything needed to create a pipeline. The blend state is fixed for now (no
+	/// blending); it will join the desc when it is needed.
 	struct PipelineDesc {
 		const ShaderBytecode* vertexShader{nullptr};		///< from loadShader(); must be a vertex shader
 		const ShaderBytecode* pixelShader{nullptr};			///< from loadShader(); must be a pixel shader
@@ -33,6 +41,10 @@ namespace lattice::rhi {
 		std::uint32_t vertexStride{0};						///< size of one vertex in bytes (Vulkan needs it in the pipeline)
 		PrimitiveTopology topology{PrimitiveTopology::TriangleList};
 		Format renderTargetFormat{Format::Unknown};			///< the format drawn into: SwapChain::format() for the back buffer
+		Format depthFormat{ Format::Unknown };				///< of the depth target drawn with; Unknown: drawn without one, and depthTest and depthWrite are ignored
+		bool depthTest{ true };								///< hide the pixels behind what is already drawn; a greater depth is closer (ADR-0019, section 4)
+		bool depthWrite{ true };							///< record the depth of the pixels drawn, to hide what comes behind them; needs depthTest
+		CullMode cullMode{ CullMode::Back };					///< the side of the triangles that is not drawn
 		std::string_view name;								///< shown by PIX and RenderDoc (ADR-0016, section 7); optional
 	};
 }

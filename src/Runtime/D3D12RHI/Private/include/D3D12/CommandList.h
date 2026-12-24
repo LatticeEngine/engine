@@ -30,7 +30,12 @@ namespace lattice::d3d12 {
 		void end() override;
 		void barrier(rhi::TextureHandle texture, rhi::ResourceState before, rhi::ResourceState after) override;
 		void clearRenderTarget(rhi::TextureHandle target, const math::Vec4& color) override;
-		void setRenderTarget(rhi::TextureHandle target) override;
+		/// Clears to 0, the farthest depth with reversed-Z: the value createTexture announced, which
+		/// makes the clear fast.
+		void clearDepth(rhi::TextureHandle texture) override;
+		/// Refuses both targets, and keeps the ones already set, if either is not valid. A null depth
+		/// is valid: no depth target.
+		void setRenderTarget(rhi::TextureHandle target, rhi::TextureHandle depth) override;
 		void setViewport(const rhi::Viewport& viewport) override;
 		void setScissor(const rhi::Rect& rect) override;
 		/// Sets the pipeline state and the topology, and the root signature when it is not the one
@@ -38,21 +43,32 @@ namespace lattice::d3d12 {
 		/// signature forgets its parameters (ADR-0018, section 3).
 		void setPipeline(rhi::PipelineHandle pipeline) override;
 		void setVertexBuffer(rhi::BufferHandle buffer) override;
+		/// The stride of the buffer gives the format: 2 bytes for 16-bit indices, 4 for 32-bit ones.
+		void setIndexBuffer(rhi::BufferHandle buffer) override;
 		/// Copies the constants into the device's ConstantAllocator, and binds them as root CBV
 		/// slot when the current root signature has it; otherwise the next setPipeline does.
 		void setConstants(std::uint32_t slot, const void* data, std::uint32_t size) override;
 		// The template setConstants(slot, value) of rhi::CommandList: hidden by the override above
 		// without this.
 		using rhi::CommandList::setConstants;
-		/// Draws only if a pipeline is set and every slot its shaders read was set with at least
-		/// the size they read; otherwise logs why and draws nothing. No default for firstVertex
+		/// Draws only if a pipeline is set, its depthFormat matches the depth target set (or there is
+		/// none on either side), and every slot its shaders read was set with at least the size they
+		/// read; otherwise logs why and draws nothing. No default for firstVertex
 		/// here: the one of rhi::CommandList applies.
 		void draw(std::uint32_t vertexCount, std::uint32_t firstVertex) override;
+		/// Same checks as draw(), and the indices asked for must be inside the index buffer set;
+		/// otherwise logs why and draws nothing.
+		void drawIndexed(std::uint32_t indexCount, std::uint32_t firstIndex, std::int32_t baseVertex) override;
 
 		/// The D3D12 list itself, for the device to submit it.
 		[[nodiscard]] ID3D12GraphicsCommandList& native() const noexcept;
 	private:
 		CommandList() = default;
+
+		// The checks common to draw() and drawIndexed(): a pipeline, a depth target that matches it,
+		// and the constants it reads.
+		// Logs why when it returns false.
+		bool canDraw() const;
 
 		Device* _device{ nullptr };		// finds the textures and the frame slot; outlives the list
 		// The memory of the commands, one per frame in flight (Device::frameIndex() picks it): an
@@ -75,5 +91,8 @@ namespace lattice::d3d12 {
 		bool _hasPipeline{false};
 		std::uint32_t _pipelineSlots{0};				// Pipeline::constantSlots of the current pipeline
 		std::array<std::uint32_t, rhi::kMaxConstantBufferSlots> _pipelineSizes{};	// its Pipeline::constantSizes
+		std::uint32_t _indexCount{0};					// indices in the current index buffer; 0: none set
+		rhi::Format _depthFormat{rhi::Format::Unknown};	// of the current depth target; Unknown: none set
+		rhi::Format _pipelineDepthFormat{ rhi::Format::Unknown };	// Pipeline::depthFormat of the current pipeline
 	};
 }

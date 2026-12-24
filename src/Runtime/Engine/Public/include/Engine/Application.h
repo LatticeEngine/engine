@@ -18,6 +18,8 @@
 #include "RHI/Backend.h"
 #include "RHI/CommandList.h"
 #include "RHI/Device.h"
+#include "RHI/Format.h"
+#include "RHI/Handle.h"
 #include "RHI/SwapChain.h"
 
 namespace lattice::engine {
@@ -39,8 +41,8 @@ namespace lattice::engine {
 	/// Not copyable nor movable: it owns the window and the scene, which cannot move.
 	class Application {
 	public:
-		/// Creates the window, then the device, the swap chain of the window and the command list
-		/// of the frames. If one fails, an error is logged and run() returns 1.
+		/// Creates the window, then the device, the swap chain of the window, the depth buffer and
+		/// the command list of the frames. If one fails, an error is logged and run() returns 1.
 		explicit Application(const ApplicationDesc& desc);
 		/// Waits for the GPU, then destroys the command list, the swap chain, the device and the
 		/// window, in this order.
@@ -68,12 +70,16 @@ namespace lattice::engine {
 
 		/// The GPU, to create resources. Only valid when run() can start (see run()).
 		[[nodiscard]] rhi::Device& device() noexcept;
-		/// The command list of the frame. Open during onRender(): the back buffer is then a render
-		/// target, already cleared to clearColor. Record into it, do not begin() nor end() it.
+		/// The command list of the frame. Open during onRender(): the back buffer and the depth
+		/// buffer are then set and cleared, to clearColor and to the farthest depth. Record into it, do
+		/// not begin() nor end() it.
 		[[nodiscard]] rhi::CommandList& commandList() noexcept;
 		/// The window's swap chain: its format() is the renderTargetFormat of the pipelines that
 		/// draw on screen. Only valid when run() can start (see run()).
 		[[nodiscard]] rhi::SwapChain& swapChain() noexcept;
+		/// The format of the depth buffer: the depthFormat of every pipeline used in onRender(), even
+		/// one that does not test depth, or its draws are skipped (ADR-0019, section 6).
+		[[nodiscard]] rhi::Format depthFormat() const noexcept;
 
 	protected:
 		/// After the window and the scene exist, before the first frame: build the level.
@@ -82,14 +88,18 @@ namespace lattice::engine {
 		virtual void onShutdown() {}
 		/// Every event of the frame, after the input took it into account.
 		virtual void onEvent([[maybe_unused]] const platform::Event& event) {}
-		/// Draws the frame into commandList(). The back buffer is already the render target, and
-		/// the viewport and scissor cover the whole window: set a pipeline and vertices, then draw.
+		/// Draws the frame into commandList(). The back buffer and the depth buffer are already
+		/// set, and the viewport and scissor cover the whole window: set a pipeline made with
+		/// swapChain().format() and depthFormat(), and vertices, then draw.
 		/// alpha: position between the last two fixed steps, in [0, 1). Not called while the
-		/// window is minimized.
+		/// window is minimized, nor while there is no depth buffer (a resize failed).
 		virtual void onRender([[maybe_unused]] float alpha) {}
 
 	private:
 		void runFrame();
+		// Creates the depth buffer at the size of the swap chain, in place of the old one if there is
+		// one. false on failure: _depthBuffer is then null.
+		bool createDepthBuffer();
 		// Step 5 of a frame: beginFrame, clear, set the target, viewport and scissor, onRender,
 		// submit, present, endFrame.
 		void renderFrame();
@@ -99,6 +109,9 @@ namespace lattice::engine {
 		std::unique_ptr<platform::Window> _window;
 		std::unique_ptr<rhi::Device> _device;
 		std::unique_ptr<rhi::SwapChain> _swapChain;
+		// One is enough for all the frames in flight: the CPU never writes to it, and the GPU runs the
+		// frames one after the other. The device releases it when it goes.
+		rhi::TextureHandle _depthBuffer;
 		std::unique_ptr<rhi::CommandList> _commandList;
 		platform::Input _input;
 		core::Time _time;

@@ -33,8 +33,12 @@ namespace lattice::d3d12 {
 	class Device final : public rhi::Device
 	{
 	public:
-		/// Creates and initializes the device: debug layer, adapter, device, queue, fence.
-		/// nullptr if one of these steps fails; the reason is in the log.
+		/// How many depth targets can exist at once: the size of the heap of their views. One more
+		/// makes createTexture fail.
+		static constexpr std::uint32_t kMaxDepthTargets = 64;
+
+		/// Creates and initializes the device: debug layer, adapter, device, queue, fence,
+		/// heap of depth views. nullptr if one of these steps fails; the reason is in the log.
 		[[nodiscard]] static std::unique_ptr<Device> create();
 		/// Waits for the GPU to finish its work, then releases everything.
 		~Device() override;
@@ -53,8 +57,8 @@ namespace lattice::d3d12 {
 
 		/// Keeps texture in the pool and returns its handle.
 		rhi::TextureHandle addTexture(Texture texture);
-		/// Removes the texture of handle from the pool, which releases its resource. The GPU must no
-		/// longer use it.
+		/// Removes the texture of handle from the pool, which releases its resource, and frees its
+		/// depth view if it has one. The GPU must no longer use it.
 		void removeTexture(rhi::TextureHandle handle);
 		/// The texture of handle, or nullptr if the handle is null or stale.
 		[[nodiscard]] Texture* texture(rhi::TextureHandle handle);
@@ -97,9 +101,17 @@ namespace lattice::d3d12 {
 		void destroy(rhi::PipelineHandle pipeline) override;
 		/// The pipeline of handle, or nullptr if the handle is null or stale.
 		[[nodiscard]] Pipeline* pipeline(rhi::PipelineHandle handle);
+
+		/// A depth target in video memory, with its view (ADR-0019, section 2). It is created ready
+		/// to be written as depth, and stays in that state. A null handle on failure, among them no
+		/// view left in the heap.
+		[[nodiscard]] rhi::TextureHandle createTexture(const rhi::TextureDesc& desc) override;
+		/// Releases the texture and its view once the GPU is done with the frames that may use them.
+		/// Refuses an image of the swap chain, which is not its own.
+		void destroy(rhi::TextureHandle texture) override;
 	private:
 		// A destroyed resource the GPU may still read: released once the fence reaches fenceValue
-		// (ADR-0016, section 3). One kind per Tag: Pending<rhi::BufferTag>, Pending<rhi::PipelineTag>.
+		// (ADR-0016, section 3). One kind per Tag: Pending<rhi::BufferTag>, for example.
 		template<typename Tag>
 		struct Pending {
 			rhi::Handle<Tag> handle;
@@ -114,8 +126,9 @@ namespace lattice::d3d12 {
 		bool createDevice();
 		bool createQueue();			// the direct (graphics) queue
 		bool createFence();			// the fence and the event to wait on it
+		bool createDsvHeap();		// the heap of the depth views, all of them free
 
-		// Releases the pending buffers and pipelines whose fence value the GPU has reached. After a
+		// Releases the pending buffers, pipelines and textures whose fence value the GPU has reached. After a
 		// wait on the fence: beginFrame() and waitIdle().
 		void releaseCompleted();
 		// The work of releaseCompleted() for one list and its pool. Defined in Device.cpp, the only
@@ -151,6 +164,12 @@ namespace lattice::d3d12 {
 		// Destroyed, not yet released.
 		std::vector<Pending<rhi::BufferTag>> _pendingBuffers;
 		std::vector<Pending<rhi::PipelineTag>> _pendingPipelines;
+		std::vector<Pending<rhi::TextureTag>> _pendingTextures;
+
+		// The views of the depth targets: kMaxDepthTargets places, and the ones no texture uses.
+		// createTexture() takes one, removeTexture() gives it back.
+		Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> _dsvHeap;
+		std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> _freeDsvs;
 
 		// Last: destroyed first, so their resources go before the device that created them.
 		// Empty until createDevice(): the allocator needs the device to create its pages.
