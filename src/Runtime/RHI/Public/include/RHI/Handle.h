@@ -32,8 +32,12 @@ namespace lattice::rhi {
 	struct BufferTag;	///< tag of BufferHandle
 	struct TextureTag;	///< tag of TextureHandle
 	struct PipelineTag;	///< tag of PipelineHandle
+	struct ReadbackTag;	///< tag of ReadbackHandle
+	struct SamplerTag;	///< tag of SamplerHandle
 
 	using BufferHandle = Handle<BufferTag>;		///< a vertex, index or constant buffer
 	using TextureHandle = Handle<TextureTag>;	///< a texture or a render target
 	using PipelineHandle = Handle<PipelineTag>;	///< a pipeline state: shaders and fixed states
+	using ReadbackHandle = Handle<ReadbackTag>;	///< a copy of a texture the CPU will read (ADR-0020)
+	using SamplerHandle = Handle<SamplerTag>;	///< how a texture is read (ADR-0020)
 }

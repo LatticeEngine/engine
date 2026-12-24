@@ -11,7 +11,7 @@
 #include "Logging/Logger.h"
 #include "RHI/ShaderFile.h"
 
-// ADR-0018, section 4: the .shader container, encoded and decoded in memory. Each test passes its
+// ADR-0018, section 4, and ADR-0020, section 8: the .shader container, encoded and decoded in memory. Each test passes its
 // own source name, so that the logger never folds the errors of two tests into one.
 
 namespace {
@@ -26,6 +26,8 @@ namespace {
 	using lattice::rhi::decodeShaderFile;
 	using lattice::rhi::encodeShaderFile;
 	using lattice::rhi::kMaxConstantBufferSlots;
+	using lattice::rhi::kMaxSamplerSlots;
+	using lattice::rhi::kMaxTextureSlots;
 	using lattice::rhi::kShaderFileVersion;
 
 	class CaptureSink : public lattice::logging::Sink {
@@ -177,7 +179,69 @@ namespace {
 		EXPECT_TRUE(errors.empty());
 	}
 
+	TEST_F(ShaderFile, TexturesAndSamplersRoundTrip)
+	{
+		ShaderBytecode shader = sample();
+		shader.bindings = {
+			ShaderBinding{ShaderBindingKind::Texture, kMaxTextureSlots - 1, 0},
+			ShaderBinding{ShaderBindingKind::Sampler, kMaxSamplerSlots - 1, 0},
+		};
+		const std::optional<ShaderBytecode> decoded =
+			decodeShaderFile(encodeShaderFile(shader, ShaderFormat::DXIL), ShaderFormat::DXIL, "textures.shader");
+		ASSERT_TRUE(decoded.has_value());
+		ASSERT_EQ(decoded->bindings.size(), 2u);
+		EXPECT_EQ(decoded->bindings[0].kind, ShaderBindingKind::Texture);
+		EXPECT_EQ(decoded->bindings[0].slot, 15);
+		EXPECT_EQ(decoded->bindings[0].size, 0u);
+		EXPECT_EQ(decoded->bindings[1].kind, ShaderBindingKind::Sampler);
+		EXPECT_EQ(decoded->bindings[1].slot, 7);
+		EXPECT_TRUE(errors.empty());
+	}
+
+	TEST_F(ShaderFile, EachKindHasItsOwnSlots)
+	{
+		ShaderBytecode shader = sample();
+		shader.bindings = {
+			ShaderBinding{ShaderBindingKind::ConstantBuffer, 0, 16},
+			ShaderBinding{ShaderBindingKind::Texture, 0, 0},
+			ShaderBinding{ShaderBindingKind::Sampler, 0, 0},
+		};
+		EXPECT_TRUE(decodeShaderFile(encodeShaderFile(shader, ShaderFormat::DXIL), ShaderFormat::DXIL, "kinds.shader").has_value());
+		EXPECT_TRUE(errors.empty());
+	}
+
 	// --- Decoding: what is refused ---
+
+	TEST_F(ShaderFile, Version1IsRefused)
+	{
+		// Written before textures: the message says to build the shaders again.
+		std::vector<std::byte> file = encodeShaderFile(sample(), ShaderFormat::DXIL);
+		file[4] = std::byte{1};
+		EXPECT_FALSE(decodeShaderFile(file, ShaderFormat::DXIL, "version1.shader").has_value());
+		ASSERT_EQ(errors.size(), 1u);
+		EXPECT_NE(errors[0].find("rebuild"), std::string::npos);
+	}
+
+	TEST_F(ShaderFile, ATextureOrASamplerPastTheLastSlotIsRefused)
+	{
+		ShaderBytecode shader = sample();
+		shader.bindings = {ShaderBinding{ShaderBindingKind::Texture, kMaxTextureSlots, 0}};
+		EXPECT_FALSE(decodeShaderFile(encodeShaderFile(shader, ShaderFormat::DXIL), ShaderFormat::DXIL, "t16.shader").has_value());
+		shader.bindings = {ShaderBinding{ShaderBindingKind::Sampler, kMaxSamplerSlots, 0}};
+		EXPECT_FALSE(decodeShaderFile(encodeShaderFile(shader, ShaderFormat::DXIL), ShaderFormat::DXIL, "s8.shader").has_value());
+		ASSERT_EQ(errors.size(), 2u);
+		EXPECT_NE(errors[0].find("slot t16, the last slot is t15"), std::string::npos) << errors[0];
+		EXPECT_NE(errors[1].find("slot s8, the last slot is s7"), std::string::npos) << errors[1];
+	}
+
+	TEST_F(ShaderFile, TheSameTextureSlotTwiceIsRefused)
+	{
+		ShaderBytecode shader = sample();
+		shader.bindings = {ShaderBinding{ShaderBindingKind::Texture, 3, 0}, ShaderBinding{ShaderBindingKind::Texture, 3, 0}};
+		EXPECT_FALSE(decodeShaderFile(encodeShaderFile(shader, ShaderFormat::DXIL), ShaderFormat::DXIL, "t3.shader").has_value());
+		ASSERT_EQ(errors.size(), 1u);
+		EXPECT_NE(errors[0].find("t3"), std::string::npos) << errors[0];
+	}
 
 	TEST_F(ShaderFile, AFileSmallerThanTheHeaderIsRefused)
 	{

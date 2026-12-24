@@ -1,5 +1,6 @@
 #include "RHI/ShaderFile.h"
 
+#include <array>
 #include <cassert>
 #include <limits>
 
@@ -80,6 +81,9 @@ namespace lattice::rhi {
 		{
 			return value <= static_cast<std::uint8_t>(ShaderStage::Compute);
 		}
+
+		/// Binding kinds a file may hold: the ones ShaderBindingKind defines.
+		constexpr std::uint8_t kBindingKindCount = static_cast<std::uint8_t>(ShaderBindingKind::Sampler) + 1;
 	}
 
 	std::vector<std::byte> encodeShaderFile(const ShaderBytecode& shader, ShaderFormat format)
@@ -167,29 +171,31 @@ namespace lattice::rhi {
 
 		// Bindings
 		shader.bindings.reserve(bindingCount);
-		std::uint32_t usedSlots = 0;	// bit N set once slot N is seen
+		std::array<std::uint32_t, kBindingKindCount> usedSlots{};	// per kind, bit N set once slot N is seen
 		for (std::uint16_t i = 0; i < bindingCount; ++i) {
-			const std::uint8_t kind = reader.readU8();
+			const std::uint8_t kindValue = reader.readU8();
 			const std::uint8_t slot = reader.readU8();
 			reader.readU16();	// reserved
 			const std::uint32_t size = reader.readU32();
 
-			if (kind != static_cast<std::uint8_t>(ShaderBindingKind::ConstantBuffer)) {
-				LATTICE_LOG_ERROR(Renderer, "Shader file {}: binding {} has an unknown kind {}", sourceName, i, kind);
+			if (kindValue >= kBindingKindCount) {
+				LATTICE_LOG_ERROR(Renderer, "Shader file {}: binding {} has an unknown kind {}", sourceName, i, kindValue);
 				return std::nullopt;
 			}
-			if (slot >= kMaxConstantBufferSlots) {
-				LATTICE_LOG_ERROR(Renderer, "Shader file {}: binding {} uses slot b{}, the last slot is b{}",
-					sourceName, i, slot, kMaxConstantBufferSlots - 1);
+			const ShaderBindingKind kind = static_cast<ShaderBindingKind>(kindValue);
+			const char letter = registerLetter(kind);
+			if (slot >= maxSlots(kind)) {
+				LATTICE_LOG_ERROR(Renderer, "Shader file {}: binding {} uses slot {}{}, the last slot is {}{}",
+					sourceName, i, letter, slot, letter, maxSlots(kind) - 1);
 				return std::nullopt;
 			}
-			if (usedSlots & (1u << slot)) {
-				LATTICE_LOG_ERROR(Renderer, "Shader file {}: slot b{} is listed twice", sourceName, slot);
+			if (usedSlots[kindValue] & (1u << slot)) {
+				LATTICE_LOG_ERROR(Renderer, "Shader file {}: slot {}{} is listed twice", sourceName, letter, slot);
 				return std::nullopt;
 			}
-			usedSlots |= 1u << slot;
+			usedSlots[kindValue] |= 1u << slot;
 
-			shader.bindings.push_back(ShaderBinding{static_cast<ShaderBindingKind>(kind), slot, size});
+			shader.bindings.push_back(ShaderBinding{kind, slot, size});
 		}
 
 		// Bytecode

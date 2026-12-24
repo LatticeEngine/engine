@@ -6,12 +6,15 @@
 #include <cstdint>
 #include <string_view>
 #include <memory>
+#include <optional>
 
 #include "RHI/Backend.h"
 #include "RHI/Buffer.h"
 #include "RHI/Pipeline.h"
 #include "RHI/CommandList.h"
 #include "RHI/Handle.h"
+#include "RHI/Readback.h"
+#include "RHI/Sampler.h"
 #include "RHI/Texture.h"
 
 namespace lattice::platform {
@@ -71,13 +74,27 @@ namespace lattice::rhi {
 		/// buffers. A null handle is ignored.
 		virtual void destroy(PipelineHandle pipeline) = 0;
 
-		/// Creates a texture: a depth target, the only usage for now (ADR-0019, section 2). A null
-		/// handle if it fails; the reason is in the log.
+		/// Creates a texture: a depth target (ADR-0019, section 2), or an image the shaders read, with
+		/// a copy of desc.levels (ADR-0020, section 2). A null handle if it fails; the reason is in
+		/// the log.
 		[[nodiscard]] virtual TextureHandle createTexture(const TextureDesc& desc) = 0;
 		/// Destroys a texture, once the GPU is done with the frames that may use it, as for
 		/// buffers. A null handle is ignored. The images of a swap chain belong to it: refused, with
 		/// an error in the log.
 		virtual void destroy(TextureHandle texture) = 0;
+
+		/// The sampler of desc, created the first time it is asked for: the same description gives the
+		/// same handle. A game uses a handful of them, so the device keeps them until it is destroyed:
+		/// there is nothing to destroy (ADR-0020, section 3). A null handle if desc is not valid; the
+		/// reason is in the log.
+		[[nodiscard]] virtual SamplerHandle createSampler(const SamplerDesc& desc) = 0;
+
+		/// The pixels asked for with CommandList::readTexture, once the GPU has copied them; nothing
+		/// before that. It never blocks: ask again at the next frame, or call waitIdle() first. Giving
+		/// the pixels releases readback, whose handle is no longer valid (ADR-0020, section 5).
+		[[nodiscard]] virtual std::optional<ReadbackData> takeReadback(ReadbackHandle readback) = 0;
+		/// Gives up a copy that is no longer wanted. A null handle, or one already taken, is ignored.
+		virtual void destroy(ReadbackHandle readback) = 0;
 
 		// A frame: beginFrame(), record (CommandList::begin ... end), submit(), present, endFrame().
 

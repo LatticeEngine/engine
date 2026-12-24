@@ -184,6 +184,24 @@ TEST_F(LoadShader, TheBindingsComeFromReflection)
 	EXPECT_TRUE(errors.empty());
 }
 
+TEST_F(LoadShader, TexturesAndSamplersAreBindings)
+{
+	const std::optional shader = loadShader(Backend::D3D12, "Textured", ShaderStage::Pixel);
+	ASSERT_TRUE(shader.has_value());
+	const auto count = [&](ShaderBindingKind kind, std::uint8_t slot, std::uint32_t size) {
+		return std::count_if(shader->bindings.begin(), shader->bindings.end(), [&](const ShaderBinding& binding) {
+			return binding.kind == kind && binding.slot == slot && binding.size == size;
+		});
+	};
+	EXPECT_EQ(shader->bindings.size(), 5u);	// t1 is never read
+	EXPECT_EQ(count(ShaderBindingKind::ConstantBuffer, 0, 16), 1);
+	EXPECT_EQ(count(ShaderBindingKind::Texture, 0, 0), 1);
+	EXPECT_EQ(count(ShaderBindingKind::Texture, 15, 0), 1);
+	EXPECT_EQ(count(ShaderBindingKind::Sampler, 0, 0), 1);
+	EXPECT_EQ(count(ShaderBindingKind::Sampler, 7, 0), 1);
+	EXPECT_TRUE(errors.empty());
+}
+
 TEST_F(LoadShader, AConstantBufferTheShaderNeverReadsIsNotABinding)
 {
 	const std::optional shader = loadShader(Backend::D3D12, "Constants", ShaderStage::Vertex);

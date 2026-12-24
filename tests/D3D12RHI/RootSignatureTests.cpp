@@ -170,6 +170,53 @@ TEST_F(D3D12RootSignature, EveryTierRoundsUp)
 	EXPECT_TRUE(errors.empty());
 }
 
+TEST_F(D3D12RootSignature, TexturesAndSamplersHaveTheirOwnTiers)
+{
+	struct Case { std::uint8_t highestSlot; std::uint32_t tier; };
+	const std::array<Case, 6> cases{ { {0, 1}, {1, 2}, {2, 4}, {4, 8}, {8, 16}, {15, 16} } };
+	for (const Case& c : cases) {
+		SCOPED_TRACE(int(c.highestSlot));
+		ShaderBytecode pixel = plainPixel;
+		pixel.bindings = { ShaderBinding{ ShaderBindingKind::Texture, c.highestSlot, 0 } };
+		if (c.highestSlot < 8)
+			pixel.bindings.push_back({ ShaderBindingKind::Sampler, c.highestSlot, 0 });
+		const lattice::d3d12::Pipeline* pipeline = create(constantsVertex, pixel);
+		ASSERT_NE(pipeline, nullptr);
+		EXPECT_EQ(pipeline->constantSlots, 4u);
+		EXPECT_EQ(pipeline->textureSlots, c.tier);
+		EXPECT_EQ(pipeline->samplerSlots, c.highestSlot < 8 ? c.tier : 0u);
+		EXPECT_EQ(pipeline->texturesRead, 1u << c.highestSlot);
+		EXPECT_EQ(pipeline->textureParameter(), 4u);	// after the constants
+		EXPECT_EQ(pipeline->samplerParameter(), 5u);
+	}
+	EXPECT_TRUE(errors.empty());
+}
+
+TEST_F(D3D12RootSignature, BothStagesAddTheirTextures)
+{
+	ShaderBytecode vertex = plainVertex;
+	ShaderBytecode pixel = plainPixel;
+	vertex.bindings = { ShaderBinding{ ShaderBindingKind::Texture, 0, 0 }, ShaderBinding{ ShaderBindingKind::Texture, 2, 0 } };
+	pixel.bindings = { ShaderBinding{ ShaderBindingKind::Texture, 2, 0 }, ShaderBinding{ ShaderBindingKind::Texture, 3, 0 } };
+	const lattice::d3d12::Pipeline* pipeline = create(vertex, pixel);
+	ASSERT_NE(pipeline, nullptr);
+	EXPECT_EQ(pipeline->texturesRead, 0b1101u);
+	EXPECT_EQ(pipeline->textureSlots, 4u);
+	EXPECT_TRUE(errors.empty());
+}
+
+TEST_F(D3D12RootSignature, ATextureOrSamplerSlotPastTheLastIsRefused)
+{
+	ShaderBytecode pixel = plainPixel;
+	pixel.bindings = { ShaderBinding{ ShaderBindingKind::Texture, 16, 0 } };
+	EXPECT_EQ(create(plainVertex, pixel), nullptr);
+	pixel.bindings = { ShaderBinding{ ShaderBindingKind::Sampler, 8, 0 } };
+	EXPECT_EQ(create(plainVertex, pixel), nullptr);
+	ASSERT_EQ(errors.size(), 2u);
+	EXPECT_NE(errors[0].find("t16"), std::string::npos) << errors[0];
+	EXPECT_NE(errors[1].find("s8"), std::string::npos) << errors[1];
+}
+
 // --- The cache ---
 
 TEST_F(D3D12RootSignature, PipelinesOfOneTierShareTheirRootSignature)

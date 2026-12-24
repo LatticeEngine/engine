@@ -21,10 +21,12 @@ namespace lattice::rhi {
 		Compute = 2		///< outside the draw pipeline: Name.cs.hlsl
 	};
 
-	/// What kind of resource a shader reads through a binding (ADR-0018). Textures and samplers
-	/// come with their own ADR.
+	/// What kind of resource a shader reads through a binding (ADR-0018; ADR-0020, section 8). Each
+	/// kind has its own slots: b0, t0 and s0 are three different ones.
 	enum class ShaderBindingKind : std::uint8_t {
 		ConstantBuffer = 0,	///< a cbuffer at register bN, set with CommandList::setConstants
+		Texture = 1,		///< a Texture2D at register tN
+		Sampler = 2			///< a SamplerState at register sN
 	};
 
 	/// One resource a shader reads, found by reflection when the shader is built (ADR-0018,
@@ -32,7 +34,7 @@ namespace lattice::rhi {
 	struct ShaderBinding {
 		ShaderBindingKind kind{ ShaderBindingKind::ConstantBuffer };
 		std::uint8_t slot{ 0 };		///< the register number: 2 for register(b2)
-		std::uint32_t size{ 0 };	///< the bytes the shader reads, as HLSL packs its cbuffer
+		std::uint32_t size{ 0 };	///< the bytes the shader reads, as HLSL packs its cbuffer; 0 for a texture or a sampler
 	};
 
 	/// One compiled shader, in the format of one backend (DXIL for D3D12), with its bindings.

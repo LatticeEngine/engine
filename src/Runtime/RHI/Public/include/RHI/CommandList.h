@@ -17,7 +17,8 @@ namespace lattice::rhi {
 		Present = 0,		///< shown on screen, or ready to be: a back buffer outside the frame
 		RenderTarget = 1,	///< drawn into
 		Common = 2,			///< no particular use
-		DepthWrite = 3		///< a depth target being drawn with; it is created in this state and stays in it
+		DepthWrite = 3,		///< a depth target being drawn with; it is created in this state and stays in it
+		CopySource = 4		///< being copied from: a back buffer that readTexture reads
 	};
 
 	/// How clip space maps to the pixels of the render target: x, y in [-1, 1] become the
@@ -101,6 +102,14 @@ namespace lattice::rhi {
 			static_assert(std::is_trivially_copyable_v<T>, "constants are copied as bytes");
 			setConstants(slot, &value, static_cast<std::uint32_t>(sizeof(T)));
 		}
+		/// The following draws read texture, created with TextureUsage::Sampled, at texture slot slot
+		/// (the HLSL Texture2D at register(t<slot>)). It needs no barrier. The binding stays across
+		/// setPipeline. Slots go from 0 to kMaxTextureSlots - 1 (ADR-0020, section 3).
+		virtual void setTexture(std::uint32_t slot, TextureHandle texture) = 0;
+		/// The following draws read their textures through sampler at sampler slot slot (the HLSL
+		/// SamplerState at register(s<slot>)). The binding stays across setPipeline. Slots go from 0
+		/// to kMaxSamplerSlots - 1. The shader picks which sampler reads which texture.
+		virtual void setSampler(std::uint32_t slot, SamplerHandle sampler) = 0;
 		/// Draws vertexCount vertices of the vertex buffer, from firstVertex: 3 for one triangle.
 		/// The default argument is here only: an override that repeated it could give another one.
 		virtual void draw(std::uint32_t vertexCount, std::uint32_t firstVertex = 0) = 0;
@@ -111,6 +120,13 @@ namespace lattice::rhi {
 		/// @param firstIndex Where to start in the index buffer, in indices.
 		/// @param baseVertex Added to each index read: several meshes can share one vertex buffer.
 		virtual void drawIndexed(std::uint32_t indexCount, std::uint32_t firstIndex = 0, std::int32_t baseVertex = 0) = 0;
+		/// Records a copy of texture for the CPU, which gets it with Device::takeReadback once the
+		/// GPU has made it (ADR-0020, section 5). The pixels are those left by the commands recorded
+		/// before. texture must have a format of 4 x 8 bits. A back buffer must be in the CopySource
+		/// state; a sampled texture needs no barrier.
+		/// @param level Which of its mipmaps to copy; 0 is the full image.
+		/// @return A null handle if it fails; the reason is in the log.
+		[[nodiscard]] virtual ReadbackHandle readTexture(TextureHandle texture, std::uint32_t level = 0) = 0;
 	protected:
 		/// Only backends construct a command list.
 		CommandList() = default;
