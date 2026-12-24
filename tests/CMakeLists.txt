@@ -35,6 +35,7 @@ add_executable(lattice_tests
     D3D12RHI/UploadTests.cpp
     Engine/ApplicationDepthTests.cpp
     Engine/ApplicationTests.cpp
+    Engine/ImageTextureTests.cpp
     Geometry/AABBTests.cpp
     Geometry/CapsuleTests.cpp
     Geometry/ClosestPointTests.cpp
@@ -53,6 +54,8 @@ add_executable(lattice_tests
     Geometry/SegmentTests.cpp
     Geometry/SphereTests.cpp
     Geometry/TriangleTests.cpp
+    Image/LoadImageTests.cpp
+    Image/MipmapTests.cpp
     Logging/LoggerTests.cpp
     Math/ColorTests.cpp
     Math/MathsGeneralTests.cpp
@@ -77,6 +80,7 @@ target_link_libraries(lattice_tests PRIVATE
     Lattice::Core
     Lattice::Engine
     Lattice::Geometry
+    Lattice::Image
     Lattice::Platform
     Lattice::RHI
     Lattice::D3D12RHI
