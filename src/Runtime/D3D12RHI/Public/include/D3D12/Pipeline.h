@@ -10,6 +10,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include "RHI/Format.h"
 #include "RHI/ShaderFile.h"
 
 namespace lattice::d3d12 {
@@ -31,5 +32,8 @@ namespace lattice::d3d12 {
 		/// For each slot, the bytes the shaders read there; 0 for a slot they do not read. The
 		/// command list checks them before a draw.
 		std::array<std::uint32_t, rhi::kMaxConstantBufferSlots> constantSizes{};
+		/// The format of the depth target it draws with; Unknown: drawn without one. The command list
+		/// compares it to the target set before a draw.
+		rhi::Format depthFormat{ rhi::Format::Unknown };
 	};
 }

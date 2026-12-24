@@ -1,10 +1,12 @@
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <format>
 #include <numbers>
 #include <variant>
 
 #include "Engine/Application.h"
+#include "Math/MathsGeneral.h"
 #include "Math/Matrix.h"
 #include "Math/Vector.h"
 #include "Platform/Event.h"
@@ -26,22 +28,61 @@ namespace
 		void fixedUpdate(float /*fixedDeltaTime*/) override { ++fixedSteps; }
 	};
 
-	// One vertex of the triangle: the same fields, in the same order, as VertexInput in
-	// Shaders/Triangle.vs.hlsl.
+	// One vertex of the cube: the same fields, in the same order, as VertexInput in
+	// Shaders/Cube.vs.hlsl.
 	struct Vertex
 	{
-		float position[3];	// clip space: x and y in [-1, 1], y up
+		float position[3];	// in the cube's own space, y up; the matrices place it on screen
 		float color[3];		// red, green, blue in [0, 1]
 	};
 
-	// Red at the top, green bottom right, blue bottom left: the rasterizer blends them in between.
-	constexpr std::array<Vertex, 3> kTriangle{ {
-		{ {  0.0f,  0.5f, 0.0f }, { 1.0f, 0.0f, 0.0f } },
-		{ {  0.5f, -0.5f, 0.0f }, { 0.0f, 1.0f, 0.0f } },
-		{ { -0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f, 1.0f } },
+	// A cube of side 1 around the origin. A corner belongs to 3 faces of different colours, and a
+	// vertex has one colour: 4 vertices per face, 24 in all. Those of a face go clockwise seen from
+	// outside, from its top left corner, or culling would hide it (ADR-0019, section 5).
+	constexpr std::array<Vertex, 24> kVertices{ {
+		// Front: red.
+		{ { -0.5f,  0.5f, -0.5f }, { 1.0f, 0.2f, 0.2f } },
+		{ {  0.5f,  0.5f, -0.5f }, { 1.0f, 0.2f, 0.2f } },
+		{ {  0.5f, -0.5f, -0.5f }, { 1.0f, 0.2f, 0.2f } },
+		{ { -0.5f, -0.5f, -0.5f }, { 1.0f, 0.2f, 0.2f } },
+		// Back: green.
+		{ {  0.5f,  0.5f,  0.5f }, { 0.2f, 1.0f, 0.2f } },
+		{ { -0.5f,  0.5f,  0.5f }, { 0.2f, 1.0f, 0.2f } },
+		{ { -0.5f, -0.5f,  0.5f }, { 0.2f, 1.0f, 0.2f } },
+		{ {  0.5f, -0.5f,  0.5f }, { 0.2f, 1.0f, 0.2f } },
+		// Right: blue.
+		{ {  0.5f,  0.5f, -0.5f }, { 0.3f, 0.4f, 1.0f } },
+		{ {  0.5f,  0.5f,  0.5f }, { 0.3f, 0.4f, 1.0f } },
+		{ {  0.5f, -0.5f,  0.5f }, { 0.3f, 0.4f, 1.0f } },
+		{ {  0.5f, -0.5f, -0.5f }, { 0.3f, 0.4f, 1.0f } },
+		// Left: yellow.
+		{ { -0.5f,  0.5f,  0.5f }, { 1.0f, 1.0f, 0.2f } },
+		{ { -0.5f,  0.5f, -0.5f }, { 1.0f, 1.0f, 0.2f } },
+		{ { -0.5f, -0.5f, -0.5f }, { 1.0f, 1.0f, 0.2f } },
+		{ { -0.5f, -0.5f,  0.5f }, { 1.0f, 1.0f, 0.2f } },
+		// Top: white.
+		{ { -0.5f,  0.5f,  0.5f }, { 1.0f, 1.0f, 1.0f } },
+		{ {  0.5f,  0.5f,  0.5f }, { 1.0f, 1.0f, 1.0f } },
+		{ {  0.5f,  0.5f, -0.5f }, { 1.0f, 1.0f, 1.0f } },
+		{ { -0.5f,  0.5f, -0.5f }, { 1.0f, 1.0f, 1.0f } },
+		// Bottom: magenta.
+		{ { -0.5f, -0.5f, -0.5f }, { 1.0f, 0.2f, 1.0f } },
+		{ {  0.5f, -0.5f, -0.5f }, { 1.0f, 0.2f, 1.0f } },
+		{ {  0.5f, -0.5f,  0.5f }, { 1.0f, 0.2f, 1.0f } },
+		{ { -0.5f, -0.5f,  0.5f }, { 1.0f, 0.2f, 1.0f } },
 	} };
 
-	// The cbuffer Transform of Shaders/Triangle.vs.hlsl reads a float4x4: the 64 bytes of a Mat4.
+	// One face per line: its two triangles share two vertices.
+	constexpr std::array<std::uint16_t, 36> kIndices{
+		 0,  1,  2,  0,  2,  3,
+		 4,  5,  6,  4,  6,  7,
+		 8,  9, 10,  8, 10, 11,
+		12, 13, 14, 12, 14, 15,
+		16, 17, 18, 16, 18, 19,
+		20, 21, 22, 20, 22, 23,
+	};
+
+	// Each cbuffer of Shaders/Cube.vs.hlsl holds a float4x4: the 64 bytes of a Mat4.
 	static_assert(sizeof(lattice::math::Mat4) == 64);
 
 	// A quarter turn per second: one whole turn in four seconds.
@@ -66,11 +107,11 @@ namespace
 		{
 			_counter = &scene().createNode("stats").addComponent<StepCounter>();
 
-			// The triangle (ADR-0016, step 5). The shaders are only needed to build the pipeline:
+			// The cube (ADR-0019, step 6). The shaders are only needed to build the pipeline:
 			// the driver keeps its own copy.
 			using lattice::rhi::ShaderStage;
-			const auto vertexShader = lattice::rhi::loadShader(device().backend(), "Triangle", ShaderStage::Vertex);
-			const auto pixelShader = lattice::rhi::loadShader(device().backend(), "Triangle", ShaderStage::Pixel);
+			const auto vertexShader = lattice::rhi::loadShader(device().backend(), "Cube", ShaderStage::Vertex);
+			const auto pixelShader = lattice::rhi::loadShader(device().backend(), "Cube", ShaderStage::Pixel);
 			if (!vertexShader || !pixelShader)
 			{
 				requestQuit();	// loadShader logged which file is missing
@@ -83,19 +124,29 @@ namespace
 			pipelineDesc.vertexAttributes = kLayout;
 			pipelineDesc.vertexStride = sizeof(Vertex);
 			pipelineDesc.renderTargetFormat = swapChain().format();
-			pipelineDesc.name = "Triangle";
+			pipelineDesc.depthFormat = depthFormat();
+			pipelineDesc.name = "Cube";
 			_pipeline = device().createPipeline(pipelineDesc);
 
 			lattice::rhi::BufferDesc bufferDesc;
-			bufferDesc.size = sizeof(kTriangle);
+			bufferDesc.size = sizeof(kVertices);
 			bufferDesc.stride = sizeof(Vertex);
-			bufferDesc.initialData = kTriangle.data();
-			bufferDesc.name = "Triangle";
+			bufferDesc.initialData = kVertices.data();
+			bufferDesc.name = "Cube vertices";
 			_vertices = device().createBuffer(bufferDesc);
+
+			lattice::rhi::BufferDesc indexDesc;
+			indexDesc.usage = lattice::rhi::BufferUsage::Index;
+			indexDesc.size = sizeof(kIndices);
+			indexDesc.stride = sizeof(kIndices[0]);	// 2 bytes: 16-bit indices
+			indexDesc.initialData = kIndices.data();
+			indexDesc.name = "Cube indices";
+			_indices = device().createBuffer(indexDesc);
 		}
 
 		void onShutdown() override
 		{
+			device().destroy(_indices);
 			device().destroy(_vertices);
 			device().destroy(_pipeline);
 		}
@@ -111,19 +162,24 @@ namespace
 
 		void onRender(float /*alpha*/) override
 		{
-			// The back buffer is already the render target, with a viewport over the whole window.
+			// The back buffer and the depth buffer are already set, with a viewport over the whole window.
 			using lattice::math::Mat4;
+			using lattice::math::Vec3;
 			const float angle = static_cast<float>(time().elapsed) * kTurnsPerSecond * 2.0f * std::numbers::pi_v<float>;
 
-			// Clip space spans [-1, 1] on both axes of a window that is not square: without this, the
-			// triangle stretches as it turns. A camera's projection will do it later.
-			const float aspect = static_cast<float>(swapChain().height()) / static_cast<float>(swapChain().width());
-			const Mat4 world = Mat4::scaling(lattice::math::Vec3(aspect, 1.0f, 1.0f)) * Mat4::rotationZ(angle);
+			// The camera, once per frame: a little above the cube, looking at its center. The aspect
+			// follows the window, so the cube keeps its proportions when it is resized.
+			const float aspect = static_cast<float>(swapChain().width()) / static_cast<float>(swapChain().height());
+			const Mat4 view = Mat4::lookAt(Vec3(0.0f, 1.5f, -3.0f), Vec3(0.0f, 0.0f, 0.0f), Vec3(0.0f, 1.0f, 0.0f));
+			const Mat4 projection = Mat4::perspective(lattice::math::toRadians(45.0f), aspect, 0.1f, 100.0f);
+			commandList().setConstants(0, projection * view);
 
-			commandList().setConstants(0, world);
+			// The cube: its place in the world, then its 36 indices.
 			commandList().setPipeline(_pipeline);
 			commandList().setVertexBuffer(_vertices);
-			commandList().draw(3);
+			commandList().setIndexBuffer(_indices);
+			commandList().setConstants(1, Mat4::rotationY(angle));
+			commandList().drawIndexed(static_cast<std::uint32_t>(kIndices.size()));
 
 			++_frames;
 
@@ -145,6 +201,7 @@ namespace
 		StepCounter* _counter = nullptr;
 		lattice::rhi::PipelineHandle _pipeline;
 		lattice::rhi::BufferHandle _vertices;
+		lattice::rhi::BufferHandle _indices;
 		int _frames = 0;
 		double _lastTitleUpdate = 0.0;
 	};

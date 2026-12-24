@@ -29,6 +29,18 @@ namespace lattice::d3d12 {
 			MultiByteToWideChar(CP_UTF8, 0, utf8.data(), length, wide.data(), size);
 			return wide;
 		}
+
+		// The D3D12 cull mode of an RHI one.
+		D3D12_CULL_MODE toD3D12(rhi::CullMode mode)
+		{
+			switch (mode)
+			{
+			case rhi::CullMode::None:	return D3D12_CULL_MODE_NONE;
+			case rhi::CullMode::Back:	return D3D12_CULL_MODE_BACK;
+			case rhi::CullMode::Front:	return D3D12_CULL_MODE_FRONT;
+			}
+			return D3D12_CULL_MODE_NONE;
+		}
 	}
 
 	bool Device::enableDebugLayer() 
@@ -164,6 +176,30 @@ namespace lattice::d3d12 {
 		return true;
 	}
 
+	bool Device::createDsvHeap()
+	{
+		D3D12_DESCRIPTOR_HEAP_DESC desc{};
+		desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
+		desc.NumDescriptors = kMaxDepthTargets;
+
+		const HRESULT hr = _device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&_dsvHeap));
+		if (FAILED(hr))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create the depth-stencil view heap (HRESULT 0x{:08X})", static_cast<unsigned long>(hr));
+			return false;
+		}
+
+		// The size of a view depends on the GPU. Every place of the heap starts free.
+		const UINT dsvSize = _device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+		D3D12_CPU_DESCRIPTOR_HANDLE dsv = _dsvHeap->GetCPUDescriptorHandleForHeapStart();
+		for (std::uint32_t i = 0; i < kMaxDepthTargets; ++i)
+		{
+			_freeDsvs.push_back(dsv);
+			dsv.ptr += dsvSize;
+		}
+		return true;
+	}
+
 	void Device::waitIdle()
 	{
 		if (!_queue || !_fence || !_fenceEvent)
@@ -210,7 +246,7 @@ namespace lattice::d3d12 {
 
 		// The steps in order. The first failure stops everything: the half-built device is
 		// destroyed with the unique_ptr, and the destructor copes with missing members.
-		if (!device->enableDebugLayer() || !device->pickAdapter() || !device->createDevice() || !device->createQueue() || !device->createFence())
+		if (!device->enableDebugLayer() || !device->pickAdapter() || !device->createDevice() || !device->createQueue() || !device->createFence() || !device->createDsvHeap())
 		{
 			return nullptr;
 		}
@@ -240,6 +276,11 @@ namespace lattice::d3d12 {
 
 	void Device::removeTexture(rhi::TextureHandle handle)
 	{
+		// Its view goes back to the free ones. An image of the swap chain has none.
+		const Texture* removed = texture(handle);
+		if (removed != nullptr && removed->dsv.ptr != 0)
+			_freeDsvs.push_back(removed->dsv);
+
 		_textures.remove(handle);
 	}
 
@@ -307,6 +348,12 @@ namespace lattice::d3d12 {
 			return {};
 		}
 
+		if (desc.usage == rhi::BufferUsage::Index && desc.stride != 2 && desc.stride != 4)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create index buffer \"{}\": its stride is {} bytes, an index is 2 or 4", desc.name, desc.stride);
+			return {};
+		}
+
 		if (desc.size > UINT32_MAX)
 		{
 			LATTICE_LOG_ERROR(Renderer, "Could not create buffer \"{}\": {} bytes, more than the 4 GB a buffer view can address", desc.name, desc.size);
@@ -354,6 +401,7 @@ namespace lattice::d3d12 {
 
 		buffer.size = static_cast<std::uint32_t>(desc.size);
 		buffer.stride = desc.stride;
+		buffer.usage = desc.usage;
 		return _buffers.add(std::move(buffer));
 	}
 
@@ -372,6 +420,13 @@ namespace lattice::d3d12 {
 		releaseCompleted(_pendingBuffers, _buffers, completed);
 		releaseCompleted(_pendingPipelines, _pipelines, completed);
 		_constants->releaseCompleted(completed);
+		// Not the template: removeTexture() also frees the view.
+		std::erase_if(_pendingTextures, [&](const Pending<rhi::TextureTag>& item) {
+			if (item.fenceValue > completed)
+				return false;
+			removeTexture(item.handle);
+			return true;
+		});
 	}
 
 	template<typename Tag, typename T>
@@ -410,7 +465,21 @@ namespace lattice::d3d12 {
 			return {};
 		}
 
+		const bool hasDepth = desc.depthFormat != rhi::Format::Unknown;
+		if (hasDepth && desc.depthFormat != rhi::Format::D32Float)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": depthFormat must be D32Float, or Unknown to draw without a depth target", desc.name);
+			return {};
+		}
+
+		if (hasDepth && desc.depthWrite && !desc.depthTest)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": depthWrite needs depthTest, no depth is written when the test is off", desc.name);
+			return {};
+		}
+
 		Pipeline pipeline;
+		pipeline.depthFormat = desc.depthFormat;
 
 		// The constant buffers of both shaders, slot by slot: a slot both read must have one size.
 		std::uint32_t slotsUsed = 0;	// highest slot + 1
@@ -464,8 +533,20 @@ namespace lattice::d3d12 {
 		psoDesc.InputLayout = { elements.data(), static_cast<UINT>(elements.size()) };
 		psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
 		psoDesc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-		psoDesc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+		psoDesc.RasterizerState.CullMode = toD3D12(desc.cullMode);
+		// A front face is clockwise in every backend (ADR-0010): not a setting.
+		psoDesc.RasterizerState.FrontCounterClockwise = FALSE;
 		psoDesc.RasterizerState.DepthClipEnable = TRUE;
+
+		// Left at zero without a depth target: no test, no write, no format.
+		if (hasDepth)
+		{
+			psoDesc.DepthStencilState.DepthEnable = desc.depthTest;
+			psoDesc.DepthStencilState.DepthWriteMask = desc.depthWrite ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
+			// Reversed-Z: the greater depth is the closer one (ADR-0019, section 4).
+			psoDesc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
+			psoDesc.DSVFormat = toDxgi(desc.depthFormat);
+		}
 
 		psoDesc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
 		psoDesc.SampleMask = UINT_MAX;
@@ -487,6 +568,88 @@ namespace lattice::d3d12 {
 
 		pipeline.topology = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 		return _pipelines.add(std::move(pipeline));
+	}
+
+	rhi::TextureHandle Device::createTexture(const rhi::TextureDesc& desc)
+	{
+		if (desc.format != rhi::Format::D32Float)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a depth target must be D32Float", desc.name);
+			return {};
+		}
+
+		if (desc.width == 0 || desc.height == 0 || desc.width > rhi::kMaxTextureSize || desc.height > rhi::kMaxTextureSize)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": its size is {}x{}, each side must be from 1 to {}", desc.name, desc.width, desc.height, rhi::kMaxTextureSize);
+			return {};
+		}
+
+		// The view is taken at the end, once nothing can fail; this only checks that there is one.
+		if (_freeDsvs.empty())
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the {} depth targets of the device are all in use", desc.name, kMaxDepthTargets);
+			return {};
+		}
+
+		// Default heap: video memory, which the CPU cannot reach and has no need to.
+		D3D12_HEAP_PROPERTIES heap{};
+		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+		D3D12_RESOURCE_DESC resourceDesc{};
+		resourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		resourceDesc.Width = desc.width;
+		resourceDesc.Height = desc.height;
+		resourceDesc.DepthOrArraySize = 1;
+		resourceDesc.MipLevels = 1;
+		resourceDesc.Format = toDxgi(desc.format);
+		resourceDesc.SampleDesc.Count = 1;
+		resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+		resourceDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
+
+		// The value clears will use, known in advance: faster clears. 0 is the farthest depth with
+		// reversed-Z (ADR-0019, section 4).
+		D3D12_CLEAR_VALUE clearValue{};
+		clearValue.Format = resourceDesc.Format;
+		clearValue.DepthStencil.Depth = 0.0f;
+
+		Texture texture;
+		const HRESULT hr = _device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &resourceDesc, D3D12_RESOURCE_STATE_DEPTH_WRITE, &clearValue, IID_PPV_ARGS(&texture.resource));
+		if (FAILED(hr))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\" of {}x{} (HRESULT 0x{:08X})", desc.name, desc.width, desc.height, static_cast<unsigned long>(hr));
+			return {};
+		}
+
+		if (!desc.name.empty())
+			texture.resource->SetName(toWide(desc.name).c_str());
+
+		texture.dsv = _freeDsvs.back();
+		_freeDsvs.pop_back();
+		_device->CreateDepthStencilView(texture.resource.Get(), nullptr, texture.dsv);
+		texture.format = desc.format;
+		texture.ownedByDevice = true;
+		return addTexture(std::move(texture));
+	}
+
+	void Device::destroy(rhi::TextureHandle handle)
+	{
+		if (handle.isNull())
+			return;
+
+		const Texture* destroyed = texture(handle);
+		if (destroyed == nullptr)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Destroy of a texture already released (slot {}, generation {})", handle.index, handle.generation);
+			return;
+		}
+		if (!destroyed->ownedByDevice)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Destroy of an image of the swap chain (slot {}): only the swap chain can release it", handle.index);
+			return;
+		}
+
+		// Same as for buffers: released once the GPU reaches the next signal.
+		_pendingTextures.push_back({ handle, _fenceValue + 1 });
 	}
 
 	std::uint32_t Device::constantTier(std::uint32_t slotsUsed) noexcept

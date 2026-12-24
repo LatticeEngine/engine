@@ -16,7 +16,8 @@ namespace lattice::rhi {
 	enum class ResourceState : std::uint8_t {
 		Present = 0,		///< shown on screen, or ready to be: a back buffer outside the frame
 		RenderTarget = 1,	///< drawn into
-		Common = 2			///< no particular use
+		Common = 2,			///< no particular use
+		DepthWrite = 3		///< a depth target being drawn with; it is created in this state and stays in it
 	};
 
 	/// How clip space maps to the pixels of the render target: x, y in [-1, 1] become the
@@ -63,12 +64,18 @@ namespace lattice::rhi {
 		/// Records the clearing of target to color: x, y, z, w are red, green, blue, alpha, each
 		/// from 0 to 1. target must be in the RenderTarget state.
 		virtual void clearRenderTarget(TextureHandle target, const math::Vec4& color) = 0;
+		/// Records the clearing of texture, a depth target, to the farthest depth: nothing hides the
+		/// next draws. There is no value to give: with reversed-Z the farthest is 0 (ADR-0019,
+		/// section 3). texture must be in the DepthWrite state.
+		virtual void clearDepth(TextureHandle texture) = 0;
 
 		// Drawing: set the target, the viewport, the scissor, the pipeline and the vertices, then
 		// draw. They stay set for the following draws, until begin() forgets them.
 
-		/// The following draws draw into target. It must be in the RenderTarget state.
-		virtual void setRenderTarget(TextureHandle target) = 0;
+		/// The following draws draw into target, which must be in the RenderTarget state, and use
+		/// depth to hide what is behind. A null depth: no depth target. The pipeline must agree:
+		/// its depthFormat is the one of depth, or Unknown without it (ADR-0019, section 5).
+		virtual void setRenderTarget(TextureHandle target, TextureHandle depth = {}) = 0;
 		/// The following draws map clip space to viewport.
 		virtual void setViewport(const Viewport& viewport) = 0;
 		/// The following draws only write the pixels inside rect. There is no default: without
@@ -76,8 +83,11 @@ namespace lattice::rhi {
 		virtual void setScissor(const Rect& rect) = 0;
 		/// The following draws use pipeline: its shaders, vertex layout, fixed states, topology.
 		virtual void setPipeline(PipelineHandle pipeline) = 0;
-		/// The following draws read their vertices from buffer, a vertex buffer.
+		/// The following draws read their vertices from buffer, created with BufferUsage::Vertex.
 		virtual void setVertexBuffer(BufferHandle buffer) = 0;
+		/// The following drawIndexed read their indices from buffer, created with BufferUsage::Index
+		/// (ADR-0019, section 1).
+		virtual void setIndexBuffer(BufferHandle buffer) = 0;
 		/// Copies size bytes from data at once, and binds them to constant buffer slot slot (the
 		/// HLSL cbuffer at register(b<slot>)) for the following draws (ADR-0018, section 2). data
 		/// can be reused right after the call. The binding stays across setPipeline. Slots go from
@@ -94,6 +104,13 @@ namespace lattice::rhi {
 		/// Draws vertexCount vertices of the vertex buffer, from firstVertex: 3 for one triangle.
 		/// The default argument is here only: an override that repeated it could give another one.
 		virtual void draw(std::uint32_t vertexCount, std::uint32_t firstVertex = 0) = 0;
+		/// Draws the vertices named by indexCount indices of the index buffer, from firstIndex: 36 for
+		/// a cube. A vertex used by several triangles is stored once. The indices read must all be
+		/// inside the buffer, or nothing is drawn (ADR-0019, section 1).
+		/// @param indexCount How many indices to read.
+		/// @param firstIndex Where to start in the index buffer, in indices.
+		/// @param baseVertex Added to each index read: several meshes can share one vertex buffer.
+		virtual void drawIndexed(std::uint32_t indexCount, std::uint32_t firstIndex = 0, std::int32_t baseVertex = 0) = 0;
 	protected:
 		/// Only backends construct a command list.
 		CommandList() = default;

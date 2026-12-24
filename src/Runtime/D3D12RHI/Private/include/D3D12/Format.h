@@ -18,6 +18,7 @@ namespace lattice::d3d12 {
 		case rhi::Format::RG32Float:   return DXGI_FORMAT_R32G32_FLOAT;
 		case rhi::Format::RGB32Float:  return DXGI_FORMAT_R32G32B32_FLOAT;
 		case rhi::Format::RGBA32Float: return DXGI_FORMAT_R32G32B32A32_FLOAT;
+		case rhi::Format::D32Float:    return DXGI_FORMAT_D32_FLOAT;
 		}
 		return DXGI_FORMAT_UNKNOWN;
 	}

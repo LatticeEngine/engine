@@ -9,6 +9,7 @@
 #include "Logging/Logger.h"
 #include "Platform/Platform.h"
 #include "RHI/CreateDevice.h"
+#include "RHI/Texture.h"
 
 namespace lattice::engine {
 	Application::Application(const ApplicationDesc& desc)
@@ -32,6 +33,11 @@ namespace lattice::engine {
 		_swapChain = _device->createSwapChain(*_window);
 		if (!_swapChain) {
 			LATTICE_LOG_ERROR(Renderer, "Application: the swap chain could not be created");
+			return;
+		}
+
+		if (!createDepthBuffer()) {
+			LATTICE_LOG_ERROR(Renderer, "Application: the depth buffer could not be created");
 			return;
 		}
 
@@ -106,6 +112,26 @@ namespace lattice::engine {
 		return *_swapChain;
 	}
 
+	rhi::Format Application::depthFormat() const noexcept
+	{
+		return rhi::Format::D32Float;
+	}
+
+	bool Application::createDepthBuffer()
+	{
+		// Null the first time: ignored. Otherwise released once the GPU is done with it.
+		_device->destroy(_depthBuffer);
+
+		rhi::TextureDesc desc;
+		desc.usage = rhi::TextureUsage::DepthTarget;
+		desc.format = depthFormat();
+		desc.width = _swapChain->width();
+		desc.height = _swapChain->height();
+		desc.name = "Depth buffer";
+		_depthBuffer = _device->createTexture(desc);
+		return !_depthBuffer.isNull();
+	}
+
 	void Application::runFrame()
 	{
 		// When the frame began, for the frame limiter at the end.
@@ -120,6 +146,9 @@ namespace lattice::engine {
 			if (const auto* resized = std::get_if<platform::WindowResized>(&event)) {
 				_device->waitIdle();
 				_swapChain->resize(resized->width, resized->height);
+				// After the swap chain: it takes its new size. If it fails, the next resize tries again.
+				if (!createDepthBuffer())
+					LATTICE_LOG_ERROR(Renderer, "Application: no depth buffer, nothing is drawn until the window is resized");
 			}
 			onEvent(event);
 			if (std::holds_alternative<platform::WindowClosed>(event))
@@ -151,7 +180,8 @@ namespace lattice::engine {
 		_scene.update(_time.deltaTime);
 
 		// 5. Render. Not while minimized: nothing to see, but the game keeps running.
-		if (!_window->isMinimized())
+		//    Nor without a depth buffer, after a resize that failed.
+		if (!_window->isMinimized() && !_depthBuffer.isNull())
 			renderFrame();
 
 		// 6. Frame limiter: sleep the rest of the frame, so that an empty window does not use a
@@ -174,12 +204,15 @@ namespace lattice::engine {
 		_commandList->begin();
 		_commandList->barrier(backBuffer, rhi::ResourceState::Present, rhi::ResourceState::RenderTarget);
 		_commandList->clearRenderTarget(backBuffer, _desc.clearColor);
+		// The depth buffer stays in the DepthWrite state: no barrier. Not cleared, the last frame
+		// would hide this one.
+		_commandList->clearDepth(_depthBuffer);
 
 		// The game draws into the whole back buffer. Its size is read every frame: the viewport
 		// follows the window when it is resized.
 		const std::uint32_t width = _swapChain->width();
 		const std::uint32_t height = _swapChain->height();
-		_commandList->setRenderTarget(backBuffer);
+		_commandList->setRenderTarget(backBuffer, _depthBuffer);
 		_commandList->setViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height) });
 		_commandList->setScissor({ 0, 0, width, height });
 

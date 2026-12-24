@@ -18,12 +18,16 @@ add_executable(lattice_tests
     D3D12RHI/BufferTests.cpp
     D3D12RHI/ConstantsTests.cpp
     D3D12RHI/ConstantAllocatorTests.cpp
+    D3D12RHI/DepthTests.cpp
     D3D12RHI/DeviceTests.cpp
     D3D12RHI/DrawTests.cpp
     D3D12RHI/PipelineTests.cpp
     D3D12RHI/RootSignatureTests.cpp
     D3D12RHI/SwapChainTests.cpp
     D3D12RHI/FrameTests.cpp
+    D3D12RHI/IndexBufferTests.cpp
+    D3D12RHI/TextureTests.cpp
+    Engine/ApplicationDepthTests.cpp
     Engine/ApplicationTests.cpp
     Geometry/AABBTests.cpp
     Geometry/CapsuleTests.cpp
@@ -73,6 +77,10 @@ target_link_libraries(lattice_tests PRIVATE
     GTest::gtest_main
     lattice_warnings
 )
+
+# DepthTests.cpp and ApplicationDepthTests.cpp count the pixels drawn with a query on the native
+# command list: they include the backend's private CommandList.h.
+target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Runtime/D3D12RHI/Private/include)
 
 # The shaders of the loadShader tests, compiled into shaders/ next to lattice_tests.exe
 # (ADR-0017, ADR-0018).
