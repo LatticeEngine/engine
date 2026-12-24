@@ -169,3 +169,54 @@ function(lattice_add_shaders target)
     set_target_properties(${target}_shaders PROPERTIES FOLDER Shaders)
     add_dependencies(${target} ${target}_shaders)
 endfunction()
+
+# ---------------------------------------------------------------------------------------------------
+# Assets: images and other data files
+# ---------------------------------------------------------------------------------------------------
+
+# lattice_add_assets(<target> FILES <file> ...)
+#
+# Copies each file into the assets/ folder next to <target>'s executable, without its folders, and
+# again whenever it changes. The program finds it from platform::executableDirectory().
+function(lattice_add_assets target)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "" "FILES")
+
+    if(NOT ARG_FILES)
+        message(FATAL_ERROR "lattice_add_assets(${target}): no FILES")
+    endif()
+
+    # The executable's folder, as in lattice_add_shaders.
+    get_target_property(binaryDir ${target} BINARY_DIR)
+    get_target_property(runtimeDir ${target} RUNTIME_OUTPUT_DIRECTORY)
+    if(runtimeDir)
+        set(binaryDir ${runtimeDir})
+    endif()
+    get_property(multiConfig GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+    if(multiConfig)
+        set(outputDir "${binaryDir}/$<CONFIG>/assets")
+    else()
+        set(outputDir "${binaryDir}/assets")
+    endif()
+
+    set(outputs "")
+    set(sources "")
+    foreach(file IN LISTS ARG_FILES)
+        get_filename_component(source ${file} ABSOLUTE)
+        get_filename_component(fileName ${source} NAME)
+        set(output "${outputDir}/${fileName}")
+        add_custom_command(
+            OUTPUT ${output}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${outputDir}
+            COMMAND ${CMAKE_COMMAND} -E copy ${source} ${output}
+            MAIN_DEPENDENCY ${source}
+            COMMENT "Copying asset ${fileName}"
+            VERBATIM
+        )
+        list(APPEND outputs ${output})
+        list(APPEND sources ${source})
+    endforeach()
+
+    add_custom_target(${target}_assets DEPENDS ${outputs} SOURCES ${sources})
+    set_target_properties(${target}_assets PROPERTIES FOLDER Assets)
+    add_dependencies(${target} ${target}_assets)
+endfunction()
