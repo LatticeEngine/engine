@@ -413,11 +413,12 @@ namespace lattice::math {
 			return result;
 		}
 
-		/// Perspective projection, left-handed, depth in [0, 1] (ADR-0007).
+		/// Perspective projection, left-handed, depth in [0, 1] with reversed-Z: greater means closer
+		/// (ADR-0019, section 4). Distant depths land near 0, where a float is most precise.
 		/// @param fovY Vertical field of view, in radians.
 		/// @param aspect Width / height.
-		/// @param nearZ Distance of the near plane, depth 0.
-		/// @param farZ Distance of the far plane, depth 1.
+		/// @param nearZ Distance of the near plane, depth 1.
+		/// @param farZ Distance of the far plane, depth 0.
 		/// @pre `0 < fovY < pi`, `aspect > 0` and `0 < nearZ < farZ`.
 		[[nodiscard]] static Mat perspective(T fovY, T aspect, T nearZ, T farZ) noexcept requires (N == 4)
 		{
@@ -428,8 +429,8 @@ namespace lattice::math {
 
 			const T ys = 1 / std::tan(fovY / 2);
 			const T xs = ys / aspect;
-			const T depthScale = farZ / (farZ - nearZ);
-			const T depthOffset = -nearZ * farZ / (farZ - nearZ);
+			const T depthScale = nearZ / (nearZ - farZ);
+			const T depthOffset = -depthScale * farZ;
 
 			return Mat::fromRows(
 				Vec<4, T>(xs,   0,  0,         0),
@@ -439,7 +440,8 @@ namespace lattice::math {
 			);
 		}
 
-		/// Orthographic projection of the box [left, right] x [bottom, top] x [nearZ, farZ], depth in [0, 1].
+		/// Orthographic projection of the box [left, right] x [bottom, top] x [nearZ, farZ], depth in [0, 1]
+		/// with reversed-Z: 1 at nearZ, 0 at farZ (ADR-0019, section 4).
 		/// @pre `left != right`, `bottom != top` and `nearZ < farZ`.
 		[[nodiscard]] static Mat orthographic(T left, T right, T bottom, T top, T nearZ, T farZ) noexcept requires (N == 4)
 		{
@@ -452,7 +454,7 @@ namespace lattice::math {
 			return Mat::fromRows(
 				Vec<4, T>(2 / (right - left), 0,                  0,                  -(right + left) / (right - left)),
 				Vec<4, T>(0,                  2 / (top - bottom), 0,                  -(top + bottom) / (top - bottom)),
-				Vec<4, T>(0,                  0,                  1 / (farZ - nearZ), -nearZ / (farZ - nearZ)),
+				Vec<4, T>(0,                  0,                  -1 / (farZ - nearZ), farZ / (farZ - nearZ)),
 				Vec<4, T>(0,                  0,                  0,                  1)
 			);
 		}

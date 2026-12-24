@@ -14,8 +14,8 @@
 #include "Math/Matrix.h"
 
 // ADR-0010, step 2: Frustum. Six planes extracted from a view-projection matrix (Gribb and
-// Hartmann), adapted to the Direct3D depth range [0, 1] (ADR-0007, section 5). The normals
-// point inside: a point is inside when its signed distance to every plane is >= 0.
+// Hartmann), adapted to a depth range of [0, 1] with reversed-Z (ADR-0019, section 4). The
+// normals point inside: a point is inside when its signed distance to every plane is >= 0.
 
 namespace {
 	using lattice::geometry::Frustum;
@@ -85,10 +85,10 @@ TEST(GeometryFrustum, PointsInsideAreInFrontOfEveryPlane)
 	EXPECT_TRUE(insideAll(f, Vec3(0, 0, 9.99f)));
 }
 
-TEST(GeometryFrustum, NearPlaneUsesTheDirect3DDepthRange)
+TEST(GeometryFrustum, NearPlaneIsWhereReversedZPutsDepthOne)
 {
 	// ADR-0010, Consequences: keeps a point at z = near, rejects one at z = near - epsilon.
-	// With OpenGL's formula (row 3 + row 2), the near plane would be in the wrong place.
+	// Near is z <= w (row 3 - row 2). Row 2 alone, the usual depth's formula, is the far plane here.
 	const Plane& nearPlane = square90().plane(Frustum::NEAR_PLANE);
 	EXPECT_NEAR(nearPlane.signedDistance(Vec3(0, 0, 1)), 0.0f, 1e-5f);
 	EXPECT_GT(nearPlane.signedDistance(Vec3(0, 0, 1.01f)), 0.0f);

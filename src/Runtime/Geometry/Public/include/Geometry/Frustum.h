@@ -35,8 +35,9 @@ namespace lattice::geometry {
 		/// Gribb and Hartmann, "Fast Extraction of Viewing Frustum Planes from the World-View-
 		/// Projection Matrix" (2001). With clip = M * p and rows r0..r3 of M, a point is visible when
 		///   -w <= x <= w,  -w <= y <= w,  0 <= z <= w
-		/// (Direct3D depth range, ADR-0007). Each inequality is a plane, e.g. x <= w gives
-		/// (r3 - r0) . p >= 0. Near is 0 <= z, so r2 alone: OpenGL's -w <= z would give r3 + r2.
+		/// Each inequality is a plane, e.g. x <= w gives (r3 - r0) . p >= 0. With reversed-Z
+		/// (ADR-0019, section 4), depth is 1 on the near plane and 0 on the far plane: near is z <= w,
+		/// so r3 - r2, and far is 0 <= z, so r2 alone.
 		/// With a view-projection matrix, the planes come out in world space.
 		[[nodiscard]] static Frustum fromMatrix(const Mat4& viewProjection) noexcept
 		{
@@ -50,8 +51,8 @@ namespace lattice::geometry {
 				planeFrom(r3 - r0),	// RIGHT:   x <= w
 				planeFrom(r3 + r1),	// BOTTOM: -w <= y
 				planeFrom(r3 - r1),	// TOP:     y <= w
-				planeFrom(r2),		// NEAR:    0 <= z
-				planeFrom(r3 - r2),	// FAR:     z <= w
+				planeFrom(r3 - r2),	// NEAR:    z <= w
+				planeFrom(r2),		// FAR:     0 <= z
 			});
 		}
 
