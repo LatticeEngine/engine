@@ -1,12 +1,15 @@
 #pragma once
 
 /// @file
-/// Scene: owns the nodes and runs the frame (ADR-0012).
+/// Scene: owns the nodes, runs the frame (ADR-0012) and gives access to the systems (ADR-0021).
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <type_traits>
+#include <typeindex>
+#include <typeinfo>
 #include <vector>
 
 #include "Scene/Node.h"
@@ -93,6 +96,34 @@ namespace lattice::scene {
 
 		/// @}
 
+		/// @name Systems (ADR-0021, section 3)
+		/// @{
+
+		/// Gives the components access to a system (renderer, physics...) that this module does not
+		/// know. The scene does not own it: it must outlive the scene, whose components may still
+		/// use it in onDisable and onDestroy.
+		///
+		/// One system per type: a second one logs an error, in category Core, and the first stays.
+		/// The type is T exactly. To register an object under its base class, write
+		/// addSystem<Base>(object); system<Base>() then finds it, system<Derived>() does not.
+		template<typename T>
+		void addSystem(T& system)
+		{
+			static_assert(!std::is_const_v<T>, "addSystem: components need a system they can modify");
+			registerSystem(typeid(T), &system);
+		}
+
+		/// The system added with the type T, or nullptr. From a component:
+		/// node().scene().system<Renderer>(). It searches a short list: keep the pointer rather than
+		/// asking again every frame.
+		template<typename T>
+		[[nodiscard]] T* system() const noexcept
+		{
+			return static_cast<T*>(findSystem(typeid(T)));
+		}
+
+		/// @}
+
 		/// @name Inspection
 		/// @{
 
@@ -130,11 +161,21 @@ namespace lattice::scene {
 		// started, in update order, in _passComponents.
 		void collectComponents(bool started);
 
+		// What addSystem and system do, without the type.
+		void registerSystem(std::type_index type, void* system);
+		[[nodiscard]] void* findSystem(std::type_index type) const noexcept;
+
+		struct System {
+			std::type_index type;
+			void* pointer;		// to an object of exactly this type; not owned
+		};
+
 		struct PendingComponent {
 			NodeHandle node;
 			Component* component;
 		};
 
+		std::vector<System> _systems;		// in the order they were added; a few at most
 		std::vector<Slot> _slots;
 		std::vector<std::uint32_t> _freeSlots;		// indices of free slots, used as a stack
 		NodeHandle _root{};
