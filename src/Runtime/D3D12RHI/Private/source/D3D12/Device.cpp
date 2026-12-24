@@ -1,6 +1,7 @@
 #include "D3D12/Device.h"
 
 #include <algorithm>
+#include <bit>
 #include <utility>
 #include <vector>
 #include <cstddef>
@@ -40,6 +41,30 @@ namespace lattice::d3d12 {
 			case rhi::CullMode::Front:	return D3D12_CULL_MODE_FRONT;
 			}
 			return D3D12_CULL_MODE_NONE;
+		}
+
+		// The D3D12 address mode of an RHI one.
+		D3D12_TEXTURE_ADDRESS_MODE toD3D12(rhi::AddressMode mode)
+		{
+			switch (mode)
+			{
+			case rhi::AddressMode::Repeat:	return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+			case rhi::AddressMode::Clamp:	return D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+			case rhi::AddressMode::Mirror:	return D3D12_TEXTURE_ADDRESS_MODE_MIRROR;
+			}
+			return D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+		}
+
+		// The D3D12 filter of a sampler: one value for the pixels, the levels and the anisotropy.
+		D3D12_FILTER toD3D12Filter(const rhi::SamplerDesc& desc)
+		{
+			if (desc.maxAnisotropy > 1)
+				return D3D12_FILTER_ANISOTROPIC;
+
+			const auto type = [](rhi::Filter filter) {
+				return filter == rhi::Filter::Linear ? D3D12_FILTER_TYPE_LINEAR : D3D12_FILTER_TYPE_POINT;
+			};
+			return D3D12_ENCODE_BASIC_FILTER(type(desc.filter), type(desc.filter), type(desc.mipFilter), D3D12_FILTER_REDUCTION_TYPE_STANDARD);
 		}
 	}
 
@@ -137,6 +162,7 @@ namespace lattice::d3d12 {
 
 		_device->SetName(L"Lattice device");
 		_constants.emplace(_device.Get());
+		_uploader.emplace(_device.Get());
 		return true;
 	}
 
@@ -205,6 +231,7 @@ namespace lattice::d3d12 {
 		if (!_queue || !_fence || !_fenceEvent)
 			return;
 
+		flushUploads();
 		++_fenceValue;
 		const HRESULT hr = _queue->Signal(_fence.Get(), _fenceValue);
 		if (FAILED(hr))
@@ -215,6 +242,17 @@ namespace lattice::d3d12 {
 
 		waitForFence(_fenceValue);
 		releaseCompleted();	// the GPU is idle: everything pending goes
+	}
+
+	void Device::flushUploads()
+	{
+		ID3D12CommandList* list = _uploader->close();
+		if (list == nullptr)
+			return;
+
+		// A call of its own: buffers go back to the COMMON state at the end of it.
+		_queue->ExecuteCommandLists(1, &list);
+		_uploader->retire(_fenceValue + 1);
 	}
 
 	void Device::waitForFence(std::uint64_t value)
@@ -251,6 +289,10 @@ namespace lattice::d3d12 {
 			return nullptr;
 		}
 
+		device->_descriptors = DescriptorHeaps::create(*device->_device.Get());
+		if (!device->_descriptors)
+			return nullptr;
+
 		return device;
 	}
 
@@ -280,6 +322,8 @@ namespace lattice::d3d12 {
 		const Texture* removed = texture(handle);
 		if (removed != nullptr && removed->dsv.ptr != 0)
 			_freeDsvs.push_back(removed->dsv);
+		if (removed != nullptr && removed->srv.ptr != 0)
+			_descriptors->removeView(removed->srv);
 
 		_textures.remove(handle);
 	}
@@ -304,17 +348,29 @@ namespace lattice::d3d12 {
 		// 0 the first time round: the fence starts at 0, nothing to wait for.
 		waitForFence(_frameFenceValues[_frameIndex]);
 		releaseCompleted();
+		_descriptors->beginFrame(_frameIndex);
 	}
 
 	void Device::submit(rhi::CommandList& list)
 	{
+		flushUploads();	// first: list may draw what they fill
+
 		// This device created list: it is a d3d12::CommandList.
-		ID3D12CommandList* lists[] = { &static_cast<CommandList&>(list).native() };
+		const CommandList& d3dList = static_cast<CommandList&>(list);
+		ID3D12CommandList* lists[] = { &d3dList.native() };
 		_queue->ExecuteCommandLists(1, lists);
+
+		// Its copies are done at the next signal, the first to follow this work.
+		for (const rhi::ReadbackHandle handle : d3dList.readbacks())
+		{
+			if (Readback* readback = _readbacks.get(handle))
+				readback->fenceValue = _fenceValue + 1;
+		}
 	}
 
 	void Device::endFrame()
 	{
+		flushUploads();	// nothing left, unless resources were created since submit()
 		++_fenceValue;
 		const HRESULT hr = _queue->Signal(_fence.Get(), _fenceValue);
 		if (FAILED(hr))
@@ -333,6 +389,11 @@ namespace lattice::d3d12 {
 	ConstantAllocator& Device::constants() noexcept
 	{
 		return *_constants;
+	}
+
+	DescriptorHeaps& Device::descriptors() noexcept
+	{
+		return *_descriptors;
 	}
 
 	std::uint32_t Device::frameIndex() const noexcept
@@ -361,7 +422,7 @@ namespace lattice::d3d12 {
 		}
 
 		D3D12_HEAP_PROPERTIES heap{};
-		heap.Type = D3D12_HEAP_TYPE_UPLOAD;
+		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
 
 		D3D12_RESOURCE_DESC resourceDesc{};
 		resourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
@@ -374,30 +435,22 @@ namespace lattice::d3d12 {
 		resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
 		Buffer buffer;
-		const HRESULT hr = _device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &resourceDesc, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buffer.resource));
+		const HRESULT hr = _device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &resourceDesc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&buffer.resource));
 		if (FAILED(hr))
 		{
 			LATTICE_LOG_ERROR(Renderer, "Could not create buffer \"{}\" of {} bytes (HRESULT 0x{:08X})", desc.name, desc.size, static_cast<unsigned long>(hr));
 			return {};
 		}
-		
-		// Upload heap: the CPU can write the buffer directly. readRange {0, 0}: it reads nothing back.
-		if (desc.initialData)
-		{
-			D3D12_RANGE readRange{ 0, 0 };
-			void* mapped = nullptr;
-			const HRESULT mapResult = buffer.resource->Map(0, &readRange, &mapped);
-			if (FAILED(mapResult))
-			{
-				LATTICE_LOG_ERROR(Renderer, "Could not map buffer \"{}\" to copy its data (HRESULT 0x{:08X})", desc.name, static_cast<unsigned long>(mapResult));
-				return {};
-			}
-			std::memcpy(mapped, desc.initialData, desc.size);
-			buffer.resource->Unmap(0, nullptr);
-		}
 
 		if (!desc.name.empty())
 			buffer.resource->SetName(toWide(desc.name).c_str());
+
+		// Last: once recorded, the copy needs the buffer to live until it is done.
+		if (desc.initialData && !_uploader->upload(*buffer.resource.Get(), desc.initialData, desc.size))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create buffer \"{}\": its data could not be copied", desc.name);
+			return {};
+		}
 
 		buffer.size = static_cast<std::uint32_t>(desc.size);
 		buffer.stride = desc.stride;
@@ -419,7 +472,9 @@ namespace lattice::d3d12 {
 		const std::uint64_t completed = _fence->GetCompletedValue();
 		releaseCompleted(_pendingBuffers, _buffers, completed);
 		releaseCompleted(_pendingPipelines, _pipelines, completed);
+		releaseCompleted(_pendingReadbacks, _readbacks, completed);
 		_constants->releaseCompleted(completed);
+		_uploader->releaseCompleted(completed);
 		// Not the template: removeTexture() also frees the view.
 		std::erase_if(_pendingTextures, [&](const Pending<rhi::TextureTag>& item) {
 			if (item.fenceValue > completed)
@@ -481,18 +536,32 @@ namespace lattice::d3d12 {
 		Pipeline pipeline;
 		pipeline.depthFormat = desc.depthFormat;
 
-		// The constant buffers of both shaders, slot by slot: a slot both read must have one size.
-		std::uint32_t slotsUsed = 0;	// highest slot + 1
+		// What both shaders read, slot by slot: a constant buffer both read must have one size.
+		std::uint32_t constantsRead = 0;	// bit N for bN
 		for (const rhi::ShaderBytecode* shader : { desc.vertexShader, desc.pixelShader })
 		{
 			const char* stageName = shader == desc.vertexShader ? "vertex" : "pixel";
 			for (const rhi::ShaderBinding& binding : shader->bindings)
 			{
-				if (binding.slot >= rhi::kMaxConstantBufferSlots)
+				if (binding.slot >= rhi::maxSlots(binding.kind))
 				{
-					LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": its {} shader reads slot b{}, the last slot is b{}", desc.name, stageName, binding.slot, rhi::kMaxConstantBufferSlots - 1);
+					const char letter = rhi::registerLetter(binding.kind);
+					LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": its {} shader reads slot {}{}, the last slot is {}{}", desc.name, stageName, letter, binding.slot, letter, rhi::maxSlots(binding.kind) - 1);
 					return {};
 				}
+
+				const std::uint32_t bit = 1u << binding.slot;
+				if (binding.kind == rhi::ShaderBindingKind::Texture)
+				{
+					pipeline.texturesRead |= bit;
+					continue;
+				}
+				if (binding.kind == rhi::ShaderBindingKind::Sampler)
+				{
+					pipeline.samplersRead |= bit;
+					continue;
+				}
+
 				std::uint32_t& size = pipeline.constantSizes[binding.slot];
 				if (size != 0 && size != binding.size)
 				{
@@ -500,12 +569,15 @@ namespace lattice::d3d12 {
 					return {};
 				}
 				size = binding.size;
-				slotsUsed = std::max(slotsUsed, binding.slot + 1u);
+				constantsRead |= bit;
 			}
 		}
 
-		pipeline.constantSlots = constantTier(slotsUsed);
-		pipeline.rootSignature = rootSignature(pipeline.constantSlots);
+		// bit_width: the highest slot read + 1.
+		pipeline.constantSlots = slotTier(std::bit_width(constantsRead));
+		pipeline.textureSlots = slotTier(std::bit_width(pipeline.texturesRead));
+		pipeline.samplerSlots = slotTier(std::bit_width(pipeline.samplersRead));
+		pipeline.rootSignature = rootSignature({ pipeline.constantSlots, pipeline.textureSlots, pipeline.samplerSlots });
 		if (!pipeline.rootSignature)
 			return {};
 
@@ -572,15 +644,102 @@ namespace lattice::d3d12 {
 
 	rhi::TextureHandle Device::createTexture(const rhi::TextureDesc& desc)
 	{
+		if (desc.width == 0 || desc.height == 0 || desc.width > rhi::kMaxTextureSize || desc.height > rhi::kMaxTextureSize)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": its size is {}x{}, each side must be from 1 to {}", desc.name, desc.width, desc.height, rhi::kMaxTextureSize);
+			return {};
+		}
+
+		switch (desc.usage)
+		{
+		case rhi::TextureUsage::DepthTarget:	return createDepthTarget(desc);
+		case rhi::TextureUsage::Sampled:		return createSampledTexture(desc);
+		}
+		LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": unknown usage {}", desc.name, static_cast<int>(desc.usage));
+		return {};
+	}
+
+	rhi::TextureHandle Device::createSampledTexture(const rhi::TextureDesc& desc)
+	{
+		if (desc.format != rhi::Format::RGBA8Unorm && desc.format != rhi::Format::RGBA8UnormSrgb)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a sampled texture must be RGBA8Unorm or RGBA8UnormSrgb", desc.name);
+			return {};
+		}
+
+		const std::uint32_t maxLevels = rhi::maxTextureLevels(desc.width, desc.height);
+		if (desc.levels.empty() || desc.levels.size() > maxLevels)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": it has {} levels, {}x{} pixels take from 1 to {}", desc.name, desc.levels.size(), desc.width, desc.height, maxLevels);
+			return {};
+		}
+
+		for (std::size_t level = 0; level < desc.levels.size(); ++level)
+		{
+			const std::uint32_t rowSize = std::max(1u, desc.width >> level) * 4;	// RGBA8: 4 bytes per pixel
+			const rhi::TextureLevel& pixels = desc.levels[level];
+			if (pixels.data == nullptr || (pixels.rowPitch != 0 && pixels.rowPitch < rowSize))
+			{
+				LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": level {} has {}", desc.name, level, pixels.data == nullptr ? "no data" : "a rowPitch smaller than a row");
+				return {};
+			}
+		}
+
+		D3D12_HEAP_PROPERTIES heap{};
+		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+		D3D12_RESOURCE_DESC resourceDesc{};
+		resourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		resourceDesc.Width = desc.width;
+		resourceDesc.Height = desc.height;
+		resourceDesc.DepthOrArraySize = 1;
+		resourceDesc.MipLevels = static_cast<UINT16>(desc.levels.size());
+		resourceDesc.Format = toDxgi(desc.format);
+		resourceDesc.SampleDesc.Count = 1;
+		resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+
+		Texture texture;
+		const HRESULT hr = _device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &resourceDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&texture.resource));
+		if (FAILED(hr))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\" of {}x{} (HRESULT 0x{:08X})", desc.name, desc.width, desc.height, static_cast<unsigned long>(hr));
+			return {};
+		}
+
+		if (!desc.name.empty())
+			texture.resource->SetName(toWide(desc.name).c_str());
+
+		texture.srv = _descriptors->addView(*texture.resource.Get());
+		if (texture.srv.ptr == 0)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the {} sampled textures of the device are all in use", desc.name, DescriptorHeaps::kMaxTextures);
+			return {};
+		}
+
+		// Last, as for a buffer: once recorded, the copy needs the texture to live until it is done.
+		if (!_uploader->upload(*texture.resource.Get(), desc.levels))
+		{
+			_descriptors->removeView(texture.srv);
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": its pixels could not be copied", desc.name);
+			return {};
+		}
+
+		texture.format = desc.format;
+		texture.ownedByDevice = true;
+		return addTexture(std::move(texture));
+	}
+
+	rhi::TextureHandle Device::createDepthTarget(const rhi::TextureDesc& desc)
+	{
 		if (desc.format != rhi::Format::D32Float)
 		{
 			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a depth target must be D32Float", desc.name);
 			return {};
 		}
 
-		if (desc.width == 0 || desc.height == 0 || desc.width > rhi::kMaxTextureSize || desc.height > rhi::kMaxTextureSize)
+		if (!desc.levels.empty())
 		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": its size is {}x{}, each side must be from 1 to {}", desc.name, desc.width, desc.height, rhi::kMaxTextureSize);
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": a depth target takes no levels, it is drawn into", desc.name);
 			return {};
 		}
 
@@ -652,34 +811,148 @@ namespace lattice::d3d12 {
 		_pendingTextures.push_back({ handle, _fenceValue + 1 });
 	}
 
-	std::uint32_t Device::constantTier(std::uint32_t slotsUsed) noexcept
+	rhi::SamplerHandle Device::createSampler(const rhi::SamplerDesc& desc)
 	{
-		if (slotsUsed <= 2)
-			return slotsUsed;	// 0, 1, 2
-		if (slotsUsed <= 4)
-			return 4;
-		return rhi::kMaxConstantBufferSlots;	// 8
+		if (desc.maxAnisotropy < 1 || desc.maxAnisotropy > rhi::kMaxAnisotropy)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create a sampler: its maxAnisotropy is {}, it must be from 1 to {}", desc.maxAnisotropy, rhi::kMaxAnisotropy);
+			return {};
+		}
+		if (desc.maxAnisotropy > 1 && (desc.filter != rhi::Filter::Linear || desc.mipFilter != rhi::Filter::Linear))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create a sampler: maxAnisotropy above 1 needs both filters to be Linear");
+			return {};
+		}
+
+		// A few samplers at most: looking at each one is fast enough.
+		for (const rhi::SamplerHandle handle : _samplerHandles)
+		{
+			if (_samplers.get(handle)->desc == desc)
+				return handle;
+		}
+
+		Sampler sampler;
+		sampler.desc = desc;
+		sampler.native.Filter = toD3D12Filter(desc);
+		sampler.native.AddressU = toD3D12(desc.addressU);
+		sampler.native.AddressV = toD3D12(desc.addressV);
+		sampler.native.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;	// for volumes only
+		sampler.native.MaxAnisotropy = desc.maxAnisotropy;
+		sampler.native.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;	// not a comparison sampler
+		sampler.native.MinLOD = 0.0f;
+		sampler.native.MaxLOD = D3D12_FLOAT32_MAX;	// every level the texture has
+
+		const rhi::SamplerHandle handle = _samplers.add(sampler);
+		_samplerHandles.push_back(handle);
+		return handle;
 	}
 
-	ID3D12RootSignature* Device::rootSignature(std::uint32_t tier)
+	Sampler* Device::sampler(rhi::SamplerHandle handle)
 	{
-		Microsoft::WRL::ComPtr<ID3D12RootSignature>& cached = _rootSignatures[tier];
+		return _samplers.get(handle);
+	}
+
+	rhi::ReadbackHandle Device::addReadback(Readback readback)
+	{
+		return _readbacks.add(std::move(readback));
+	}
+
+	std::optional<rhi::ReadbackData> Device::takeReadback(rhi::ReadbackHandle handle)
+	{
+		Readback* readback = _readbacks.get(handle);
+		if (readback == nullptr || readback->destroyed)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Take of a null, destroyed or already taken readback (slot {}, generation {})", handle.index, handle.generation);
+			return std::nullopt;
+		}
+
+		// Not submitted yet, or the GPU has not reached it: not an error, the caller asks again.
+		if (readback->fenceValue == 0 || _fence->GetCompletedValue() < readback->fenceValue)
+			return std::nullopt;
+
+		const std::size_t rowSize = static_cast<std::size_t>(readback->width) * 4;	// RGBA8: 4 bytes per pixel
+		const D3D12_RANGE readRange{ 0, static_cast<std::size_t>(readback->rowPitch) * (readback->height - 1) + rowSize };
+		void* mapped = nullptr;
+		const HRESULT hr = readback->resource->Map(0, &readRange, &mapped);
+		if (FAILED(hr))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not map a readback buffer (HRESULT 0x{:08X})", static_cast<unsigned long>(hr));
+			_readbacks.remove(handle);
+			return std::nullopt;
+		}
+
+		rhi::ReadbackData data;
+		data.format = readback->format;
+		data.width = readback->width;
+		data.height = readback->height;
+		data.pixels.resize(rowSize * readback->height);
+
+		// Row by row: the ones of the buffer are padded, the ones of data are not.
+		const std::byte* source = static_cast<const std::byte*>(mapped);
+		for (std::uint32_t y = 0; y < readback->height; ++y)
+			std::memcpy(data.pixels.data() + y * rowSize, source + static_cast<std::size_t>(y) * readback->rowPitch, rowSize);
+
+		const D3D12_RANGE nothingWritten{ 0, 0 };
+		readback->resource->Unmap(0, &nothingWritten);
+
+		// The GPU is done with it: no need to wait to release it.
+		_readbacks.remove(handle);
+		return data;
+	}
+
+	void Device::destroy(rhi::ReadbackHandle handle)
+	{
+		Readback* readback = _readbacks.get(handle);
+		if (readback == nullptr || readback->destroyed)
+			return;
+
+		// Same as for buffers: the GPU may still be writing it.
+		readback->destroyed = true;
+		_pendingReadbacks.push_back({ handle, _fenceValue + 1 });
+	}
+
+	std::uint32_t Device::slotTier(std::uint32_t slotsUsed) noexcept
+	{
+		return slotsUsed == 0 ? 0 : std::bit_ceil(slotsUsed);	// the next power of two
+	}
+
+	ID3D12RootSignature* Device::rootSignature(const RootSignatureKey& key)
+	{
+		Microsoft::WRL::ComPtr<ID3D12RootSignature>& cached = _rootSignatures[key];
 		if (cached)
 			return cached.Get();
 
 		// Parameter i is a root CBV at register bi: setConstants(i, ...) fills it before a draw.
-		std::array<D3D12_ROOT_PARAMETER, rhi::kMaxConstantBufferSlots> parameters{};
-		for (std::uint32_t i = 0; i < tier; ++i)
+		std::array<D3D12_ROOT_PARAMETER, rhi::kMaxConstantBufferSlots + 2> parameters{};
+		std::uint32_t count = 0;
+		for (; count < key.constants; ++count)
 		{
-			parameters[i].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-			parameters[i].Descriptor.ShaderRegister = i;
-			parameters[i].Descriptor.RegisterSpace = 0;
-			parameters[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+			parameters[count].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+			parameters[count].Descriptor.ShaderRegister = count;
+			parameters[count].Descriptor.RegisterSpace = 0;
+			parameters[count].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+		}
+
+		// Then a table of textures from t0 and a table of samplers from s0: D3D12 does not mix them.
+		std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges{};
+		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+		ranges[0].NumDescriptors = key.textures;
+		ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
+		ranges[1].NumDescriptors = key.samplers;
+		for (const D3D12_DESCRIPTOR_RANGE& range : ranges)
+		{
+			if (range.NumDescriptors == 0)
+				continue;
+			parameters[count].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+			parameters[count].DescriptorTable.NumDescriptorRanges = 1;
+			parameters[count].DescriptorTable.pDescriptorRanges = &range;
+			parameters[count].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+			++count;
 		}
 
 		D3D12_ROOT_SIGNATURE_DESC rootDesc{};
-		rootDesc.NumParameters = tier;
-		rootDesc.pParameters = tier > 0 ? parameters.data() : nullptr;
+		rootDesc.NumParameters = count;
+		rootDesc.pParameters = count > 0 ? parameters.data() : nullptr;
 		rootDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
 
 		Microsoft::WRL::ComPtr<ID3DBlob> blob;
@@ -689,18 +962,18 @@ namespace lattice::d3d12 {
 		{
 			// errors holds D3D12's explanation, as text, when it has one.
 			const std::string_view reason = errors ? std::string_view(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize()) : std::string_view{};
-			LATTICE_LOG_ERROR(Renderer, "Could not serialize the root signature of {} constant buffers (HRESULT 0x{:08X}) {}", tier, static_cast<unsigned long>(hr), reason);
+			LATTICE_LOG_ERROR(Renderer, "Could not serialize the root signature of {} constant buffers, {} textures and {} samplers (HRESULT 0x{:08X}) {}", key.constants, key.textures, key.samplers, static_cast<unsigned long>(hr), reason);
 			return nullptr;
 		}
 
 		hr = _device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&cached));
 		if (FAILED(hr))
 		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create the root signature of {} constant buffers (HRESULT 0x{:08X})", tier, static_cast<unsigned long>(hr));
+			LATTICE_LOG_ERROR(Renderer, "Could not create the root signature of {} constant buffers, {} textures and {} samplers (HRESULT 0x{:08X})", key.constants, key.textures, key.samplers, static_cast<unsigned long>(hr));
 			return nullptr;
 		}
 
-		const std::wstring name = L"Lattice root signature, " + std::to_wstring(tier) + L" CBVs";
+		const std::wstring name = L"Lattice root signature, " + std::to_wstring(key.constants) + L" CBVs, " + std::to_wstring(key.textures) + L" textures, " + std::to_wstring(key.samplers) + L" samplers";
 		cached->SetName(name.c_str());
 		return cached.Get();
 	}

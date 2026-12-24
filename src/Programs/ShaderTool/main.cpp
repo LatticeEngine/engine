@@ -42,7 +42,8 @@ namespace {
 	using lattice::rhi::ShaderBytecode;
 	using lattice::rhi::ShaderFormat;
 	using lattice::rhi::ShaderStage;
-	using lattice::rhi::kMaxConstantBufferSlots;
+	using lattice::rhi::maxSlots;
+	using lattice::rhi::registerLetter;
 	using Microsoft::WRL::ComPtr;
 
 	/// What the command line asks for.
@@ -198,8 +199,33 @@ namespace {
 		return reflection;
 	}
 
-	/// The constant buffers the shader reads, as bindings. Prints an error naming the resource,
-	/// and returns nothing, for anything the engine cannot bind yet (ADR-0018, section 4).
+	/// The kind of binding of a resource, or nothing for one the engine cannot bind: UAVs, buffers,
+	/// cube maps, volumes, texture arrays, textures of integers, comparison samplers (ADR-0020,
+	/// section 8).
+	std::optional<ShaderBindingKind> bindingKind(const D3D12_SHADER_INPUT_BIND_DESC& bind)
+	{
+		switch (bind.Type) {
+		case D3D_SIT_CBUFFER:
+			return ShaderBindingKind::ConstantBuffer;
+		case D3D_SIT_TEXTURE:
+			// Buffer<float4>, TextureCube and the others have this type too.
+			if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2D
+				&& bind.ReturnType != D3D_RETURN_TYPE_UINT && bind.ReturnType != D3D_RETURN_TYPE_SINT) {
+				return ShaderBindingKind::Texture;
+			}
+			return std::nullopt;
+		case D3D_SIT_SAMPLER:
+			if ((bind.uFlags & D3D_SIF_COMPARISON_SAMPLER) == 0) {
+				return ShaderBindingKind::Sampler;
+			}
+			return std::nullopt;
+		default:
+			return std::nullopt;
+		}
+	}
+
+	/// The resources the shader reads, as bindings. Prints an error naming the resource, and returns
+	/// nothing, for anything the engine cannot bind (ADR-0018, section 4; ADR-0020, section 8).
 	std::optional<std::vector<ShaderBinding>> collectBindings(ID3D12ShaderReflection* reflection, const std::filesystem::path& input)
 	{
 		D3D12_SHADER_DESC desc{};
@@ -221,9 +247,10 @@ namespace {
 				return std::nullopt;
 			}
 
-			if (bind.Type != D3D_SIT_CBUFFER) {
+			const std::optional<ShaderBindingKind> kind = bindingKind(bind);
+			if (!kind) {
 				std::snprintf(message, sizeof(message),
-					"uses %s, a texture, sampler or UAV: the engine binds only constant buffers for now (ADR-0018)", bind.Name);
+					"uses %s: the engine binds only cbuffer, Texture2D of floats and SamplerState (ADR-0020)", bind.Name);
 				printError(input, message);
 				return std::nullopt;
 			}
@@ -233,32 +260,34 @@ namespace {
 				return std::nullopt;
 			}
 			if (bind.BindCount != 1) {
-				std::snprintf(message, sizeof(message), "%s is an array of constant buffers: not supported", bind.Name);
+				std::snprintf(message, sizeof(message), "%s is an array of resources: not supported", bind.Name);
 				printError(input, message);
 				return std::nullopt;
 			}
-			if (bind.BindPoint >= kMaxConstantBufferSlots) {
-				std::snprintf(message, sizeof(message), "%s uses b%u, the last slot is b%u",
-					bind.Name, bind.BindPoint, kMaxConstantBufferSlots - 1);
+			if (bind.BindPoint >= maxSlots(*kind)) {
+				const char letter = registerLetter(*kind);
+				std::snprintf(message, sizeof(message), "%s uses %c%u, the last slot is %c%u",
+					bind.Name, letter, bind.BindPoint, letter, maxSlots(*kind) - 1);
 				printError(input, message);
 				return std::nullopt;
 			}
 
-			// Owned by the reflection: not a COM reference to release.
-			ID3D12ShaderReflectionConstantBuffer* buffer = reflection->GetConstantBufferByName(bind.Name);
-			D3D12_SHADER_BUFFER_DESC bufferDesc{};
-			hr = buffer->GetDesc(&bufferDesc);
-			if (FAILED(hr)) {
-				std::snprintf(message, sizeof(message), "could not read the size of %s", bind.Name);
-				printError(input, message, hr);
-				return std::nullopt;
+			// Only a constant buffer has a size.
+			std::uint32_t size = 0;
+			if (*kind == ShaderBindingKind::ConstantBuffer) {
+				// Owned by the reflection: not a COM reference to release.
+				ID3D12ShaderReflectionConstantBuffer* buffer = reflection->GetConstantBufferByName(bind.Name);
+				D3D12_SHADER_BUFFER_DESC bufferDesc{};
+				hr = buffer->GetDesc(&bufferDesc);
+				if (FAILED(hr)) {
+					std::snprintf(message, sizeof(message), "could not read the size of %s", bind.Name);
+					printError(input, message, hr);
+					return std::nullopt;
+				}
+				size = bufferDesc.Size;
 			}
 
-			bindings.push_back(ShaderBinding{
-				ShaderBindingKind::ConstantBuffer,
-				static_cast<std::uint8_t>(bind.BindPoint),
-				bufferDesc.Size,
-			});
+			bindings.push_back(ShaderBinding{*kind, static_cast<std::uint8_t>(bind.BindPoint), size});
 		}
 		return bindings;
 	}

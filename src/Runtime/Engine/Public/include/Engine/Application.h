@@ -32,7 +32,7 @@ namespace lattice::engine {
 		double maxFrameTime = 0.25;		///< seconds; a longer frame (breakpoint, window drag) counts as this
 		int targetFrameRate = 0;		///< frames per second the loop sleeps to keep; 0 for no limit
 		rhi::Backend backend = rhi::Backend::Auto;	///< the graphics API; Auto: the OS's default
-		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };	///< the background: red, green, blue, alpha, from 0 to 1
+		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };	///< the background: red, green, blue, alpha, from 0 to 1; linear, math::srgbToLinear converts a colour picked in an image editor (ADR-0020)
 	};
 
 	/// The base of a game: derive from it, override the hooks, call run().

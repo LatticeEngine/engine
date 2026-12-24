@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file
-/// The .shader container (ADR-0018, section 4): a header, the bindings found by reflection, then
+/// The .shader container (ADR-0018, section 4; ADR-0020, section 8): a header, the bindings found by reflection, then
 /// the bytecode. Written by lattice_shader_tool at build time, read by loadShader.
 ///
 /// Layout, little-endian, written field by field (never a memcpy of a struct, whose padding and
@@ -33,17 +33,43 @@ namespace lattice::rhi {
 	inline constexpr std::array<char, 4> kShaderFileMagic{'L', 'T', 'S', 'H'};
 
 	/// The layout version. Raised at every change of the layout: an older file is refused.
-	inline constexpr std::uint32_t kShaderFileVersion = 1;
+	inline constexpr std::uint32_t kShaderFileVersion = 2;
 
 	/// Constant buffer slots a shader may use: registers b0 to b7.
 	inline constexpr std::uint32_t kMaxConstantBufferSlots = 8;
+	/// Texture slots a shader may use: registers t0 to t15.
+	inline constexpr std::uint32_t kMaxTextureSlots = 16;
+	/// Sampler slots a shader may use: registers s0 to s7.
+	inline constexpr std::uint32_t kMaxSamplerSlots = 8;
+
+	/// How many slots a kind of binding has.
+	[[nodiscard]] constexpr std::uint32_t maxSlots(ShaderBindingKind kind) noexcept
+	{
+		switch (kind) {
+		case ShaderBindingKind::ConstantBuffer: return kMaxConstantBufferSlots;
+		case ShaderBindingKind::Texture:        return kMaxTextureSlots;
+		case ShaderBindingKind::Sampler:        return kMaxSamplerSlots;
+		}
+		return 0;
+	}
+
+	/// The letter of a kind's registers in HLSL, for messages: 't' for t3.
+	[[nodiscard]] constexpr char registerLetter(ShaderBindingKind kind) noexcept
+	{
+		switch (kind) {
+		case ShaderBindingKind::ConstantBuffer: return 'b';
+		case ShaderBindingKind::Texture:        return 't';
+		case ShaderBindingKind::Sampler:        return 's';
+		}
+		return '?';
+	}
 
 	/// Builds the whole .shader file in memory, in the layout above.
 	[[nodiscard]] std::vector<std::byte> encodeShaderFile(const ShaderBytecode& shader, ShaderFormat format);
 
 	/// Reads a .shader file from its bytes. Returns nothing, and logs an error naming sourceName
 	/// in category Renderer, if the file is not a valid .shader file of the expected format: wrong
-	/// magic, unknown version, unknown stage, format or binding kind, a slot above
-	/// kMaxConstantBufferSlots - 1, the same slot twice, or a size that does not match the parts.
+	/// magic, unknown version, unknown stage, format or binding kind, a slot past the last one of its
+	/// kind, the same slot of a kind twice, or a size that does not match the parts.
 	[[nodiscard]] std::optional<ShaderBytecode> decodeShaderFile(std::span<const std::byte> bytes, ShaderFormat expected, std::string_view sourceName);
 }

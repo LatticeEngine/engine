@@ -11,12 +11,14 @@
 
 namespace lattice::d3d12 {
 	/// A texture of the D3D12 backend: its GPU memory and, when it can be drawn into, the address of
-	/// its view as a render target or as a depth target. The device owns it; the engine only sees its handle.
+	/// its view as a render target or as a depth target, or when shaders can read it, of the view they
+	/// read it through. The device owns it; the engine only sees its handle.
 	struct Texture {
 		Microsoft::WRL::ComPtr<ID3D12Resource> resource;	///< the GPU memory
 		D3D12_CPU_DESCRIPTOR_HANDLE rtv{};					///< its view as a render target; ptr 0 if none
 		D3D12_CPU_DESCRIPTOR_HANDLE dsv{};					///< its view as a depth target; ptr 0 if none
-		rhi::Format format{ rhi::Format::Unknown };			///< the one asked for, that a pipeline must match; not filled for an image of the swap chain
+		D3D12_CPU_DESCRIPTOR_HANDLE srv{};					///< its view for shaders, in DescriptorHeaps; ptr 0 if none. With one, it stays in the state shaders need, outside a copy
+		rhi::Format format{ rhi::Format::Unknown };			///< the one asked for, that a pipeline must match, or the one of the swap chain for its images
 		bool ownedByDevice{ false };						///< created by Device::createTexture; false for an image of the swap chain, which Device::destroy refuses
 	};
 }

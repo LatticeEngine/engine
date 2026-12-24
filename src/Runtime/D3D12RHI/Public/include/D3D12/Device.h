@@ -8,6 +8,7 @@
 #include <memory>
 #include <cstdint>
 #include <array>
+#include <map>
 #include <optional>
 #include <vector>
 
@@ -21,8 +22,12 @@
 #include "RHI/Pool.h"
 #include "D3D12/Buffer.h"
 #include "D3D12/ConstantAllocator.h"
+#include "D3D12/DescriptorHeaps.h"
 #include "D3D12/Pipeline.h"
+#include "D3D12/Readback.h"
+#include "D3D12/Sampler.h"
 #include "D3D12/Texture.h"
+#include "D3D12/Uploader.h"
 
 namespace lattice::d3d12 {
 	/// The RHI device of the Direct3D 12 backend. Created by createDevice() through create(),
@@ -38,7 +43,7 @@ namespace lattice::d3d12 {
 		static constexpr std::uint32_t kMaxDepthTargets = 64;
 
 		/// Creates and initializes the device: debug layer, adapter, device, queue, fence,
-		/// heap of depth views. nullptr if one of these steps fails; the reason is in the log.
+		/// descriptor heaps. nullptr if one of these steps fails; the reason is in the log.
 		[[nodiscard]] static std::unique_ptr<Device> create();
 		/// Waits for the GPU to finish its work, then releases everything.
 		~Device() override;
@@ -49,7 +54,7 @@ namespace lattice::d3d12 {
 		[[nodiscard]] std::string_view adapterName() const noexcept override;
 		/// A flip-model swap chain on the window, presented by the direct queue. nullptr on failure.
 		[[nodiscard]] std::unique_ptr<rhi::SwapChain> createSwapChain(platform::Window& window) override;
-		/// Signals the fence on the queue and waits until the GPU reaches it.
+		/// Sends the copies that wait, signals the fence on the queue and waits until the GPU reaches it.
 		void waitIdle() override;
 
 		// The textures of the backend, found by their handle. Not part of rhi::Device: only the
@@ -58,7 +63,7 @@ namespace lattice::d3d12 {
 		/// Keeps texture in the pool and returns its handle.
 		rhi::TextureHandle addTexture(Texture texture);
 		/// Removes the texture of handle from the pool, which releases its resource, and frees its
-		/// depth view if it has one. The GPU must no longer use it.
+		/// view if it has one. The GPU must no longer use it.
 		void removeTexture(rhi::TextureHandle handle);
 		/// The texture of handle, or nullptr if the handle is null or stale.
 		[[nodiscard]] Texture* texture(rhi::TextureHandle handle);
@@ -70,9 +75,10 @@ namespace lattice::d3d12 {
 		[[nodiscard]] std::unique_ptr<rhi::CommandList> createCommandList() override;
 		/// Waits for the fence value noted at the end of the last frame of this slot.
 		void beginFrame() override;
-		/// Executes list on the direct queue. list must be a d3d12::CommandList.
+		/// Sends the copies that wait, then executes list on the direct queue, and notes when its readbacks will be done. list must be
+		/// a d3d12::CommandList.
 		void submit(rhi::CommandList& list) override;
-		/// Signals the fence on the queue, notes the value for this slot, moves to the next slot.
+		/// Sends the copies that wait, signals the fence on the queue, notes the value for this slot, moves to the next slot.
 		void endFrame() override;
 
 		/// The slot of the current frame, from 0 to rhi::kFramesInFlight - 1. The command list
@@ -84,17 +90,22 @@ namespace lattice::d3d12 {
 		/// back the ones the GPU is done with.
 		[[nodiscard]] ConstantAllocator& constants() noexcept;
 
-		/// A buffer in an upload heap: the CPU writes desc.initialData into it once, the GPU reads
-		/// it from system memory. Enough for a few vertices; big meshes will need a default heap
-		/// and a copy. A null handle on failure.
+		/// The descriptor heaps, for the command list to build the tables of a draw (ADR-0020,
+		/// section 7). beginFrame() starts the texture tables of the frame again.
+		[[nodiscard]] DescriptorHeaps& descriptors() noexcept;
+
+		/// A buffer in video memory. The copy of desc.initialData is recorded by the uploader, and
+		/// sent before the next work of the GPU: the buffer can be drawn at once (ADR-0020, section
+		/// 1). A null handle on failure.
 		[[nodiscard]] rhi::BufferHandle createBuffer(const rhi::BufferDesc& desc) override;
 		/// Releases the buffer once the GPU is done with the frames that may use it.
 		void destroy(rhi::BufferHandle buffer) override;
 		/// The buffer of handle, or nullptr if the handle is null or stale.
 		[[nodiscard]] Buffer* buffer(rhi::BufferHandle handle);
 
-		/// A pipeline state and its root signature, of the tier its shaders' constant buffers need,
-		/// from the device's cache (ADR-0018, section 3). A null handle on failure, among them two
+		/// A pipeline state and its root signature, of the tiers its shaders' constant buffers,
+		/// textures and samplers need, from the device's cache (ADR-0018, section 3; ADR-0020,
+		/// section 7). A null handle on failure, among them two
 		/// shaders reading the same slot with different sizes.
 		[[nodiscard]] rhi::PipelineHandle createPipeline(const rhi::PipelineDesc& desc) override;
 		/// Releases the pipeline once the GPU is done with the frames that may use it.
@@ -102,13 +113,27 @@ namespace lattice::d3d12 {
 		/// The pipeline of handle, or nullptr if the handle is null or stale.
 		[[nodiscard]] Pipeline* pipeline(rhi::PipelineHandle handle);
 
-		/// A depth target in video memory, with its view (ADR-0019, section 2). It is created ready
-		/// to be written as depth, and stays in that state. A null handle on failure, among them no
-		/// view left in the heap.
+		/// A texture in video memory. A depth target gets its view (ADR-0019, section 2): it is created
+		/// ready to be written as depth, and stays in that state. The levels of a sampled texture are
+		/// copied by the uploader, like the data of a buffer (ADR-0020, section 2). A null handle on
+		/// failure, among them no view left in the heap.
 		[[nodiscard]] rhi::TextureHandle createTexture(const rhi::TextureDesc& desc) override;
 		/// Releases the texture and its view once the GPU is done with the frames that may use them.
 		/// Refuses an image of the swap chain, which is not its own.
 		void destroy(rhi::TextureHandle texture) override;
+
+		/// Translates desc for D3D12, unless a sampler of the same description exists already.
+		[[nodiscard]] rhi::SamplerHandle createSampler(const rhi::SamplerDesc& desc) override;
+		/// The sampler of handle, or nullptr if the handle is null.
+		[[nodiscard]] Sampler* sampler(rhi::SamplerHandle handle);
+
+		/// Keeps readback in the pool and returns its handle. For the command list, which records its
+		/// copy; not part of rhi::Device.
+		rhi::ReadbackHandle addReadback(Readback readback);
+		/// Copies the pixels out of the readback heap without the padding D3D12 puts between rows.
+		[[nodiscard]] std::optional<rhi::ReadbackData> takeReadback(rhi::ReadbackHandle readback) override;
+		/// Releases the buffer once the GPU is done with the copy.
+		void destroy(rhi::ReadbackHandle readback) override;
 	private:
 		// A destroyed resource the GPU may still read: released once the fence reaches fenceValue
 		// (ADR-0016, section 3). One kind per Tag: Pending<rhi::BufferTag>, for example.
@@ -136,12 +161,27 @@ namespace lattice::d3d12 {
 		template<typename Tag, typename T>
 		static void releaseCompleted(std::vector<Pending<Tag>>& pending, rhi::Pool<Tag, T>& pool, std::uint64_t completed);
 
-		// The tier of root signature for slotsUsed constant buffer slots (highest slot + 1): rounded
-		// up to 0, 1, 2, 4 or 8.
-		static std::uint32_t constantTier(std::uint32_t slotsUsed) noexcept;
-		// The root signature of a tier, from the cache, created the first time. Null on failure,
+		// How many slots of each kind a root signature has, each number rounded up by slotTier().
+		struct RootSignatureKey {
+			std::uint32_t constants;
+			std::uint32_t textures;
+			std::uint32_t samplers;
+			auto operator<=>(const RootSignatureKey&) const = default;
+		};
+		// The tier for slotsUsed slots of one kind (highest slot + 1): rounded up to 0, 1, 2, 4, 8 or 16.
+		static std::uint32_t slotTier(std::uint32_t slotsUsed) noexcept;
+		// The root signature of these tiers, from the cache, created the first time. Null on failure,
 		// after logging why.
-		ID3D12RootSignature* rootSignature(std::uint32_t tier);
+		ID3D12RootSignature* rootSignature(const RootSignatureKey& key);
+
+		// The two usages of createTexture(), which has checked the size.
+		rhi::TextureHandle createDepthTarget(const rhi::TextureDesc& desc);
+		rhi::TextureHandle createSampledTexture(const rhi::TextureDesc& desc);
+
+		// Sends the copies recorded by the uploader, if any. Before each submit(), so that the draws
+		// find their data, and before each signal: a resource destroyed since then is released once
+		// the fence reaches it, and its copy must not come later.
+		void flushUploads();
 
 		// Blocks until _fence reaches value: at once if the GPU is already there.
 		void waitForFence(std::uint64_t value);
@@ -165,6 +205,7 @@ namespace lattice::d3d12 {
 		std::vector<Pending<rhi::BufferTag>> _pendingBuffers;
 		std::vector<Pending<rhi::PipelineTag>> _pendingPipelines;
 		std::vector<Pending<rhi::TextureTag>> _pendingTextures;
+		std::vector<Pending<rhi::ReadbackTag>> _pendingReadbacks;
 
 		// The views of the depth targets: kMaxDepthTargets places, and the ones no texture uses.
 		// createTexture() takes one, removeTexture() gives it back.
@@ -174,10 +215,14 @@ namespace lattice::d3d12 {
 		// Last: destroyed first, so their resources go before the device that created them.
 		// Empty until createDevice(): the allocator needs the device to create its pages.
 		std::optional<ConstantAllocator> _constants;
-		// The root signatures by tier, indexed by the tier itself: only 0, 1, 2, 4 and 8 are used.
-		std::array<Microsoft::WRL::ComPtr<ID3D12RootSignature>, rhi::kMaxConstantBufferSlots + 1> _rootSignatures;
+		std::optional<Uploader> _uploader;
+		std::unique_ptr<DescriptorHeaps> _descriptors;	// set by create(), last step
+		std::map<RootSignatureKey, Microsoft::WRL::ComPtr<ID3D12RootSignature>> _rootSignatures;
 		rhi::Pool<rhi::TextureTag, Texture> _textures;
 		rhi::Pool<rhi::BufferTag, Buffer> _buffers;
 		rhi::Pool<rhi::PipelineTag, Pipeline> _pipelines;
+		rhi::Pool<rhi::ReadbackTag, Readback> _readbacks;
+		rhi::Pool<rhi::SamplerTag, Sampler> _samplers;
+		std::vector<rhi::SamplerHandle> _samplerHandles;	// all of them, for createSampler() to search
 	};
 }

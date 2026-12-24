@@ -19,14 +19,20 @@ add_executable(lattice_tests
     D3D12RHI/ConstantsTests.cpp
     D3D12RHI/ConstantAllocatorTests.cpp
     D3D12RHI/DepthTests.cpp
+    D3D12RHI/DescriptorHeapsTests.cpp
     D3D12RHI/DeviceTests.cpp
     D3D12RHI/DrawTests.cpp
     D3D12RHI/PipelineTests.cpp
+    D3D12RHI/ReadbackTests.cpp
     D3D12RHI/RootSignatureTests.cpp
+    D3D12RHI/SampledTextureTests.cpp
+    D3D12RHI/SamplerTests.cpp
     D3D12RHI/SwapChainTests.cpp
     D3D12RHI/FrameTests.cpp
     D3D12RHI/IndexBufferTests.cpp
+    D3D12RHI/TextureBindingTests.cpp
     D3D12RHI/TextureTests.cpp
+    D3D12RHI/UploadTests.cpp
     Engine/ApplicationDepthTests.cpp
     Engine/ApplicationTests.cpp
     Geometry/AABBTests.cpp
@@ -48,6 +54,7 @@ add_executable(lattice_tests
     Geometry/SphereTests.cpp
     Geometry/TriangleTests.cpp
     Logging/LoggerTests.cpp
+    Math/ColorTests.cpp
     Math/MathsGeneralTests.cpp
     Math/MatrixTests.cpp
     Math/QuaternionTests.cpp
@@ -89,7 +96,19 @@ lattice_add_shaders(lattice_tests FILES
     Shaders/Test.ps.hlsl
     Shaders/Constants.vs.hlsl
     Shaders/Constants.ps.hlsl
+    Shaders/Textured.ps.hlsl
+    Shaders/Sampling.vs.hlsl
+    Shaders/Sampling.ps.hlsl
+    Shaders/SamplingTwo.ps.hlsl
 )
 
 include(GoogleTest)
 gtest_discover_tests(lattice_tests)
+
+# The shaders lattice_shader_tool must refuse, and why (ADR-0018, section 4; ADR-0020, section 8).
+if(LATTICE_DXC)
+    add_test(NAME ShaderTool.RefusesWhatTheEngineCannotBind
+        COMMAND ${CMAKE_COMMAND} -DDXC=${LATTICE_DXC} -DTOOL=$<TARGET_FILE:lattice_shader_tool>
+                -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/ShaderTool/$<CONFIG>
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/ShaderTool/RefusedShaders.cmake)
+endif()

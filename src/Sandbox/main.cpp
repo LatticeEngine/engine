@@ -6,6 +6,7 @@
 #include <variant>
 
 #include "Engine/Application.h"
+#include "Math/Color.h"
 #include "Math/MathsGeneral.h"
 #include "Math/Matrix.h"
 #include "Math/Vector.h"
@@ -33,7 +34,7 @@ namespace
 	struct Vertex
 	{
 		float position[3];	// in the cube's own space, y up; the matrices place it on screen
-		float color[3];		// red, green, blue in [0, 1]
+		float color[3];		// red, green, blue in [0, 1], linear
 	};
 
 	// A cube of side 1 around the origin. A corner belongs to 3 faces of different colours, and a
@@ -211,7 +212,8 @@ int main()
 {
 	lattice::engine::ApplicationDesc desc;
 	desc.window.title = "Lattice Sandbox";
-	desc.clearColor = { 0.1f, 0.2f, 0.6f, 1.0f };	// a blue background (ADR-0016, step 3)
+	// A blue background, chosen as seen on screen: the engine expects linear colours (ADR-0020).
+	desc.clearColor = lattice::math::srgbToLinear(lattice::math::Vec4(0.1f, 0.2f, 0.6f, 1.0f));
 
 	SandboxApp app(desc);
 	return app.run();

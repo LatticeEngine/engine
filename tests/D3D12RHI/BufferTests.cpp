@@ -13,10 +13,11 @@
 #include "Logging/Logger.h"
 #include "RHI/Buffer.h"
 #include "RHI/Device.h"
+#include "ReadBuffer.h"
 
-// ADR-0016, step 5: the buffers of the D3D12 backend. They live in an upload heap, so the tests
-// can map them and read back what createBuffer copied. These tests need a GPU that runs
-// Direct3D 12; on a machine without one (CI), they are skipped.
+// ADR-0016, step 5: the buffers of the D3D12 backend. They live in video memory (ADR-0020), so the
+// tests ask the GPU for a copy to read what createBuffer put there. These tests need a GPU that
+// runs Direct3D 12; on a machine without one (CI), they are skipped.
 
 namespace {
 	using lattice::Logger;
@@ -24,6 +25,7 @@ namespace {
 	using lattice::logging::Level;
 	using lattice::rhi::BufferDesc;
 	using lattice::rhi::BufferHandle;
+	using lattice::tests::readBuffer;
 
 	class CaptureSink : public lattice::logging::Sink {
 	public:
@@ -82,19 +84,11 @@ namespace {
 			logger.setMinLevel(_previousLevel);
 		}
 
-		// The bytes of the buffer, read back through its upload heap.
+		// The bytes of the buffer in video memory, once its data has been copied.
 		std::vector<std::byte> readBack(BufferHandle handle)
 		{
-			lattice::d3d12::Buffer* buffer = device->buffer(handle);
-			std::vector<std::byte> bytes(buffer->size);
-			void* mapped = nullptr;
-			const D3D12_RANGE all{ 0, buffer->size };
-			if (FAILED(buffer->resource->Map(0, &all, &mapped)))
-				return {};
-			std::memcpy(bytes.data(), mapped, bytes.size());
-			const D3D12_RANGE none{ 0, 0 };
-			buffer->resource->Unmap(0, &none);
-			return bytes;
+			device->waitIdle();
+			return readBuffer(device->nativeDevice(), *device->buffer(handle)->resource.Get());
 		}
 
 		std::unique_ptr<lattice::d3d12::Device> device;

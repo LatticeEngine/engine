@@ -12,7 +12,7 @@ namespace lattice::d3d12 {
 		DXGI_SWAP_CHAIN_DESC1 desc{};
 		desc.Width = width;
 		desc.Height = height;
-		desc.Format = toDxgi(kFormat);
+		desc.Format = toDxgi(kImageFormat);
 		desc.SampleDesc.Count = 1;
 		desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
 		desc.BufferCount = kBufferCount;
@@ -108,6 +108,11 @@ namespace lattice::d3d12 {
 
 	bool SwapChain::createBackBuffers()
 	{
+		// The view's format is not the image's: the GPU converts to sRGB what is drawn through it.
+		D3D12_RENDER_TARGET_VIEW_DESC rtvDesc{};
+		rtvDesc.Format = toDxgi(kFormat);
+		rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+
 		D3D12_CPU_DESCRIPTOR_HANDLE rtv = _rtvHeap->GetCPUDescriptorHandleForHeapStart();
 		for (UINT i = 0; i < kBufferCount; i++)
 		{
@@ -120,8 +125,9 @@ namespace lattice::d3d12 {
 			}
 
 			// The view first: once moved into the pool, texture is empty.
-			_device->nativeDevice().CreateRenderTargetView(texture.resource.Get(), nullptr, rtv);
+			_device->nativeDevice().CreateRenderTargetView(texture.resource.Get(), &rtvDesc, rtv);
 			texture.rtv = rtv;
+			texture.format = kFormat;
 			_backBuffers[i] = _device->addTexture(std::move(texture));
 			rtv.ptr += _rtvSize;
 		}

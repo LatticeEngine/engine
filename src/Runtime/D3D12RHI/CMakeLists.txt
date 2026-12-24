@@ -5,12 +5,18 @@ lattice_add_module(D3D12RHI
         Private/source/D3D12/SwapChain.cpp
         Private/source/D3D12/CommandList.cpp
         Private/source/D3D12/ConstantAllocator.cpp
+        Private/source/D3D12/DescriptorHeaps.cpp
+        Private/source/D3D12/Uploader.cpp
     HEADERS
         Public/include/D3D12/Device.h
         Public/include/D3D12/Buffer.h
         Public/include/D3D12/Texture.h
         Public/include/D3D12/Pipeline.h
+        Public/include/D3D12/Readback.h
+        Public/include/D3D12/Sampler.h
         Public/include/D3D12/ConstantAllocator.h
+        Public/include/D3D12/DescriptorHeaps.h
+        Public/include/D3D12/Uploader.h
         Private/include/D3D12/SwapChain.h
         Private/include/D3D12/CommandList.h
         Private/include/D3D12/Format.h
