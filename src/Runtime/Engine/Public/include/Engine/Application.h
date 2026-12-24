@@ -1,8 +1,8 @@
 #pragma once
 
 /// @file
-/// Application: the window, the GPU, the main loop and the scene, put together (ADR-0013, step 4;
-/// ADR-0016, section 6).
+/// Application: the window, the GPU, the main loop, the scene and its renderer, put together
+/// (ADR-0013, step 4; ADR-0016, section 6; ADR-0021, section 10).
 
 #include <memory>
 
@@ -21,6 +21,7 @@
 #include "RHI/Format.h"
 #include "RHI/Handle.h"
 #include "RHI/SwapChain.h"
+#include "Renderer/Renderer.h"
 
 namespace lattice::engine {
 	/// How an Application starts: its window and the settings of its main loop.
@@ -32,20 +33,23 @@ namespace lattice::engine {
 		double maxFrameTime = 0.25;		///< seconds; a longer frame (breakpoint, window drag) counts as this
 		int targetFrameRate = 0;		///< frames per second the loop sleeps to keep; 0 for no limit
 		rhi::Backend backend = rhi::Backend::Auto;	///< the graphics API; Auto: the OS's default
-		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };	///< the background: red, green, blue, alpha, from 0 to 1; linear, math::srgbToLinear converts a colour picked in an image editor (ADR-0020)
+		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };	///< the background: red, green, blue, alpha, from 0 to 1; linear, math::srgbToLinear converts a colour picked in an image editor (ADR-0020). With a camera, the tone mapping darkens it a little, as the rest of the scene (ADR-0021)
 	};
 
 	/// The base of a game: derive from it, override the hooks, call run().
 	///
 	/// Each frame: events, time, fixed steps, update, render, then the frame limiter.
+	///
+	/// The objects of the scene are drawn by themselves: a game adds a renderer::Camera and
+	/// renderer::MeshRenderers to its nodes, and writes no drawing code.
 	/// Not copyable nor movable: it owns the window and the scene, which cannot move.
 	class Application {
 	public:
-		/// Creates the window, then the device, the swap chain of the window, the depth buffer and
-		/// the command list of the frames. If one fails, an error is logged and run() returns 1.
+		/// Creates the window, then the device, the swap chain of the window, the depth buffer, the
+		/// command list of the frames and the renderer, a system of the scene. If one fails, an error is logged and run() returns 1.
 		explicit Application(const ApplicationDesc& desc);
-		/// Waits for the GPU, then destroys the command list, the swap chain, the device and the
-		/// window, in this order.
+		/// Waits for the GPU, then destroys the scene, the renderer, the command list, the swap chain,
+		/// the device and the window, in this order.
 		virtual ~Application();
 
 		Application(const Application&) = delete;
@@ -68,10 +72,13 @@ namespace lattice::engine {
 		/// The scene the loop updates.
 		[[nodiscard]] scene::Scene& scene() noexcept;
 
+		/// Draws the scene: makes the meshes and the materials its MeshRenderers use. Only valid when
+		/// run() can start (see run()).
+		[[nodiscard]] renderer::Renderer& renderer() noexcept;
 		/// The GPU, to create resources. Only valid when run() can start (see run()).
 		[[nodiscard]] rhi::Device& device() noexcept;
 		/// The command list of the frame. Open during onRender(): the back buffer and the depth
-		/// buffer are then set and cleared, to clearColor and to the farthest depth. Record into it, do
+		/// buffer are then set and hold the scene drawn over clearColor. Record into it, do
 		/// not begin() nor end() it.
 		[[nodiscard]] rhi::CommandList& commandList() noexcept;
 		/// The window's swap chain: its format() is the renderTargetFormat of the pipelines that
@@ -88,8 +95,8 @@ namespace lattice::engine {
 		virtual void onShutdown() {}
 		/// Every event of the frame, after the input took it into account.
 		virtual void onEvent([[maybe_unused]] const platform::Event& event) {}
-		/// Draws the frame into commandList(). The back buffer and the depth buffer are already
-		/// set, and the viewport and scissor cover the whole window: set a pipeline made with
+		/// Draws on top of the scene, into commandList(); nothing to do for the scene itself. The back buffer and the depth buffer are already
+		/// set and hold the scene, and the viewport and scissor cover the whole window: set a pipeline made with
 		/// swapChain().format() and depthFormat(), and vertices, then draw.
 		/// alpha: position between the last two fixed steps, in [0, 1). Not called while the
 		/// window is minimized, nor while there is no depth buffer (a resize failed).
@@ -100,12 +107,12 @@ namespace lattice::engine {
 		// Creates the depth buffer at the size of the swap chain, in place of the old one if there is
 		// one. false on failure: _depthBuffer is then null.
 		bool createDepthBuffer();
-		// Step 5 of a frame: beginFrame, clear, set the target, viewport and scissor, onRender,
+		// Step 5 of a frame: beginFrame, the scene, set the target, viewport and scissor, onRender,
 		// submit, present, endFrame.
 		void renderFrame();
 
 		ApplicationDesc _desc;
-		// Destroyed in reverse: the list, the swap chain, the device, then the window they use.
+		// Destroyed in reverse: the scene, the renderer its components use, the list, the swap chain, the device, then the window they use.
 		std::unique_ptr<platform::Window> _window;
 		std::unique_ptr<rhi::Device> _device;
 		std::unique_ptr<rhi::SwapChain> _swapChain;
@@ -113,6 +120,7 @@ namespace lattice::engine {
 		// frames one after the other. The device releases it when it goes.
 		rhi::TextureHandle _depthBuffer;
 		std::unique_ptr<rhi::CommandList> _commandList;
+		std::unique_ptr<renderer::Renderer> _renderer;	// before _scene, which must go first
 		platform::Input _input;
 		core::Time _time;
 		core::Clock _clock;

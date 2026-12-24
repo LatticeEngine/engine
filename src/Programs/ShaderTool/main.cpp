@@ -4,9 +4,11 @@
 ///
 ///     lattice_shader_tool --dxc-dir <folder of dxc.exe> --stage vs|ps|cs
 ///                         --input <file.dxil> --output <file.shader> [--source <file.hlsl>]
+///                         [--kind shader|surface]
 ///
 /// --source only changes the messages: they name the .hlsl file, which the user edits, rather
-/// than the intermediate .dxil.
+/// than the intermediate .dxil. --kind surface also checks that the shader leaves the slots of the
+/// engine alone (ADR-0021, section 5).
 ///
 /// It runs inside the build: errors go to stderr as "<file>: error: <message>", which Visual
 /// Studio shows in its error list, and the exit code 1 fails the build.
@@ -55,11 +57,12 @@ namespace {
 		std::filesystem::path output;	///< the .shader to write
 		std::filesystem::path source;	///< optional: the .hlsl file, named in the messages
 		ShaderStage stage{ShaderStage::Vertex};
+		bool isSurface = false;			///< a surface shader, between the two files of the engine
 	};
 
 	void printUsage()
 	{
-		std::fputs("usage: lattice_shader_tool --dxc-dir <folder> --stage vs|ps|cs --input <file.dxil> --output <file.shader> [--source <file.hlsl>]\n", stderr);
+		std::fputs("usage: lattice_shader_tool --dxc-dir <folder> --stage vs|ps|cs --input <file.dxil> --output <file.shader> [--source <file.hlsl>] [--kind shader|surface]\n", stderr);
 	}
 
 	/// "vs", "ps" or "cs", as in shader file names (ADR-0017, section 4).
@@ -110,6 +113,13 @@ namespace {
 			}
 			else if (name == "--source") {
 				options.source = value;
+			}
+			else if (name == "--kind") {
+				if (value != "shader" && value != "surface") {
+					std::fprintf(stderr, "lattice_shader_tool: error: unknown kind %s, expected shader or surface\n", argv[i + 1]);
+					return std::nullopt;
+				}
+				options.isSurface = value == "surface";
 			}
 			else {
 				std::fprintf(stderr, "lattice_shader_tool: error: unknown option %s\n", argv[i]);
@@ -348,6 +358,45 @@ namespace {
 		return bindings;
 	}
 
+	/// The slots of a surface (ADR-0021, section 5). The same numbers as in
+	/// Renderer/SurfaceConstants.h: the tool is built before the Renderer and does not depend on it.
+	constexpr std::uint32_t kSurfaceConstantSlot = 3;
+	constexpr std::uint32_t kSurfaceTextureSlots = 8;
+	constexpr std::uint32_t kSurfaceSamplerSlots = 4;
+	/// What the names of the engine's own resources start with.
+	constexpr std::string_view kEnginePrefix = "Lattice";
+
+	/// Whether a surface shader only reads its own slots, the engine's resources aside. Prints an
+	/// error naming the resource if not.
+	bool checkSurfaceSlots(const std::vector<ShaderBinding>& bindings, const std::filesystem::path& input)
+	{
+		char message[256];
+		for (const ShaderBinding& binding : bindings) {
+			bool isSurfaceSlot = false;
+			switch (binding.kind) {
+			case ShaderBindingKind::ConstantBuffer: isSurfaceSlot = binding.slot == kSurfaceConstantSlot; break;
+			case ShaderBindingKind::Texture:        isSurfaceSlot = binding.slot < kSurfaceTextureSlots; break;
+			case ShaderBindingKind::Sampler:        isSurfaceSlot = binding.slot < kSurfaceSamplerSlots; break;
+			}
+
+			if (!isSurfaceSlot && !binding.name.starts_with(kEnginePrefix)) {
+				std::snprintf(message, sizeof(message),
+					"%s uses %c%u, kept for the engine: a surface has b3, t0 to t7 and s0 to s3 (ADR-0021)",
+					binding.name.c_str(), registerLetter(binding.kind), static_cast<unsigned>(binding.slot));
+				printError(input, message);
+				return false;
+			}
+			// Its values are set by name, and checked, only under this name.
+			if (isSurfaceSlot && binding.kind == ShaderBindingKind::ConstantBuffer && binding.name != kMaterialBuffer) {
+				std::snprintf(message, sizeof(message),
+					"%s uses b3: the cbuffer of a surface must be named Material (ADR-0021)", binding.name.c_str());
+				printError(input, message);
+				return false;
+			}
+		}
+		return true;
+	}
+
 	/// Writes the bytes to the file, replacing it. Returns whether it worked.
 	bool writeFile(const std::filesystem::path& path, std::span<const std::byte> bytes)
 	{
@@ -389,7 +438,7 @@ int main(int argc, char** argv)
 	}
 
 	std::optional<std::vector<ShaderBinding>> bindings = collectBindings(reflection.Get(), shown);
-	if (!bindings) {
+	if (!bindings || (options->isSurface && !checkSurfaceSlots(*bindings, shown))) {
 		return 1;
 	}
 

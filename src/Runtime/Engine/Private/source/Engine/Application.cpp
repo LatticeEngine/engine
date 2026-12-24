@@ -42,8 +42,14 @@ namespace lattice::engine {
 		}
 
 		_commandList = _device->createCommandList();
-		if (!_commandList)
+		if (!_commandList) {
 			LATTICE_LOG_ERROR(Renderer, "Application: the command list could not be created");
+			return;
+		}
+
+		// Before onStartup, for the components the game adds there.
+		_renderer = std::make_unique<renderer::Renderer>(*_device, renderer::RendererDesc{ _swapChain->format(), depthFormat() });
+		_scene.addSystem(*_renderer);
 	}
 
 	Application::~Application()
@@ -55,8 +61,8 @@ namespace lattice::engine {
 
 	int Application::run()
 	{
-		// The list is created last: if it exists, everything before it does.
-		if (!_window || !_commandList)
+		// The renderer is created last: if it exists, everything before it does.
+		if (!_renderer)
 			return 1;
 
 		onStartup();
@@ -95,6 +101,11 @@ namespace lattice::engine {
 	[[nodiscard]] scene::Scene& Application::scene() noexcept
 	{
 		return _scene;
+	}
+
+	renderer::Renderer& Application::renderer() noexcept
+	{
+		return *_renderer;
 	}
 
 	[[nodiscard]] rhi::Device& Application::device() noexcept
@@ -173,11 +184,15 @@ namespace lattice::engine {
 			_nextDropWarning = _time.elapsed + 1.0;
 		}
 
-		for (int step = 0; step < steps; ++step)
+		// The scene only lists what moved in its last update: the renderer reads it each time.
+		for (int step = 0; step < steps; ++step) {
 			_scene.fixedUpdate(_time.fixedDeltaTime);
+			_renderer->updateBoxes(_scene);
+		}
 
 		// 4. Update, once per frame.
 		_scene.update(_time.deltaTime);
+		_renderer->updateBoxes(_scene);
 
 		// 5. Render. Not while minimized: nothing to see, but the game keeps running.
 		//    Nor without a depth buffer, after a resize that failed.
@@ -199,23 +214,23 @@ namespace lattice::engine {
 		// Waits for the GPU to finish the frame that used this slot, two frames ago.
 		_device->beginFrame();
 
-		// The back buffer goes from the screen to drawing, is cleared, then the game draws.
+		// Their size is read every frame: it follows the window when it is resized.
 		const rhi::TextureHandle backBuffer = _swapChain->currentBackBuffer();
-		_commandList->begin();
-		_commandList->barrier(backBuffer, rhi::ResourceState::Present, rhi::ResourceState::RenderTarget);
-		_commandList->clearRenderTarget(backBuffer, _desc.clearColor);
-		// The depth buffer stays in the DepthWrite state: no barrier. Not cleared, the last frame
-		// would hide this one.
-		_commandList->clearDepth(_depthBuffer);
-
-		// The game draws into the whole back buffer. Its size is read every frame: the viewport
-		// follows the window when it is resized.
 		const std::uint32_t width = _swapChain->width();
 		const std::uint32_t height = _swapChain->height();
+
+		// The back buffer goes from the screen to drawing. The depth buffer stays in the DepthWrite
+		// state: no barrier.
+		_commandList->begin();
+		_commandList->barrier(backBuffer, rhi::ResourceState::Present, rhi::ResourceState::RenderTarget);
+
+		// The scene, or the background alone without a camera. Clears both.
+		_renderer->render(*_commandList, { backBuffer, _depthBuffer, width, height, _desc.clearColor }, _time.fixedAlpha);
+
+		// The game draws on top, into the whole back buffer, with the depth of the scene.
 		_commandList->setRenderTarget(backBuffer, _depthBuffer);
 		_commandList->setViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height) });
 		_commandList->setScissor({ 0, 0, width, height });
-
 		onRender(_time.fixedAlpha);
 
 		// Back to the screen, then sent to the GPU and shown at the next refresh.

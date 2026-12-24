@@ -1,7 +1,8 @@
 #pragma once
 
 /// @file
-/// Transform: position, rotation and scale of a node (ADR-0012, section 7).
+/// Transform: position, rotation and scale of a node (ADR-0012, section 7), and its interpolation
+/// between two fixed steps (ADR-0021, section 11).
 
 #include "Math/Matrix.h"
 #include "Math/Quaternion.h"
@@ -68,6 +69,32 @@ namespace lattice::scene {
 
 		/// @}
 
+		/// @name Interpolation (ADR-0021, section 11)
+		///
+		/// An object moved in fixedUpdate only moves 50 times per second: drawn as it is, it jerks. With
+		/// this setting, it is drawn between its last two fixed steps. It is then seen up to one step
+		/// late, and only drawing changes: worldMatrix() stays the real place of the object.
+		/// @{
+
+		/// Off by default. Only for a transform moved in fixedUpdate: a move made in update would be
+		/// seen late too. The children follow, without the setting.
+		void setInterpolated(bool interpolated) noexcept;
+		/// Its own setting.
+		[[nodiscard]] bool isInterpolated() const noexcept { return _interpolated; }
+		/// Its own setting, or the one of a transform above it in the chain.
+		[[nodiscard]] bool isInterpolatedInHierarchy() const noexcept;
+		/// To call with a teleport, before or after the move: the object does not slide to its new
+		/// place. The interpolation starts again at the next fixed step. Node::setParent does it too.
+		void resetInterpolation() noexcept { _hasPrevious = false; }
+
+		/// The world matrix to draw with: worldMatrix() if nothing in the chain is interpolated.
+		/// @param alpha Time::fixedAlpha: 0 for the step before the last one, 1 for the last one.
+		[[nodiscard]] math::Mat4 renderMatrix(float alpha) const;
+		/// worldRotation(), interpolated in the same way: without the scales.
+		[[nodiscard]] math::Quat renderRotation(float alpha) const;
+
+		/// @}
+
 		/// @name Component
 		/// @{
 
@@ -80,7 +107,7 @@ namespace lattice::scene {
 
 	private:
 		friend class Node;	// setParent marks and, with keepWorldTransform, sets the local values
-		friend class Scene;	// updateTransforms reads and clears _changed
+		friend class Scene;	// updateTransforms reads and clears _changed; fixedUpdate calls savePrevious
 
 		// The Transform of the direct parent, or nullptr.
 		[[nodiscard]] const Transform* parentTransform() const noexcept;
@@ -88,6 +115,11 @@ namespace lattice::scene {
 		void markDirty() noexcept;
 		// Marks the transforms of the direct children (the next links of the chain).
 		void markChildrenDirty() noexcept;
+		// Before a fixed step: keeps the local values, for the interpolation.
+		void savePrevious() noexcept;
+		// Whether the local values to draw with are not the current ones.
+		[[nodiscard]] bool isBetweenSteps() const noexcept { return _interpolated && _hasPrevious; }
+
 		// Sets the local values so that the world matrix becomes world (as close as a sheared
 		// matrix allows: the position is exact).
 		void setWorldMatrix(const math::Mat4& world);
@@ -95,6 +127,13 @@ namespace lattice::scene {
 		math::Vec3 _position{ 0.0f, 0.0f, 0.0f };
 		math::Quat _rotation{};
 		math::Vec3 _scale{ 1.0f, 1.0f, 1.0f };
+
+		// The local values before the last fixed step.
+		math::Vec3 _previousPosition{ 0.0f, 0.0f, 0.0f };
+		math::Quat _previousRotation{};
+		math::Vec3 _previousScale{ 1.0f, 1.0f, 1.0f };
+		bool _interpolated = false;
+		bool _hasPrevious = false;	// false until the next fixed step: drawn where it is
 
 		// The cache. Changed by worldMatrix(), which is const: reading does not change the value.
 		mutable math::Mat4 _world{};

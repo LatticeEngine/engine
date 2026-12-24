@@ -1,14 +1,15 @@
-# The test application.
+# The test application: the demo scene of ADR-0021.
 add_executable(lattice_app main.cpp)
 target_link_libraries(lattice_app PRIVATE Lattice::Engine lattice_warnings)
 
-# The cube's shaders, compiled into shaders/ next to lattice_app.exe (ADR-0017).
-lattice_add_shaders(lattice_app FILES
-    Shaders/Cube.vs.hlsl
-    Shaders/Cube.ps.hlsl
+# The shaders of the engine and the surface of the floor, compiled into shaders/ next to
+# lattice_app.exe (ADR-0021, section 5).
+lattice_add_surfaces(lattice_app FILES
+    Surfaces/Floor.surface.hlsl
 )
 
-# The image on the cube, copied into assets/ next to lattice_app.exe (ADR-0020).
+# The images, copied into assets/ next to lattice_app.exe (ADR-0020).
 lattice_add_assets(lattice_app FILES
     Assets/Crate.png
+    Assets/TileNormals.png
 )

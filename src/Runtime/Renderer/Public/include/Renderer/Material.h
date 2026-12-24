@@ -1,0 +1,97 @@
+#pragma once
+
+/// @file
+/// Materials: a surface shader with the values, textures and samplers it reads, set by name (ADR-0021,
+/// section 6).
+
+#include <cstddef>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "Math/Vector.h"
+#include "RHI/Handle.h"
+#include "RHI/Shader.h"
+
+namespace lattice::rhi {
+	class CommandList;
+}
+
+namespace lattice::renderer {
+	struct Surface;
+
+	/// Everything needed to create a material.
+	struct MaterialDesc {
+		std::string_view surface{ "Standard" };	///< "Crate" for Crate.surface.hlsl, compiled by lattice_add_surfaces
+		std::string_view name;					///< shown in the log; optional
+	};
+
+	/// The look of a surface. Made by Renderer::createMaterial, which owns it; many objects can share it.
+	///
+	/// The names are those of the HLSL. A name the surface does not have, or a value of another type,
+	/// logs an error in category Renderer with the names that exist, and changes nothing. The compiler
+	/// removes a texture the shader never uses, or a whole cbuffer: their names then no longer exist.
+	///
+	/// A change is seen at the next frame drawn, on every object that uses the material.
+	class Material {
+	public:
+		/// For the Renderer: every value is 0, every texture and sampler the default one of surface,
+		/// which must outlive the material.
+		Material(const Surface& surface, std::string name);
+
+		/// Its own name, given by MaterialDesc::name.
+		[[nodiscard]] const std::string& name() const noexcept { return _name; }
+		/// The name of its surface.
+		[[nodiscard]] const std::string& surfaceName() const noexcept;
+
+		/// @name Values, textures and samplers
+		/// @{
+
+		/// Sets a member of the cbuffer Material: a float, here.
+		void set(std::string_view name, float value);
+		/// @overload
+		void set(std::string_view name, const math::Vec2& value);
+		/// @overload
+		void set(std::string_view name, const math::Vec3& value);
+		/// @overload
+		void set(std::string_view name, const math::Vec4& value);
+
+		/// Sets a Texture2D. The material does not own it: destroy it after the material, or give
+		/// another one first. A null handle puts back the default one, a white pixel.
+		void setTexture(std::string_view name, rhi::TextureHandle texture);
+		/// Sets a SamplerState. A null handle puts back the default one: linear, repeated, with an
+		/// anisotropy of 8.
+		void setSampler(std::string_view name, rhi::SamplerHandle sampler);
+
+		/// @}
+
+		/// @name Drawing
+		/// @{
+
+		/// The pipeline of its surface, the same for all its materials.
+		[[nodiscard]] rhi::PipelineHandle pipeline() const noexcept;
+		/// Sets the values, the textures and the samplers for the following draws of commandList, whose
+		/// pipeline must be pipeline(). The values are copied: they can change right after.
+		void bind(rhi::CommandList& commandList) const;
+		/// The bytes of the cbuffer Material, as the shader reads them.
+		[[nodiscard]] std::span<const std::byte> values() const noexcept { return _values; }
+
+		/// @}
+
+	private:
+		// Copies a value of this type to its place, or logs why not.
+		void write(std::string_view name, rhi::ShaderValueType type, const void* value);
+
+		const Surface* _surface;
+		std::string _name;
+		std::vector<std::byte> _values;
+		std::vector<rhi::TextureHandle> _textures;	// one per Surface::textures, never null
+		std::vector<rhi::SamplerHandle> _samplers;	// one per Surface::samplers, never null
+	};
+
+	struct MaterialTag;	///< tag of MaterialHandle
+
+	/// A reference to a material of the Renderer: a slot and a generation, like MeshHandle.
+	using MaterialHandle = rhi::Handle<MaterialTag>;
+}

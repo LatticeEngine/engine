@@ -23,6 +23,7 @@
 #include "RHI/Pipeline.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
+#include "Renderer/Camera.h"
 #include "Scene/Component.h"
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
@@ -317,6 +318,28 @@ TEST_F(EngineApplicationDepth, FollowsTheSizeOfTheWindow)
 	EXPECT_EQ(app.drawn[0].width, 320u);
 	EXPECT_GT(app.drawn[4].width, 800u);	// the borders are not part of the image
 	EXPECT_LT(app.drawn[8].width, 401u);
+	expectWholeScreens(app);
+	EXPECT_TRUE(errors.empty());
+	EXPECT_EQ(app.debugMessages, std::vector<std::string>{});
+}
+
+TEST_F(EngineApplicationDepth, OnRenderDrawsOnTopOfTheScene)
+{
+	// With a camera, the scene is drawn into another image first (ADR-0021, section 9): onRender still
+	// gets the back buffer, the depth buffer and the whole window, at every size.
+	DepthApp app(hidden(), 9);
+	app.atFrame = [](DepthApp& self, int frame) {
+		if (frame == 1)
+			self.scene().createNode("camera").addComponent<lattice::renderer::Camera>();
+		if (frame == 3)
+			self.resizeWindow(900, 700);
+		if (frame == 6)
+			self.resizeWindow(400, 300);
+	};
+	ASSERT_EQ(app.run(), 0);
+	ASSERT_EQ(app.drawn.size(), 9u);
+	EXPECT_NE(app.drawn[4].width, app.drawn[0].width);
+	EXPECT_FALSE(app.renderer().sceneTexture().isNull());
 	expectWholeScreens(app);
 	EXPECT_TRUE(errors.empty());
 	EXPECT_EQ(app.debugMessages, std::vector<std::string>{});

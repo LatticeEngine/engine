@@ -1,0 +1,154 @@
+#include "Renderer/Material.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <utility>
+
+#include "Logging/Logger.h"
+#include "RHI/CommandList.h"
+#include "Renderer/Surface.h"
+#include "Renderer/SurfaceConstants.h"
+
+namespace lattice::renderer {
+	namespace {
+		// Copied as bytes into the cbuffer.
+		static_assert(sizeof(math::Vec2) == 8 && sizeof(math::Vec3) == 12 && sizeof(math::Vec4) == 16);
+
+		std::string_view typeName(rhi::ShaderValueType type)
+		{
+			switch (type) {
+			case rhi::ShaderValueType::Other:  return "other";
+			case rhi::ShaderValueType::Float:  return "float";
+			case rhi::ShaderValueType::Float2: return "float2";
+			case rhi::ShaderValueType::Float3: return "float3";
+			case rhi::ShaderValueType::Float4: return "float4";
+			}
+			return "unknown";
+		}
+
+		/// "baseColor (float4), roughness (float)", for the messages.
+		std::string list(const std::vector<rhi::ShaderMember>& values)
+		{
+			std::string text;
+			for (const rhi::ShaderMember& value : values) {
+				if (!text.empty())
+					text += ", ";
+				text += value.name;
+				text += " (";
+				text += typeName(value.type);
+				text += ')';
+			}
+			return text.empty() ? "none" : text;
+		}
+
+		/// "baseColorMap, normalMap", for the messages.
+		std::string list(const std::vector<SurfaceResource>& resources)
+		{
+			std::string text;
+			for (const SurfaceResource& resource : resources) {
+				if (!text.empty())
+					text += ", ";
+				text += resource.name;
+			}
+			return text.empty() ? "none" : text;
+		}
+
+		/// The place of the element called name; the size of the list if there is none.
+		template<typename T>
+		std::size_t find(const std::vector<T>& elements, std::string_view name)
+		{
+			const auto it = std::find_if(elements.begin(), elements.end(), [&](const T& element) { return element.name == name; });
+			return static_cast<std::size_t>(it - elements.begin());
+		}
+	}
+
+	Material::Material(const Surface& surface, std::string name)
+		: _surface(&surface)
+		, _name(std::move(name))
+		, _values(surface.valuesSize)
+		, _textures(surface.textures.size(), surface.defaultTexture)
+		, _samplers(surface.samplers.size(), surface.defaultSampler)
+	{
+	}
+
+	const std::string& Material::surfaceName() const noexcept
+	{
+		return _surface->name;
+	}
+
+	void Material::set(std::string_view name, float value)
+	{
+		write(name, rhi::ShaderValueType::Float, &value);
+	}
+
+	void Material::set(std::string_view name, const math::Vec2& value)
+	{
+		write(name, rhi::ShaderValueType::Float2, &value);
+	}
+
+	void Material::set(std::string_view name, const math::Vec3& value)
+	{
+		write(name, rhi::ShaderValueType::Float3, &value);
+	}
+
+	void Material::set(std::string_view name, const math::Vec4& value)
+	{
+		write(name, rhi::ShaderValueType::Float4, &value);
+	}
+
+	void Material::write(std::string_view name, rhi::ShaderValueType type, const void* value)
+	{
+		const std::size_t index = find(_surface->values, name);
+		if (index == _surface->values.size()) {
+			LATTICE_LOG_ERROR(Renderer, "Material \"{}\": the surface {} has no value {}. Its values: {}",
+				_name, _surface->name, name, list(_surface->values));
+			return;
+		}
+		const rhi::ShaderMember& member = _surface->values[index];
+		if (member.type != type) {
+			LATTICE_LOG_ERROR(Renderer, "Material \"{}\": the value {} of the surface {} is a {}, not a {}. Its values: {}",
+				_name, name, _surface->name, typeName(member.type), typeName(type), list(_surface->values));
+			return;
+		}
+		// Inside the buffer: decodeShaderFile checked it.
+		std::memcpy(_values.data() + member.offset, value, rhi::valueSize(type));
+	}
+
+	void Material::setTexture(std::string_view name, rhi::TextureHandle texture)
+	{
+		const std::size_t index = find(_surface->textures, name);
+		if (index == _surface->textures.size()) {
+			LATTICE_LOG_ERROR(Renderer, "Material \"{}\": the surface {} has no texture {}. Its textures: {}",
+				_name, _surface->name, name, list(_surface->textures));
+			return;
+		}
+		_textures[index] = texture.isNull() ? _surface->defaultTexture : texture;
+	}
+
+	void Material::setSampler(std::string_view name, rhi::SamplerHandle sampler)
+	{
+		const std::size_t index = find(_surface->samplers, name);
+		if (index == _surface->samplers.size()) {
+			LATTICE_LOG_ERROR(Renderer, "Material \"{}\": the surface {} has no sampler {}. Its samplers: {}",
+				_name, _surface->name, name, list(_surface->samplers));
+			return;
+		}
+		_samplers[index] = sampler.isNull() ? _surface->defaultSampler : sampler;
+	}
+
+	rhi::PipelineHandle Material::pipeline() const noexcept
+	{
+		return _surface->pipeline;
+	}
+
+	void Material::bind(rhi::CommandList& commandList) const
+	{
+		if (!_values.empty())
+			commandList.setConstants(kMaterialSlot, _values.data(), static_cast<std::uint32_t>(_values.size()));
+		for (std::size_t i = 0; i < _textures.size(); ++i)
+			commandList.setTexture(_surface->textures[i].slot, _textures[i]);
+		for (std::size_t i = 0; i < _samplers.size(); ++i)
+			commandList.setSampler(_surface->samplers[i].slot, _samplers[i]);
+	}
+}

@@ -1,0 +1,247 @@
+#pragma once
+
+/// @file
+/// Renderer: owns what the objects of a scene are drawn with, and draws them (ADR-0021).
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+#include "Geometry/DynamicBVH.h"
+#include "Geometry/Frustum.h"
+#include "Math/Matrix.h"
+#include "Math/Vector.h"
+#include "RHI/Format.h"
+#include "RHI/Handle.h"
+#include "RHI/Pool.h"
+#include "RHI/Shader.h"
+#include "Renderer/Light.h"
+#include "Renderer/Material.h"
+#include "Renderer/Mesh.h"
+
+namespace lattice::rhi {
+	class CommandList;
+	class Device;
+}
+
+namespace lattice::scene {
+	class Node;
+	class Scene;
+}
+
+namespace lattice::renderer {
+	class Camera;
+	class MeshRenderer;
+	struct FrameConstants;
+	struct LocalLight;
+	struct LocalLightsConstants;
+
+	/// The formats of the images the Renderer draws into.
+	struct RendererDesc {
+		rhi::Format targetFormat{ rhi::Format::RGBA8UnormSrgb };	///< SwapChain::format() for a window
+		rhi::Format depthFormat{ rhi::Format::D32Float };			///< of the depth target; Unknown: drawn without one
+	};
+
+	/// The images render() fills.
+	struct RenderTargets {
+		rhi::TextureHandle color;	///< of format RendererDesc::targetFormat, in the RenderTarget state
+		rhi::TextureHandle depth;	///< of format RendererDesc::depthFormat; null if it is Unknown
+		std::uint32_t width{ 0 };	///< of both, in pixels
+		std::uint32_t height{ 0 };	///< of both, in pixels
+		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };	///< the background, linear
+	};
+
+	/// What the last frame drew.
+	struct RenderStats {
+		std::uint32_t objects{ 0 };			///< enabled MeshRenderers, seen or not
+		std::uint32_t draws{ 0 };			///< objects drawn: the others are out of view, or miss a mesh or a material
+		std::uint32_t pipelineChanges{ 0 };	///< one per surface drawn: objects are sorted
+		std::uint32_t materialChanges{ 0 };	///< one per material drawn
+		std::uint32_t localLights{ 0 };		///< point and spot lights that can reach what is in view
+	};
+
+	/// Owns the meshes and the materials, shared by the objects of a scene and designated by handles,
+	/// and draws the MeshRenderers its Camera sees (ADR-0021).
+	///
+	/// It is a system of the scene: Scene::addSystem gives it to the components, which make themselves
+	/// known. It must outlive the scene. Application does all of this.
+	class Renderer {
+	public:
+		/// Creates its GPU objects with device, which must outlive it.
+		explicit Renderer(rhi::Device& device, const RendererDesc& desc = {});
+		/// Destroys the meshes and the materials that are left.
+		~Renderer();
+
+		Renderer(const Renderer&) = delete;
+		Renderer& operator=(const Renderer&) = delete;
+
+		/// @name Meshes
+		/// @{
+
+		/// Copies data to the GPU and computes its box; data can go afterwards. name is shown by PIX
+		/// and RenderDoc.
+		///
+		/// A null handle on failure, and an error in category Renderer: no vertex or no index, a number
+		/// of indices that is not a multiple of 3, an index past the last vertex, a position that is
+		/// not a finite number, or a buffer the device could not create.
+		[[nodiscard]] MeshHandle createMesh(const MeshData& data, std::string_view name = {});
+		/// Destroys a mesh. Its handles become stale at once; its buffers are released once no frame
+		/// uses them. A null handle is ignored; a stale one logs an error.
+		void destroy(MeshHandle mesh);
+		/// The mesh, or nullptr if the handle is null or stale. Valid until the next createMesh or
+		/// destroy: keep the handle, not the pointer.
+		[[nodiscard]] const Mesh* mesh(MeshHandle handle) const noexcept;
+
+		/// @}
+
+		/// @name Materials
+		/// @{
+
+		/// A material of desc.surface, whose shader is loaded the first time it is asked for. Its values
+		/// are 0, its textures a white pixel, its samplers linear, repeated, with an anisotropy of 8.
+		///
+		/// A null handle on failure; the reason is in the log. The program must have been built with
+		/// lattice_add_surfaces.
+		[[nodiscard]] MaterialHandle createMaterial(const MaterialDesc& desc);
+		/// A material of the Standard surface with usable values: baseColor white, metallic 0,
+		/// roughness 0.5, emissive black. Its textures are baseColorMap, loaded as a colour, and normalMap,
+		/// loaded as linear data, whose green goes up (glTF, Blender, Unity).
+		[[nodiscard]] MaterialHandle createStandardMaterial(std::string_view name = {});
+		/// Destroys a material, not the textures given to it. Its surface stays loaded. A null handle is
+		/// ignored; a stale one logs an error.
+		void destroy(MaterialHandle material);
+		/// The material, or nullptr if the handle is null or stale. Valid until it is destroyed.
+		[[nodiscard]] Material* material(MaterialHandle handle) noexcept;
+		/// @overload
+		[[nodiscard]] const Material* material(MaterialHandle handle) const noexcept;
+
+		/// @}
+
+		/// @name Lighting
+		/// @{
+
+		/// The light that comes from everywhere; the others are the Lights of the scene. None by default.
+		[[nodiscard]] const AmbientLight& ambientLight() const noexcept { return _ambientLight; }
+		/// Takes effect at the next frame drawn.
+		void setAmbientLight(const AmbientLight& light) noexcept { _ambientLight = light; }
+
+		/// @}
+
+		/// @name The frame
+		/// @{
+
+		/// Moves the boxes of the objects that Scene::changedTransforms() lists. That list only holds
+		/// the last update: call it after each fixedUpdate and each update of the scene.
+		void updateBoxes(const scene::Scene& scene);
+		/// Fills targets with what the active camera sees (ADR-0021, section 9). The scene is first
+		/// drawn into sceneTexture(), where its colours can be above 1; the tone mapping then brings
+		/// them back between 0 and 1. The background goes through it too, but not through the exposure.
+		///
+		/// Without a camera, targets are only cleared, and the background is shown as it is.
+		///
+		/// Changes the render target, the viewport and the scissor of commandList: set them again to
+		/// draw on top.
+		/// @param alpha Time::fixedAlpha, the position between the last two fixed steps, for what
+		/// Transform::setInterpolated concerns: objects, camera and lights. 1 is where they are.
+		void render(rhi::CommandList& commandList, const RenderTargets& targets, float alpha = 1.0f);
+		/// The last scene drawn, before the tone mapping: an RGBA16Float render target, in the
+		/// RenderTarget state, of the size of the targets. Null before the first frame with a camera.
+		[[nodiscard]] rhi::TextureHandle sceneTexture() const noexcept { return _sceneTexture; }
+		/// The camera used by render(): the one with the highest priority, or nullptr.
+		[[nodiscard]] const Camera* activeCamera() const noexcept;
+		/// What the last render() did.
+		[[nodiscard]] const RenderStats& stats() const noexcept { return _stats; }
+
+		/// @}
+
+	private:
+		// They add and remove themselves when they are enabled and disabled.
+		friend class Camera;
+		friend class Light;
+		friend class MeshRenderer;
+		void add(Camera& camera);
+		void remove(Camera& camera);
+		void add(Light& light);
+		void remove(Light& light);
+		void add(MeshRenderer& object);
+		void remove(MeshRenderer& object);
+		// Puts the box of the object where it is now, and where it was at the previous step if it is
+		// interpolated; out of the tree if it has no mesh.
+		void updateBox(MeshRenderer& object);
+		// Logs, once per object, that its mesh or its material was destroyed. A null handle is not an
+		// error.
+		void reportMissing(MeshRenderer& object);
+
+		// Gives _sceneTexture the size of targets. false if it, or the pipeline of the tone mapping,
+		// cannot be created: the reason is logged once, not at each frame.
+		bool prepareScene(const RenderTargets& targets);
+		bool createToneMapping();
+		// The ambient light, and the strongest directional ones.
+		void fillLights(FrameConstants& frame, float alpha);
+		// The objects camera sees, into the target that is set.
+		void drawObjects(rhi::CommandList& commandList, const Camera& camera, float aspect, float alpha);
+
+		// An object of the frame, and what it is sorted by.
+		struct Draw {
+			std::uint32_t pipeline;
+			std::uint32_t material;
+			float distance;		// from the camera to the centre of its box, squared
+			MeshRenderer* object;
+			std::uint32_t lights;	// its place in _objectLights
+		};
+
+		// The point and spot lights of an object of the frame, the strongest first.
+		struct ObjectLights {
+			std::array<std::uint32_t, Light::kMaxLocal> index{};	// in _localLights
+			std::array<float, Light::kMaxLocal> strength{};
+			std::uint32_t count = 0;
+		};
+		// The point and spot lights that reach frustum, in _localLights.
+		void collectLocalLights(const geometry::Frustum& frustum, float exposure, float alpha);
+		// Gives each object of _draws its strongest lights. Before they are sorted.
+		void assignLights();
+		// Adds light to an object, in place of a weaker one if it has kMaxLocal of them.
+		static void keepStrongest(ObjectLights& lights, std::uint32_t light, float strength);
+		LocalLightsConstants lightsOf(const ObjectLights& lights) const;
+		// The objects in view that can be drawn, in _draws, in order.
+		void collectDraws(const geometry::Frustum& frustum, const math::Vec3& eye);
+
+		void releaseBuffers(const Mesh& mesh);
+		// The surface called name, loaded if it is not yet; nullptr if it cannot be.
+		const Surface* surface(std::string_view name);
+		// What every surface needs: the vertex shader, the default texture and sampler. Once.
+		bool createSurfaceResources();
+
+		rhi::Device& _device;
+		RendererDesc _desc;
+		rhi::Pool<MeshTag, Mesh> _meshes;
+
+		std::optional<rhi::ShaderBytecode> _surfaceVertexShader;
+		rhi::TextureHandle _whiteTexture;
+		rhi::SamplerHandle _defaultSampler;
+		std::vector<std::unique_ptr<Surface>> _surfaces;	// a few: searched by name. Before _materials, which point to them
+		rhi::Pool<MaterialTag, std::unique_ptr<Material>> _materials;	// unique_ptr: a Material never moves
+
+		std::vector<Camera*> _cameras;		// enabled, in the order they were
+		std::vector<Light*> _lights;		// enabled, in the order they were
+		std::vector<const Light*> _directionalLights;	// of the frame; kept to avoid an allocation
+		bool _tooManyLightsLogged = false;
+		AmbientLight _ambientLight;
+		std::unordered_multimap<const scene::Node*, MeshRenderer*> _objects;	// enabled; found by node when one moves
+		geometry::DynamicBVH _tree;			// their boxes in the world; the user data is the MeshRenderer*
+		std::vector<Draw> _draws;			// kept to avoid an allocation per frame
+		std::vector<LocalLight> _localLights;	// of the frame, like the next one
+		std::vector<ObjectLights> _objectLights;
+		RenderStats _stats;
+
+		rhi::PipelineHandle _toneMapping;
+		bool _toneMappingFailed = false;	// not tried again
+		rhi::TextureHandle _sceneTexture;	// null as well if its creation failed at this size
+		std::uint32_t _sceneWidth = 0;
+		std::uint32_t _sceneHeight = 0;
+	};
+}

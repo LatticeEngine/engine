@@ -195,6 +195,14 @@ namespace lattice::scene {
 
 	void Scene::fixedUpdate(float fixedDeltaTime)
 	{
+		// Where the interpolated objects are, before anything moves them (ADR-0021, section 11). Inactive
+		// nodes included: they then do not slide when they come back.
+		collectNodes(_passNodes, false);
+		for (Node* node : _passNodes)
+			if (node->_transform != nullptr && node->_transform->_interpolated)
+				node->_transform->savePrevious();
+		_passNodes.clear();
+
 		runFrame(Pass::FixedUpdate, fixedDeltaTime);
 	}
 

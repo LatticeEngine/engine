@@ -1,0 +1,139 @@
+// What comes before the code of a surface (ADR-0021, section 5): the constants of the engine and the
+// types a surface uses. lattice_add_surfaces compiles this file, then <Name>.surface.hlsl, then
+// SurfaceAfter.hlsli, as one pixel shader. LatticeSurface.vs.hlsl includes it too.
+//
+// Slots: b3, t0 to t7 and s0 to s3 belong to the surface, all the others to the engine. The build
+// refuses a surface that reads an engine slot: there, only names starting with Lattice are allowed.
+#ifndef LATTICE_SURFACE_BEFORE_HLSLI
+#define LATTICE_SURFACE_BEFORE_HLSLI
+
+// The same bytes as in Private/include/Renderer/SurfaceConstants.h.
+
+struct LatticeDirectionalLight
+{
+    float3 toLight;       // of length 1
+    float  padding0;
+    float3 illuminance;   // on a surface facing it, in lux, times the exposure
+    float  padding1;
+};
+
+// Once per frame.
+cbuffer LatticeFrame : register(b0)
+{
+    float4x4 latticeViewProjection;
+    float3   latticeEye;             // where the camera is, in the world
+    float    latticeExposure;        // what light is multiplied by, from the EV100 of the camera
+    float3   latticeAmbientSky;      // in lux, times the exposure
+    uint     latticeDirectionalLightCount;
+    float3   latticeAmbientGround;   // in lux, times the exposure
+    float    latticePadding;
+    LatticeDirectionalLight latticeDirectionalLights[4];
+};
+
+// Once per object.
+cbuffer LatticeObject : register(b1)
+{
+    float4x4 latticeWorld;
+    float4x4 latticeNormalMatrix;   // turns normals: the inverse transpose of latticeWorld, up to a factor
+};
+
+// A point light, or a spot.
+struct LatticeLocalLight
+{
+    float3 position;
+    float  inverseSquareRange;
+    float3 intensity;     // in candelas, times the exposure
+    float  coneScale;     // with coneOffset, 1 inside the inner cone and 0 outside the outer one
+    float3 toLight;       // against the direction of a spot, of length 1
+    float  coneOffset;
+};
+
+// Once per object: the lights that give it the most light.
+cbuffer LatticeLocalLights : register(b2)
+{
+    LatticeLocalLight latticeLocalLights[8];
+    uint latticeLocalLightCount;
+};
+
+// From the vertex shader to the pixel shader. SV_Position comes last: a pixel shader may leave it out.
+struct LatticeInterpolants
+{
+    float3 worldPosition : WORLDPOSITION;
+    float3 normal        : NORMAL;
+    float2 uv            : TEXCOORD;
+    float4 position      : SV_Position;
+};
+
+// What a surface knows about the point to colour.
+struct SurfaceInput
+{
+    float3 worldPosition;   // in metres
+    float3 normal;          // of the mesh, in the world, of length 1
+    float2 uv;              // where in the image: (0, 0) is its top left corner
+};
+
+// What a surface describes: the material at this point, not its lighting.
+struct Surface
+{
+    float3 baseColor;   // linear: the diffuse colour, or the reflection of a metal
+    float  metallic;    // 0: not a metal, 1: a metal
+    float  roughness;   // 0: a mirror, 1: rough
+    float3 normal;      // in the world, of length 1
+    float3 emissive;    // light the surface gives out, in cd/m2: about 100 for a screen, 10000 for a lamp
+    float  occlusion;   // how much ambient light reaches this point: 1 is all of it
+};
+
+// A white, non-metallic, half rough surface with the normal of the mesh. Start from it: what is added
+// to Surface later then keeps a good value.
+Surface defaultSurface(SurfaceInput input)
+{
+    Surface result;
+    result.baseColor = float3(1.0, 1.0, 1.0);
+    result.metallic  = 0.0;
+    result.roughness = 0.5;
+    result.normal    = input.normal;
+    result.emissive  = float3(0.0, 0.0, 0.0);
+    result.occlusion = 1.0;
+    return result;
+}
+
+// The normal, in the world, given by a pixel of a normal map:
+//
+//     result.normal = normalFromMap(input, normalMap.Sample(surfaceSampler, input.uv).rgb);
+//
+// The map is loaded as linear data. Its red leans the normal to the right of the image and its green to
+// the top, as for glTF, Blender and Unity; the green of a map made for Unreal or DirectX is upside down.
+// Without a map, the default texture is white, which is not a normal: the one of the mesh is kept.
+//
+// The vertices hold no tangent (ADR-0021, section 8): the directions of the image on the surface come
+// from how the position and the coordinates change from one pixel to the next. After Morten Mikkelsen,
+// "Bump Mapping Unparametrized Surfaces on the GPU" (2010).
+float3 normalFromMap(SurfaceInput input, float3 texel)
+{
+    const float3 positionX = ddx(input.worldPosition);
+    const float3 positionY = ddy(input.worldPosition);
+    const float2 uvX = ddx(input.uv);
+    const float2 uvY = ddy(input.uv);
+
+    // The directions in which u and v grow the fastest along the surface. The sign makes them right
+    // for a mirrored image as well.
+    const float3 acrossY = cross(positionY, input.normal);
+    const float3 acrossX = cross(input.normal, positionX);
+    const float side = dot(positionX, acrossY) < 0.0 ? -1.0 : 1.0;
+    const float3 alongU = (acrossY * uvX.x + acrossX * uvY.x) * side;
+    const float3 alongV = (acrossY * uvX.y + acrossX * uvY.y) * side;
+    const float squareU = dot(alongU, alongU);
+    const float squareV = dot(alongV, alongV);
+
+    // A mesh without coordinates has no directions either.
+    if (all(texel > 0.999) || squareU == 0.0 || squareV == 0.0)
+        return input.normal;
+
+    // From [0, 1] to [-1, 1], with 128 out of 255 as an exact 0: a flat map then changes nothing.
+    const float3 leaning = texel * (255.0 / 127.0) - 128.0 / 127.0;
+    return normalize(alongU * rsqrt(squareU) * leaning.x
+        - alongV * rsqrt(squareV) * leaning.y   // v goes down in the image
+        + input.normal * leaning.z);
+}
+
+#endif
