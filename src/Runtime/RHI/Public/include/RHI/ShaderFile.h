@@ -1,8 +1,8 @@
 #pragma once
 
 /// @file
-/// The .shader container (ADR-0018, section 4; ADR-0020, section 8): a header, the bindings found by reflection, then
-/// the bytecode. Written by lattice_shader_tool at build time, read by loadShader.
+/// The .shader container (ADR-0018, section 4; ADR-0020, section 8; ADR-0021, section 6): a header, the
+/// bindings found by reflection with their names, then the bytecode. Written by lattice_shader_tool at build time, read by loadShader.
 ///
 /// Layout, little-endian, written field by field (never a memcpy of a struct, whose padding and
 /// byte order depend on the compiler and the machine):
@@ -10,8 +10,11 @@
 /// | Part     | Fields                                                                     | Bytes |
 /// |----------|----------------------------------------------------------------------------|-------|
 /// | Header   | magic "LTSH", version (u32), stage (u8), format (u8), binding count (u16), bytecode size (u32) | 16 |
-/// | Bindings | per binding: kind (u8), slot (u8), reserved (u16, 0), size (u32)            | 8 each |
+/// | Bindings | per binding: kind (u8), slot (u8), member count (u16), size (u32), name, then its members | 10 each, plus the name and the members |
+/// | Members  | per member: type (u8), offset (u32), name                                  | 7 each, plus the name |
 /// | Bytecode | the backend's bytecode, unchanged                                          | bytecode size |
+///
+/// A name is its length in bytes (u16, counted above), then its characters, without a final zero.
 
 #include <array>
 #include <cstddef>
@@ -33,7 +36,7 @@ namespace lattice::rhi {
 	inline constexpr std::array<char, 4> kShaderFileMagic{'L', 'T', 'S', 'H'};
 
 	/// The layout version. Raised at every change of the layout: an older file is refused.
-	inline constexpr std::uint32_t kShaderFileVersion = 2;
+	inline constexpr std::uint32_t kShaderFileVersion = 3;
 
 	/// Constant buffer slots a shader may use: registers b0 to b7.
 	inline constexpr std::uint32_t kMaxConstantBufferSlots = 8;
@@ -70,6 +73,7 @@ namespace lattice::rhi {
 	/// Reads a .shader file from its bytes. Returns nothing, and logs an error naming sourceName
 	/// in category Renderer, if the file is not a valid .shader file of the expected format: wrong
 	/// magic, unknown version, unknown stage, format or binding kind, a slot past the last one of its
-	/// kind, the same slot of a kind twice, or a size that does not match the parts.
+	/// kind, the same slot of a kind twice, a member of an unknown type or outside its buffer, or a
+	/// size that does not match the parts.
 	[[nodiscard]] std::optional<ShaderBytecode> decodeShaderFile(std::span<const std::byte> bytes, ShaderFormat expected, std::string_view sourceName);
 }

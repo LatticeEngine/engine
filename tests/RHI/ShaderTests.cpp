@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,7 +16,7 @@
 #include "RHI/Shader.h"
 #include "RHI/ShaderFile.h"
 
-// ADR-0017, section 5, and ADR-0018, section 4: rhi::loadShader. The build compiles
+// ADR-0017, section 5, ADR-0018, section 4, and ADR-0021, section 6: rhi::loadShader. The build compiles
 // tests/Shaders/*.hlsl into .shader files in shaders/ next to lattice_tests.exe
 // (lattice_add_shaders in tests/CMakeLists.txt). No GPU is needed: loading only reads files.
 
@@ -29,6 +30,7 @@ namespace {
 	using lattice::rhi::ShaderBytecode;
 	using lattice::rhi::ShaderFormat;
 	using lattice::rhi::ShaderStage;
+	using lattice::rhi::ShaderValueType;
 	using lattice::rhi::encodeShaderFile;
 	using lattice::rhi::loadShader;
 
@@ -199,6 +201,53 @@ TEST_F(LoadShader, TexturesAndSamplersAreBindings)
 	EXPECT_EQ(count(ShaderBindingKind::Texture, 15, 0), 1);
 	EXPECT_EQ(count(ShaderBindingKind::Sampler, 0, 0), 1);
 	EXPECT_EQ(count(ShaderBindingKind::Sampler, 7, 0), 1);
+	EXPECT_TRUE(errors.empty());
+}
+
+TEST_F(LoadShader, NamesComeFromTheHlsl)
+{
+	const std::optional shader = loadShader(Backend::D3D12, "Textured", ShaderStage::Pixel);
+	ASSERT_TRUE(shader.has_value());
+	const auto nameOf = [&](ShaderBindingKind kind, std::uint8_t slot) -> std::string {
+		for (const ShaderBinding& binding : shader->bindings)
+			if (binding.kind == kind && binding.slot == slot)
+				return binding.name;
+		return "none";
+	};
+	EXPECT_EQ(nameOf(ShaderBindingKind::ConstantBuffer, 0), "Material");
+	EXPECT_EQ(nameOf(ShaderBindingKind::Texture, 0), "first");
+	EXPECT_EQ(nameOf(ShaderBindingKind::Texture, 15), "last");
+	EXPECT_EQ(nameOf(ShaderBindingKind::Sampler, 0), "smooth");
+	EXPECT_EQ(nameOf(ShaderBindingKind::Sampler, 7), "sharp");
+}
+
+TEST_F(LoadShader, MembersHaveTheirNameTypeAndOffset)
+{
+	const std::optional shader = loadShader(Backend::D3D12, "Members", ShaderStage::Pixel);
+	ASSERT_TRUE(shader.has_value());
+	ASSERT_EQ(shader->bindings.size(), 1u);
+	const ShaderBinding& buffer = shader->bindings[0];
+	EXPECT_EQ(buffer.name, "Values");
+	EXPECT_EQ(buffer.size, 160u);
+
+	struct Expected { const char* name; ShaderValueType type; std::uint32_t offset; };
+	const Expected expected[] = {
+		{ "one", ShaderValueType::Float, 0 },
+		{ "three", ShaderValueType::Float3, 4 },
+		{ "two", ShaderValueType::Float2, 16 },
+		{ "neverRead", ShaderValueType::Float, 24 },
+		{ "four", ShaderValueType::Float4, 32 },	// a value never crosses 16 bytes
+		{ "matrix4", ShaderValueType::Other, 48 },
+		{ "array", ShaderValueType::Other, 112 },
+		{ "integer", ShaderValueType::Other, 132 },	// after the last float of the array
+		{ "structure", ShaderValueType::Other, 144 },
+	};
+	ASSERT_EQ(buffer.members.size(), std::size(expected));
+	for (std::size_t i = 0; i < std::size(expected); ++i) {
+		EXPECT_EQ(buffer.members[i].name, expected[i].name);
+		EXPECT_EQ(buffer.members[i].type, expected[i].type) << expected[i].name;
+		EXPECT_EQ(buffer.members[i].offset, expected[i].offset) << expected[i].name;
+	}
 	EXPECT_TRUE(errors.empty());
 }
 

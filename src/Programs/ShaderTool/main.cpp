@@ -1,6 +1,6 @@
 /// @file
 /// lattice_shader_tool (ADR-0018, section 4): reads a .dxil compiled by DXC, finds the resources
-/// it reads by reflection, and writes the .shader container that loadShader reads.
+/// it reads and their names by reflection, and writes the .shader container that loadShader reads.
 ///
 ///     lattice_shader_tool --dxc-dir <folder of dxc.exe> --stage vs|ps|cs
 ///                         --input <file.dxil> --output <file.shader> [--source <file.hlsl>]
@@ -41,7 +41,9 @@ namespace {
 	using lattice::rhi::ShaderBindingKind;
 	using lattice::rhi::ShaderBytecode;
 	using lattice::rhi::ShaderFormat;
+	using lattice::rhi::ShaderMember;
 	using lattice::rhi::ShaderStage;
+	using lattice::rhi::ShaderValueType;
 	using lattice::rhi::maxSlots;
 	using lattice::rhi::registerLetter;
 	using Microsoft::WRL::ComPtr;
@@ -224,6 +226,70 @@ namespace {
 		}
 	}
 
+	/// The constant buffer that holds the values of a material: each one is set by its name, so only
+	/// the types a material can set are allowed in it (ADR-0021, section 6).
+	constexpr std::string_view kMaterialBuffer = "Material";
+
+	/// The type of a member of a constant buffer: float to float4, or Other.
+	ShaderValueType valueType(const D3D12_SHADER_TYPE_DESC& type)
+	{
+		const bool isFloats = type.Type == D3D_SVT_FLOAT && type.Elements == 0	// 0: not an array
+			&& (type.Class == D3D_SVC_SCALAR || type.Class == D3D_SVC_VECTOR);
+		if (!isFloats) {
+			return ShaderValueType::Other;
+		}
+		switch (type.Columns) {
+		case 1: return ShaderValueType::Float;
+		case 2: return ShaderValueType::Float2;
+		case 3: return ShaderValueType::Float3;
+		case 4: return ShaderValueType::Float4;
+		default: return ShaderValueType::Other;
+		}
+	}
+
+	/// Fills the size and the members of a constant buffer. Prints an error and returns false if the
+	/// reflection cannot be read, or for a type a material cannot set.
+	bool collectMembers(ID3D12ShaderReflection* reflection, ShaderBinding& binding, const std::filesystem::path& input)
+	{
+		char message[256];
+
+		// Owned by the reflection, like the variables and types below: not COM references to release.
+		ID3D12ShaderReflectionConstantBuffer* buffer = reflection->GetConstantBufferByName(binding.name.c_str());
+		D3D12_SHADER_BUFFER_DESC bufferDesc{};
+		HRESULT hr = buffer->GetDesc(&bufferDesc);
+		if (FAILED(hr)) {
+			std::snprintf(message, sizeof(message), "could not read the size of %s", binding.name.c_str());
+			printError(input, message, hr);
+			return false;
+		}
+		binding.size = bufferDesc.Size;
+
+		for (UINT i = 0; i < bufferDesc.Variables; ++i) {
+			ID3D12ShaderReflectionVariable* variable = buffer->GetVariableByIndex(i);
+			D3D12_SHADER_VARIABLE_DESC variableDesc{};
+			D3D12_SHADER_TYPE_DESC typeDesc{};
+			hr = variable->GetDesc(&variableDesc);
+			if (SUCCEEDED(hr)) {
+				hr = variable->GetType()->GetDesc(&typeDesc);
+			}
+			if (FAILED(hr)) {
+				std::snprintf(message, sizeof(message), "could not read member %u of %s", i, binding.name.c_str());
+				printError(input, message, hr);
+				return false;
+			}
+
+			const ShaderValueType type = valueType(typeDesc);
+			if (type == ShaderValueType::Other && binding.name == kMaterialBuffer) {
+				std::snprintf(message, sizeof(message),
+					"%s, in cbuffer Material, must be a float, float2, float3 or float4 (ADR-0021)", variableDesc.Name);
+				printError(input, message);
+				return false;
+			}
+			binding.members.push_back(ShaderMember{variableDesc.Name, type, variableDesc.StartOffset});
+		}
+		return true;
+	}
+
 	/// The resources the shader reads, as bindings. Prints an error naming the resource, and returns
 	/// nothing, for anything the engine cannot bind (ADR-0018, section 4; ADR-0020, section 8).
 	std::optional<std::vector<ShaderBinding>> collectBindings(ID3D12ShaderReflection* reflection, const std::filesystem::path& input)
@@ -272,22 +338,12 @@ namespace {
 				return std::nullopt;
 			}
 
-			// Only a constant buffer has a size.
-			std::uint32_t size = 0;
-			if (*kind == ShaderBindingKind::ConstantBuffer) {
-				// Owned by the reflection: not a COM reference to release.
-				ID3D12ShaderReflectionConstantBuffer* buffer = reflection->GetConstantBufferByName(bind.Name);
-				D3D12_SHADER_BUFFER_DESC bufferDesc{};
-				hr = buffer->GetDesc(&bufferDesc);
-				if (FAILED(hr)) {
-					std::snprintf(message, sizeof(message), "could not read the size of %s", bind.Name);
-					printError(input, message, hr);
-					return std::nullopt;
-				}
-				size = bufferDesc.Size;
+			// Only a constant buffer has a size and members.
+			ShaderBinding binding{*kind, static_cast<std::uint8_t>(bind.BindPoint), 0, bind.Name, {}};
+			if (*kind == ShaderBindingKind::ConstantBuffer && !collectMembers(reflection, binding, input)) {
+				return std::nullopt;
 			}
-
-			bindings.push_back(ShaderBinding{*kind, static_cast<std::uint8_t>(bind.BindPoint), size});
+			bindings.push_back(std::move(binding));
 		}
 		return bindings;
 	}

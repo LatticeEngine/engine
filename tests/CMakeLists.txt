@@ -103,6 +103,7 @@ lattice_add_shaders(lattice_tests FILES
     Shaders/Constants.ps.hlsl
     Shaders/FullScreen.vs.hlsl
     Shaders/Bright.ps.hlsl
+    Shaders/Members.ps.hlsl
     Shaders/Textured.ps.hlsl
     Shaders/Sampling.vs.hlsl
     Shaders/Sampling.ps.hlsl
