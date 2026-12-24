@@ -28,6 +28,7 @@ namespace lattice::d3d12 {
 			case rhi::ResourceState::Common:		return D3D12_RESOURCE_STATE_COMMON;
 			case rhi::ResourceState::DepthWrite:	return D3D12_RESOURCE_STATE_DEPTH_WRITE;
 			case rhi::ResourceState::CopySource:	return D3D12_RESOURCE_STATE_COPY_SOURCE;
+			case rhi::ResourceState::ShaderRead:	return D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
 			}
 			return D3D12_RESOURCE_STATE_COMMON;
 		}
@@ -99,6 +100,8 @@ namespace lattice::d3d12 {
 		_samplersRead = 0;
 		_indexCount = 0;
 		_readbacks.clear();
+		_targetFormat = rhi::Format::Unknown;
+		_pipelineTargetFormat = rhi::Format::Unknown;
 		_depthFormat = rhi::Format::Unknown;
 		_pipelineDepthFormat = rhi::Format::Unknown;
 
@@ -198,6 +201,7 @@ namespace lattice::d3d12 {
 		}
 
 		_list->OMSetRenderTargets(1, &resource->rtv, FALSE, depthResource ? &depthResource->dsv : nullptr);
+		_targetFormat = resource->format;
 		_depthFormat = depthResource ? depthResource->format : rhi::Format::Unknown;
 	}
 
@@ -263,6 +267,7 @@ namespace lattice::d3d12 {
 		_hasPipeline = true;
 		_pipelineSlots = pipeline->constantSlots;
 		_pipelineSizes = pipeline->constantSizes;
+		_pipelineTargetFormat = pipeline->renderTargetFormat;
 		_pipelineDepthFormat = pipeline->depthFormat;
 		_list->SetPipelineState(pipeline->pipelineState.Get());
 		_list->IASetPrimitiveTopology(pipeline->topology);
@@ -304,7 +309,7 @@ namespace lattice::d3d12 {
 		const Texture* texture = _device->texture(handle);
 		if (texture == nullptr || texture->srv.ptr == 0)
 		{
-			LATTICE_LOG_ERROR(Renderer, "Set at slot t{} of a texture that is {}", slot, texture == nullptr ? "null or destroyed" : "not created with TextureUsage::Sampled");
+			LATTICE_LOG_ERROR(Renderer, "Set at slot t{} of a texture that is {}", slot, texture == nullptr ? "null or destroyed" : "a depth target or a back buffer, which shaders cannot read");
 			return;
 		}
 
@@ -389,7 +394,14 @@ namespace lattice::d3d12 {
 			return false;
 		}
 
-		// Undefined in D3D12, and only the debug layer would say it.
+		// Undefined in D3D12, and only the debug layer would say it: the same goes for the depth below.
+		if (_pipelineTargetFormat != _targetFormat)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Draw skipped: {}", _targetFormat == rhi::Format::Unknown
+				? "no render target is set"
+				: "the pipeline has another renderTargetFormat than the render target");
+			return false;
+		}
 		if (_pipelineDepthFormat != _depthFormat)
 		{
 			LATTICE_LOG_ERROR(Renderer, "Draw skipped: {}", _depthFormat == rhi::Format::Unknown
@@ -520,9 +532,9 @@ namespace lattice::d3d12 {
 			LATTICE_LOG_ERROR(Renderer, "Read of a null or destroyed texture (slot {}, generation {})", handle.index, handle.generation);
 			return {};
 		}
-		if (texture->format != rhi::Format::RGBA8Unorm && texture->format != rhi::Format::RGBA8UnormSrgb)
+		if (texture->format != rhi::Format::RGBA8Unorm && texture->format != rhi::Format::RGBA8UnormSrgb && texture->format != rhi::Format::RGBA16Float)
 		{
-			LATTICE_LOG_ERROR(Renderer, "Read of a texture whose format is not RGBA8 (slot {})", handle.index);
+			LATTICE_LOG_ERROR(Renderer, "Read of a texture whose format is neither RGBA8 nor RGBA16Float (slot {})", handle.index);
 			return {};
 		}
 
@@ -571,20 +583,22 @@ namespace lattice::d3d12 {
 		destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
 		destination.PlacedFootprint = footprint;
 
-		// Shaders read a sampled texture: it leaves their state for the time of the copy.
+		// A sampled texture is always in the state shaders need: it leaves it for the time of the copy.
+		// The state of a render target changes: the caller puts it in CopySource.
+		const bool isSampled = texture->srv.ptr != 0 && texture->rtv.ptr == 0;
 		D3D12_RESOURCE_BARRIER barrier{};
 		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 		barrier.Transition.pResource = texture->resource.Get();
 		barrier.Transition.Subresource = level;
 		barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
 		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
-		if (texture->srv.ptr != 0)
+		if (isSampled)
 			_list->ResourceBarrier(1, &barrier);
 
 		_list->CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
 
 		std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
-		if (texture->srv.ptr != 0)
+		if (isSampled)
 			_list->ResourceBarrier(1, &barrier);
 
 		readback.format = texture->format;

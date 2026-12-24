@@ -24,6 +24,7 @@ add_executable(lattice_tests
     D3D12RHI/DrawTests.cpp
     D3D12RHI/PipelineTests.cpp
     D3D12RHI/ReadbackTests.cpp
+    D3D12RHI/RenderTargetTests.cpp
     D3D12RHI/RootSignatureTests.cpp
     D3D12RHI/SampledTextureTests.cpp
     D3D12RHI/SamplerTests.cpp
@@ -100,6 +101,8 @@ lattice_add_shaders(lattice_tests FILES
     Shaders/Test.ps.hlsl
     Shaders/Constants.vs.hlsl
     Shaders/Constants.ps.hlsl
+    Shaders/FullScreen.vs.hlsl
+    Shaders/Bright.ps.hlsl
     Shaders/Textured.ps.hlsl
     Shaders/Sampling.vs.hlsl
     Shaders/Sampling.ps.hlsl

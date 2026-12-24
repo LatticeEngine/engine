@@ -629,9 +629,9 @@ TEST_F(D3D12TextureBinding, RefusesWhatIsNotASampledTexture)
 	frame([&] { list->setTexture(0, {}); });
 	EXPECT_NE(takeError().find("null or destroyed"), std::string::npos);
 	frame([&] { list->setTexture(1, depth); });
-	EXPECT_NE(takeError().find("TextureUsage::Sampled"), std::string::npos);
+	EXPECT_NE(takeError().find("shaders cannot read"), std::string::npos);
 	frame([&] { list->setTexture(2, swapChain->currentBackBuffer()); });
-	EXPECT_NE(takeError().find("TextureUsage::Sampled"), std::string::npos);
+	EXPECT_NE(takeError().find("shaders cannot read"), std::string::npos);
 	frame([&] { list->setSampler(0, {}); });
 	EXPECT_NE(takeError().find("null sampler"), std::string::npos);
 }
