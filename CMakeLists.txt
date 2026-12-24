@@ -14,6 +14,12 @@ option(LATTICE_BUILD_TESTS "Build Lattice unit tests" ON)
 option(LATTICE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(LATTICE_BUILD_DOCUMENTATION "Build the documentation (requires Doxygen and Graphviz)" OFF)
 
+# Visual Studio builds the files of one project one by one unless /MP is given: one compiler process
+# per core, GoogleTest included. Ninja already runs one process per file and does not need it.
+if(MSVC AND CMAKE_GENERATOR MATCHES "Visual Studio")
+    add_compile_options(/MP)
+endif()
+
 # Shared compiler warnings, applied to every Lattice target.
 add_library(lattice_warnings INTERFACE)
 if(MSVC)
