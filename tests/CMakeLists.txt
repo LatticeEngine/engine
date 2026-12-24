@@ -74,6 +74,7 @@ add_executable(lattice_tests
     RHI/ShaderFileTests.cpp
     Scene/ComponentTests.cpp
     Scene/SceneTests.cpp
+    Scene/SystemTests.cpp
     Scene/TransformTests.cpp
     Scene/UpdateTests.cpp
 )

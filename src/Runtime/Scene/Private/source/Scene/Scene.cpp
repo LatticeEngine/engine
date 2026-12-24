@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "LatticeAssert.h"
+#include "Logging/Logger.h"
 #include "Scene/Transform.h"
 
 namespace lattice::scene {
@@ -273,6 +274,25 @@ namespace lattice::scene {
 				_changedTransforms.push_back(transform);
 		}
 		_passNodes.clear();
+	}
+
+	// ---- Systems -------------------------------------------------------------------------------
+
+	void Scene::registerSystem(std::type_index type, void* system)
+	{
+		if (findSystem(type) != nullptr) {
+			LATTICE_LOG_ERROR(Core, "addSystem: the scene already has a system of type {}, the first one stays", type.name());
+			return;
+		}
+		_systems.push_back(System{ type, system });
+	}
+
+	void* Scene::findSystem(std::type_index type) const noexcept
+	{
+		for (const System& system : _systems)
+			if (system.type == type)
+				return system.pointer;
+		return nullptr;
 	}
 
 	// ---- Inspection ----------------------------------------------------------------------------
