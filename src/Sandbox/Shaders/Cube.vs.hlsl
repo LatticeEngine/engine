@@ -18,20 +18,20 @@ cbuffer Object : register(b1)
     float4x4 world;
 };
 
-// One vertex, as it is laid out in the vertex buffer. The semantics (POSITION, COLOR) are the
+// One vertex, as it is laid out in the vertex buffer. The semantics (POSITION, TEXCOORD) are the
 // names the C++ input layout gives to the same fields.
 struct VertexInput
 {
     float3 position : POSITION;
-    float3 color    : COLOR;
+    float2 uv       : TEXCOORD;
 };
 
-// What the rasterizer receives. SV_Position is the clip-space position the GPU draws at; color is
+// What the rasterizer receives. SV_Position is the clip-space position the GPU draws at; uv is
 // interpolated across the triangle and handed to the pixel shader.
 struct VertexOutput
 {
     float4 position : SV_Position;
-    float3 color    : COLOR;
+    float2 uv       : TEXCOORD;
 };
 
 VertexOutput main(VertexInput input)
@@ -39,6 +39,6 @@ VertexOutput main(VertexInput input)
     VertexOutput output;
     float4 worldPosition = mul(world, float4(input.position, 1.0)); // w = 1: a point, not a direction
     output.position = mul(viewProjection, worldPosition);
-    output.color    = input.color;
+    output.uv       = input.uv;
     return output;
 }

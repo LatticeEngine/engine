@@ -7,3 +7,8 @@ lattice_add_shaders(lattice_app FILES
     Shaders/Cube.vs.hlsl
     Shaders/Cube.ps.hlsl
 )
+
+# The image on the cube, copied into assets/ next to lattice_app.exe (ADR-0020).
+lattice_add_assets(lattice_app FILES
+    Assets/Crate.png
+)

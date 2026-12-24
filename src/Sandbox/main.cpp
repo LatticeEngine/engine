@@ -3,17 +3,22 @@
 #include <cstdint>
 #include <format>
 #include <numbers>
+#include <optional>
 #include <variant>
 
 #include "Engine/Application.h"
+#include "Engine/ImageTexture.h"
+#include "Image/Image.h"
 #include "Math/Color.h"
 #include "Math/MathsGeneral.h"
 #include "Math/Matrix.h"
 #include "Math/Vector.h"
 #include "Platform/Event.h"
+#include "Platform/Platform.h"
 #include "RHI/Buffer.h"
 #include "RHI/Format.h"
 #include "RHI/Pipeline.h"
+#include "RHI/Sampler.h"
 #include "RHI/Shader.h"
 #include "Scene/Component.h"
 #include "Scene/Node.h"
@@ -34,43 +39,43 @@ namespace
 	struct Vertex
 	{
 		float position[3];	// in the cube's own space, y up; the matrices place it on screen
-		float color[3];		// red, green, blue in [0, 1], linear
+		float uv[2];		// where in the image: (0, 0) is its top left corner, (1, 1) its bottom right one
 	};
 
-	// A cube of side 1 around the origin. A corner belongs to 3 faces of different colours, and a
-	// vertex has one colour: 4 vertices per face, 24 in all. Those of a face go clockwise seen from
-	// outside, from its top left corner, or culling would hide it (ADR-0019, section 5).
+	// A cube of side 1 around the origin. Each face shows the whole image, so a corner has a
+	// different uv on each of its 3 faces: 4 vertices per face, 24 in all. Those of a face go clockwise
+	// seen from outside, from its top left corner, or culling would hide it (ADR-0019, section 5).
 	constexpr std::array<Vertex, 24> kVertices{ {
-		// Front: red.
-		{ { -0.5f,  0.5f, -0.5f }, { 1.0f, 0.2f, 0.2f } },
-		{ {  0.5f,  0.5f, -0.5f }, { 1.0f, 0.2f, 0.2f } },
-		{ {  0.5f, -0.5f, -0.5f }, { 1.0f, 0.2f, 0.2f } },
-		{ { -0.5f, -0.5f, -0.5f }, { 1.0f, 0.2f, 0.2f } },
-		// Back: green.
-		{ {  0.5f,  0.5f,  0.5f }, { 0.2f, 1.0f, 0.2f } },
-		{ { -0.5f,  0.5f,  0.5f }, { 0.2f, 1.0f, 0.2f } },
-		{ { -0.5f, -0.5f,  0.5f }, { 0.2f, 1.0f, 0.2f } },
-		{ {  0.5f, -0.5f,  0.5f }, { 0.2f, 1.0f, 0.2f } },
-		// Right: blue.
-		{ {  0.5f,  0.5f, -0.5f }, { 0.3f, 0.4f, 1.0f } },
-		{ {  0.5f,  0.5f,  0.5f }, { 0.3f, 0.4f, 1.0f } },
-		{ {  0.5f, -0.5f,  0.5f }, { 0.3f, 0.4f, 1.0f } },
-		{ {  0.5f, -0.5f, -0.5f }, { 0.3f, 0.4f, 1.0f } },
-		// Left: yellow.
-		{ { -0.5f,  0.5f,  0.5f }, { 1.0f, 1.0f, 0.2f } },
-		{ { -0.5f,  0.5f, -0.5f }, { 1.0f, 1.0f, 0.2f } },
-		{ { -0.5f, -0.5f, -0.5f }, { 1.0f, 1.0f, 0.2f } },
-		{ { -0.5f, -0.5f,  0.5f }, { 1.0f, 1.0f, 0.2f } },
-		// Top: white.
-		{ { -0.5f,  0.5f,  0.5f }, { 1.0f, 1.0f, 1.0f } },
-		{ {  0.5f,  0.5f,  0.5f }, { 1.0f, 1.0f, 1.0f } },
-		{ {  0.5f,  0.5f, -0.5f }, { 1.0f, 1.0f, 1.0f } },
-		{ { -0.5f,  0.5f, -0.5f }, { 1.0f, 1.0f, 1.0f } },
-		// Bottom: magenta.
-		{ { -0.5f, -0.5f, -0.5f }, { 1.0f, 0.2f, 1.0f } },
-		{ {  0.5f, -0.5f, -0.5f }, { 1.0f, 0.2f, 1.0f } },
-		{ {  0.5f, -0.5f,  0.5f }, { 1.0f, 0.2f, 1.0f } },
-		{ { -0.5f, -0.5f,  0.5f }, { 1.0f, 0.2f, 1.0f } },
+		// Front.
+		{ { -0.5f,  0.5f, -0.5f }, { 0.0f, 0.0f } },
+		{ {  0.5f,  0.5f, -0.5f }, { 1.0f, 0.0f } },
+		{ {  0.5f, -0.5f, -0.5f }, { 1.0f, 1.0f } },
+		{ { -0.5f, -0.5f, -0.5f }, { 0.0f, 1.0f } },
+		// Back.
+		{ {  0.5f,  0.5f,  0.5f }, { 0.0f, 0.0f } },
+		{ { -0.5f,  0.5f,  0.5f }, { 1.0f, 0.0f } },
+		{ { -0.5f, -0.5f,  0.5f }, { 1.0f, 1.0f } },
+		{ {  0.5f, -0.5f,  0.5f }, { 0.0f, 1.0f } },
+		// Right.
+		{ {  0.5f,  0.5f, -0.5f }, { 0.0f, 0.0f } },
+		{ {  0.5f,  0.5f,  0.5f }, { 1.0f, 0.0f } },
+		{ {  0.5f, -0.5f,  0.5f }, { 1.0f, 1.0f } },
+		{ {  0.5f, -0.5f, -0.5f }, { 0.0f, 1.0f } },
+		// Left.
+		{ { -0.5f,  0.5f,  0.5f }, { 0.0f, 0.0f } },
+		{ { -0.5f,  0.5f, -0.5f }, { 1.0f, 0.0f } },
+		{ { -0.5f, -0.5f, -0.5f }, { 1.0f, 1.0f } },
+		{ { -0.5f, -0.5f,  0.5f }, { 0.0f, 1.0f } },
+		// Top.
+		{ { -0.5f,  0.5f,  0.5f }, { 0.0f, 0.0f } },
+		{ {  0.5f,  0.5f,  0.5f }, { 1.0f, 0.0f } },
+		{ {  0.5f,  0.5f, -0.5f }, { 1.0f, 1.0f } },
+		{ { -0.5f,  0.5f, -0.5f }, { 0.0f, 1.0f } },
+		// Bottom.
+		{ { -0.5f, -0.5f, -0.5f }, { 0.0f, 0.0f } },
+		{ {  0.5f, -0.5f, -0.5f }, { 1.0f, 0.0f } },
+		{ {  0.5f, -0.5f,  0.5f }, { 1.0f, 1.0f } },
+		{ { -0.5f, -0.5f,  0.5f }, { 0.0f, 1.0f } },
 	} };
 
 	// One face per line: its two triangles share two vertices.
@@ -92,7 +97,7 @@ namespace
 	// How the pipeline reads a Vertex: each field, its type, and where it starts in the struct.
 	constexpr std::array<lattice::rhi::VertexAttribute, 2> kLayout{ {
 		{ "POSITION", lattice::rhi::Format::RGB32Float, offsetof(Vertex, position) },
-		{ "COLOR",    lattice::rhi::Format::RGB32Float, offsetof(Vertex, color) },
+		{ "TEXCOORD", lattice::rhi::Format::RG32Float,  offsetof(Vertex, uv) },
 	} };
 
 	class SandboxApp final : public lattice::engine::Application
@@ -143,10 +148,28 @@ namespace
 			indexDesc.initialData = kIndices.data();
 			indexDesc.name = "Cube indices";
 			_indices = device().createBuffer(indexDesc);
+
+			// The image on the faces (ADR-0020, step 9). The device copies the pixels: image can go.
+			std::optional<lattice::image::Image> image = lattice::image::loadImage(
+				lattice::platform::executableDirectory() / "assets" / "Crate.png", lattice::image::ColorSpace::Srgb);
+			if (!image)
+			{
+				requestQuit();	// loadImage logged why
+				return;
+			}
+			lattice::image::generateMips(*image);
+			_texture = lattice::engine::createTexture(device(), *image, "Crate");
+
+			lattice::rhi::SamplerDesc samplerDesc;
+			samplerDesc.addressU = lattice::rhi::AddressMode::Clamp;	// one image per face: no tiles
+			samplerDesc.addressV = lattice::rhi::AddressMode::Clamp;
+			samplerDesc.maxAnisotropy = 8;	// keeps the top face, seen at a grazing angle, sharp
+			_sampler = device().createSampler(samplerDesc);
 		}
 
 		void onShutdown() override
 		{
+			device().destroy(_texture);	// the sampler belongs to the device
 			device().destroy(_indices);
 			device().destroy(_vertices);
 			device().destroy(_pipeline);
@@ -179,6 +202,8 @@ namespace
 			commandList().setPipeline(_pipeline);
 			commandList().setVertexBuffer(_vertices);
 			commandList().setIndexBuffer(_indices);
+			commandList().setTexture(0, _texture);
+			commandList().setSampler(0, _sampler);
 			commandList().setConstants(1, Mat4::rotationY(angle));
 			commandList().drawIndexed(static_cast<std::uint32_t>(kIndices.size()));
 
@@ -203,6 +228,8 @@ namespace
 		lattice::rhi::PipelineHandle _pipeline;
 		lattice::rhi::BufferHandle _vertices;
 		lattice::rhi::BufferHandle _indices;
+		lattice::rhi::TextureHandle _texture;
+		lattice::rhi::SamplerHandle _sampler;
 		int _frames = 0;
 		double _lastTitleUpdate = 0.0;
 	};
