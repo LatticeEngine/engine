@@ -16,11 +16,12 @@ namespace lattice::rhi {
 	enum class ResourceState : std::uint8_t {
 		Present = 0,		///< shown on screen, or ready to be: a back buffer outside the frame
 		RenderTarget = 1,	///< drawn into
-		Common = 2,			///< no particular use
+		Common = 2,			///< no particular use, or going from one queue to the other (ADR-0022, section 7)
 		DepthWrite = 3,		///< a depth target being drawn with; it is created in this state, and leaves it only to be read by the shaders (ADR-0022)
 		CopySource = 4,		///< being copied from, by readTexture or readBuffer
-		ShaderRead = 5,		///< read by the shaders of any stage: a TextureUsage::RenderTarget once drawn (ADR-0021)
-		ShaderWrite = 6		///< read and written by compute shaders, through a u register (ADR-0022, section 5)
+		ShaderRead = 5,		///< read by the shaders of any stage: a TextureUsage::RenderTarget once drawn (ADR-0021), or a storage buffer, as an instance buffer too
+		ShaderWrite = 6,	///< read and written by compute shaders, through a u register (ADR-0022, section 5)
+		IndirectArgument = 7	///< a storage buffer an indirect draw or dispatch reads its numbers from (ADR-0022, section 6)
 	};
 
 	/// How clip space maps to the pixels of the render target: x, y in [-1, 1] become the
@@ -38,6 +39,27 @@ namespace lattice::rhi {
 	/// The most groups a dispatch may run in each direction: the limit of D3D12, which every GPU that runs
 	/// Vulkan or OpenGL compute shaders reaches too.
 	inline constexpr std::uint32_t kMaxDispatchGroups = 65535;
+
+	/// The numbers of a CommandList::dispatchIndirect, as they are in the buffer. The same bytes for every
+	/// backend, and for an HLSL struct with the same members.
+	struct DispatchArguments {
+		std::uint32_t x{ 0 };	///< groups in each direction, at most kMaxDispatchGroups: nothing checks it
+		std::uint32_t y{ 1 };
+		std::uint32_t z{ 1 };
+	};
+	static_assert(sizeof(DispatchArguments) == 12);
+
+	/// The numbers of one draw of a CommandList::drawIndexedIndirect, as they are in the buffer: the
+	/// parameters of drawIndexed, in another order. The same bytes for every backend, and for an HLSL
+	/// struct with the same members.
+	struct DrawIndexedArguments {
+		std::uint32_t indexCount{ 0 };
+		std::uint32_t instanceCount{ 1 };	///< 0: nothing is drawn
+		std::uint32_t firstIndex{ 0 };
+		std::int32_t baseVertex{ 0 };
+		std::uint32_t firstInstance{ 0 };
+	};
+	static_assert(sizeof(DrawIndexedArguments) == 20);
 
 	/// A rectangle of pixels, from the top-left corner.
 	struct Rect {
@@ -67,7 +89,10 @@ namespace lattice::rhi {
 		virtual void end() = 0;
 
 		/// Records that texture moves from state before to state after. From ShaderWrite to ShaderWrite, the
-		/// next dispatch waits for what the previous one wrote.
+		/// next dispatch waits for what the previous one wrote. A list of the compute queue cannot use the
+		/// RenderTarget, DepthWrite nor Present states. A texture it puts in ShaderRead must leave this
+		/// state before the end of the list, and one that comes from the other queue in ShaderRead cannot
+		/// leave it there: it goes through Common (ADR-0022, section 7).
 		virtual void barrier(TextureHandle texture, ResourceState before, ResourceState after) = 0;
 		/// The same for a buffer created with BufferUsage::Storage. It is in the Common state at the start of
 		/// each command list, and its first use in the list needs no barrier: only two different uses
@@ -102,6 +127,11 @@ namespace lattice::rhi {
 		/// The following drawIndexed read their indices from buffer, created with BufferUsage::Index
 		/// (ADR-0019, section 1).
 		virtual void setIndexBuffer(BufferHandle buffer) = 0;
+		/// The following draws read the perInstance attributes of their pipeline from buffer, one element per
+		/// instance. Its stride must be the instanceStride of the pipeline. Created with
+		/// BufferUsage::Vertex, or with BufferUsage::Storage: a compute shader can then write the list of
+		/// what to draw, before a barrier to ShaderRead (ADR-0022, section 6).
+		virtual void setInstanceBuffer(BufferHandle buffer) = 0;
 		/// Copies size bytes from data at once, and binds them to constant buffer slot slot (the
 		/// HLSL cbuffer at register(b<slot>)) for the following draws and dispatches (ADR-0018, section
 		/// 2). data can be reused right after the call. The binding stays across setPipeline. Slots go from
@@ -146,7 +176,23 @@ namespace lattice::rhi {
 		/// @param indexCount How many indices to read.
 		/// @param firstIndex Where to start in the index buffer, in indices.
 		/// @param baseVertex Added to each index read: several meshes can share one vertex buffer.
-		virtual void drawIndexed(std::uint32_t indexCount, std::uint32_t firstIndex = 0, std::int32_t baseVertex = 0) = 0;
+		/// @param instanceCount How many times to draw it all; 0 draws nothing.
+		/// @param firstInstance The element of the instance buffer the first instance reads. The shader must
+		/// not use SV_InstanceID: it counts from 0 in D3D12, and from firstInstance in Vulkan.
+		virtual void drawIndexed(std::uint32_t indexCount, std::uint32_t firstIndex = 0, std::int32_t baseVertex = 0,
+			std::uint32_t instanceCount = 1, std::uint32_t firstInstance = 0) = 0;
+		/// Several drawIndexed, whose parameters are DrawIndexedArguments one after the other in a buffer: a
+		/// compute shader can write them, and so decide what is drawn (ADR-0022, section 6). The checks of
+		/// drawIndexed on the numbers cannot be made: the CPU does not know them. The buffers, created
+		/// with BufferUsage::Storage, must be in the IndirectArgument state, or not used yet in this list.
+		/// @param arguments The buffer of the DrawIndexedArguments.
+		/// @param offset Where the first one is, in bytes: a multiple of 4.
+		/// @param maxDraws How many there are at most: they must all be inside the buffer.
+		/// @param count A buffer that holds how many to draw, as a uint32: maxDraws of them if it is more.
+		/// A null handle draws maxDraws of them.
+		/// @param countOffset Where that number is, in bytes: a multiple of 4.
+		virtual void drawIndexedIndirect(BufferHandle arguments, std::uint32_t offset, std::uint32_t maxDraws,
+			BufferHandle count = {}, std::uint32_t countOffset = 0) = 0;
 		/// The following dispatches write a level of texture, created with TextureUsage::Storage, at storage
 		/// slot slot (the HLSL RWTexture2D at register(u<slot>)). It must be in the ShaderWrite state. The
 		/// storage buffers share these slots. The type in the HLSL must match the format: float4 for
@@ -166,6 +212,11 @@ namespace lattice::rhi {
 		/// most is kMaxDispatchGroups for each. If the shader uses a slot that nothing set, it logs an
 		/// error and runs nothing.
 		virtual void dispatch(std::uint32_t x, std::uint32_t y = 1, std::uint32_t z = 1) = 0;
+		/// A dispatch whose numbers of groups are a DispatchArguments in a buffer: a compute shader can
+		/// write how much work the next one has (ADR-0022, section 6). The buffer, created with
+		/// BufferUsage::Storage, must be in the IndirectArgument state, or not used yet in this list.
+		/// @param offset Where the DispatchArguments is, in bytes: a multiple of 4.
+		virtual void dispatchIndirect(BufferHandle arguments, std::uint32_t offset = 0) = 0;
 
 		/// Records a copy of texture for the CPU, which gets it with Device::takeReadback once the
 		/// GPU has made it (ADR-0020, section 5). The pixels are those left by the commands recorded

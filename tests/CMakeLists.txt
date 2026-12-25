@@ -25,7 +25,9 @@ add_executable(lattice_tests
     D3D12RHI/DeviceTests.cpp
     D3D12RHI/DispatchTests.cpp
     D3D12RHI/DrawTests.cpp
+    D3D12RHI/InstanceTests.cpp
     D3D12RHI/PipelineTests.cpp
+    D3D12RHI/QueueTests.cpp
     D3D12RHI/ReadbackTests.cpp
     D3D12RHI/RenderTargetTests.cpp
     D3D12RHI/RootSignatureTests.cpp
@@ -135,6 +137,9 @@ lattice_add_shaders(lattice_tests FILES
     Shaders/Total.cs.hlsl
     Shaders/Fill.cs.hlsl
     Shaders/CopyDepth.cs.hlsl
+    Shaders/Columns.vs.hlsl
+    Shaders/Columns.ps.hlsl
+    Shaders/KeepEven.cs.hlsl
 )
 
 # The surfaces of the material tests, and the ones of the engine (ADR-0021).

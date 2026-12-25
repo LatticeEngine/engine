@@ -68,6 +68,9 @@ namespace lattice::d3d12 {
 		/// Set with IASetPrimitiveTopology at draw time: the pipeline state only knows the kind of
 		/// primitive (triangles), the command list needs the exact layout (a list of triangles).
 		D3D_PRIMITIVE_TOPOLOGY topology{D3D_PRIMITIVE_TOPOLOGY_UNDEFINED};
+		/// The bytes of one element of the instance buffer it reads; 0: it reads none. The command list
+		/// compares it to the buffer set before a draw.
+		std::uint32_t instanceStride{ 0 };
 		/// The format of the render target it draws into. The command list compares it to the target set
 		/// before a draw.
 		rhi::Format renderTargetFormat{ rhi::Format::Unknown };
