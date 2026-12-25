@@ -70,11 +70,18 @@ namespace lattice::d3d12 {
 		return view;
 	}
 
-	D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeaps::addView(ID3D12Resource& texture)
+	D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeaps::addView(ID3D12Resource& texture, DXGI_FORMAT format)
 	{
 		const D3D12_CPU_DESCRIPTOR_HANDLE view = takeView();
-		if (view.ptr != 0)
-			_device->CreateShaderResourceView(&texture, nullptr, view);	// nullptr: all of it, in its format
+		if (view.ptr == 0)
+			return view;
+
+		D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
+		desc.Format = format != DXGI_FORMAT_UNKNOWN ? format : texture.GetDesc().Format;
+		desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+		desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		desc.Texture2D.MipLevels = static_cast<UINT>(-1);	// all of them
+		_device->CreateShaderResourceView(&texture, &desc, view);
 		return view;
 	}
 
@@ -107,6 +114,20 @@ namespace lattice::d3d12 {
 		desc.Buffer.NumElements = count;
 		desc.Buffer.StructureByteStride = stride;
 		_device->CreateUnorderedAccessView(&buffer, nullptr, &desc, view);	// nullptr: no counter
+		return view;
+	}
+
+	D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeaps::addStorageTextureView(ID3D12Resource& texture, std::uint32_t level)
+	{
+		const D3D12_CPU_DESCRIPTOR_HANDLE view = takeView();
+		if (view.ptr == 0)
+			return view;
+
+		D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
+		desc.Format = texture.GetDesc().Format;
+		desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		desc.Texture2D.MipSlice = level;
+		_device->CreateUnorderedAccessView(&texture, nullptr, &desc, view);
 		return view;
 	}
 

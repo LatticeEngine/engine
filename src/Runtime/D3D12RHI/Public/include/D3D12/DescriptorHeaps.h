@@ -30,7 +30,8 @@ namespace lattice::d3d12 {
 	/// keeps every table it made, and gives it again for the same samplers in the same order.
 	class DescriptorHeaps {
 	public:
-		/// How many views can exist at once: one per texture, two per storage buffer. One more makes
+		/// How many views can exist at once: one per texture, one
+		/// more per level of a storage texture, two per storage buffer. One more makes
 		/// createTexture or createBuffer fail.
 		static constexpr std::uint32_t kMaxViews = 8192;
 		/// How many places the tables of views of one frame can take in all.
@@ -45,13 +46,17 @@ namespace lattice::d3d12 {
 		DescriptorHeaps(const DescriptorHeaps&) = delete;
 		DescriptorHeaps& operator=(const DescriptorHeaps&) = delete;
 
-		/// Creates a view of the whole texture, all levels, in its own format. ptr 0 if kMaxViews
-		/// views exist already; the caller logs why.
-		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addView(ID3D12Resource& texture);
+		/// Creates a view of the whole texture, all levels. ptr 0 if kMaxViews views exist already; the
+		/// caller logs why.
+		/// @param format How shaders read it; UNKNOWN is the format of the texture. A depth target needs
+		/// one: it has none itself.
+		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addView(ID3D12Resource& texture, DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN);
 		/// The same for a buffer of count elements of stride bytes, read by the shaders.
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addBufferView(ID3D12Resource& buffer, std::uint32_t count, std::uint32_t stride);
 		/// The same for a buffer compute shaders write.
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addStorageView(ID3D12Resource& buffer, std::uint32_t count, std::uint32_t stride);
+		/// The same for one level of a texture compute shaders write.
+		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addStorageTextureView(ID3D12Resource& texture, std::uint32_t level);
 		/// Gives the place of a view back. Tables hold copies: they stay as they are.
 		void removeView(D3D12_CPU_DESCRIPTOR_HANDLE view);
 
@@ -62,7 +67,8 @@ namespace lattice::d3d12 {
 		/// shader reads zeros there. Nothing, after an error in the log, if the frame has no place left.
 		[[nodiscard]] std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> textureTable(std::span<const D3D12_CPU_DESCRIPTOR_HANDLE> views);
 
-		/// The same for u registers: views come from addStorageView.
+		/// The same for u registers: views come from addStorageView and
+		/// addStorageTextureView.
 		[[nodiscard]] std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> storageTable(std::span<const D3D12_CPU_DESCRIPTOR_HANDLE> views);
 
 		/// The table of these samplers, in this order, created the first time. It stays valid as long

@@ -127,7 +127,8 @@ TEST_F(D3D12Texture, HasTheSizeAndFormatAskedFor)
 	EXPECT_EQ(desc.Width, 640u);
 	EXPECT_EQ(desc.Height, 480u);
 	EXPECT_EQ(desc.MipLevels, 1u);
-	EXPECT_EQ(desc.Format, DXGI_FORMAT_D32_FLOAT);
+	EXPECT_EQ(desc.Format, DXGI_FORMAT_R32_TYPELESS);	// its views say what it holds
+	EXPECT_EQ(device->texture(handle)->format, Format::D32Float);
 	EXPECT_NE(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, 0);
 }
 

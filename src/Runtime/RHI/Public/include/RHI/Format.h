@@ -9,7 +9,7 @@
 namespace lattice::rhi {
 	/// The layout of one element: a pixel of a texture, or one field of a vertex.
 	/// The name lists the channels, their size in bits and how they are read: Unorm is an unsigned
-	/// integer read as [0, 1], Float a 32-bit float.
+	/// integer read as [0, 1], Uint one read as it is, Float a floating-point number.
 	enum class Format : std::uint8_t {
 		Unknown = 0,		///< no format: a buffer, or not set
 		RGBA8Unorm = 1,		///< 4 x 8 bits read as [0, 1]: data, such as normals
@@ -18,7 +18,9 @@ namespace lattice::rhi {
 		RGBA32Float = 4,	///< 4 floats: a colour with alpha
 		D32Float = 5,		///< 1 float: the depth of a pixel, for a depth target (ADR-0019)
 		RGBA8UnormSrgb = 6,	///< RGBA8Unorm holding sRGB colours: linear once read by a shader, converted back when written (ADR-0020). An image of colours, the back buffer
-		RGBA16Float = 7		///< 4 floats of 16 bits: a colour that can be above 1, up to 65504, for a render target (ADR-0021)
+		RGBA16Float = 7,	///< 4 floats of 16 bits: a colour that can be above 1, up to 65504, for a render target (ADR-0021)
+		R32Float = 8,		///< 1 float: any number, for a storage texture. Unlike the ones above, a compute shader can also read it back where it writes it (ADR-0022)
+		R32Uint = 9			///< 1 unsigned integer, for a storage texture: as R32Float, and with atomic operations. A shader reads it with Load, not through a sampler (ADR-0022)
 	};
 
 	/// The size of one pixel, or of one field of a vertex; 0 for Unknown.
@@ -33,6 +35,8 @@ namespace lattice::rhi {
 		case Format::D32Float:       return 4;
 		case Format::RGBA8UnormSrgb: return 4;
 		case Format::RGBA16Float:    return 8;
+		case Format::R32Float:       return 4;
+		case Format::R32Uint:        return 4;
 		}
 		return 0;
 	}

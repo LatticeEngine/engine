@@ -124,11 +124,13 @@ namespace lattice::d3d12 {
 		/// The compute pipeline of handle, or nullptr if the handle is null or stale.
 		[[nodiscard]] ComputePipeline* computePipeline(rhi::ComputePipelineHandle handle);
 
-		/// A texture in video memory. A depth target gets its view (ADR-0019, section 2): it is created
-		/// ready to be written as depth, and stays in that state. The levels of a sampled texture are
+		/// A texture in video memory. A depth target gets two views, to draw with it (ADR-0019, section
+		/// 2) and to read it (ADR-0022, section 3), and is created in the DepthWrite state. The levels of a sampled texture are
 		/// copied by the uploader, like the data of a buffer (ADR-0020, section 2). A render target gets
 		/// two views, to draw into it and to read it, and is created in the RenderTarget state
-		/// (ADR-0021, section 9). A null handle on failure, among them no view left in a heap.
+		/// (ADR-0021, section 9). A storage texture gets one view to read it and one per level to write
+		/// it, and is created in the ShaderRead state (ADR-0022, section 3).
+		/// A null handle on failure, among them no view left in a heap.
 		[[nodiscard]] rhi::TextureHandle createTexture(const rhi::TextureDesc& desc) override;
 		/// Releases the texture and its view once the GPU is done with the frames that may use them.
 		/// Refuses an image of the swap chain, which is not its own.
@@ -195,10 +197,13 @@ namespace lattice::d3d12 {
 		// one, a slot two shaders read differently, or a u register outside a compute shader.
 		bool createBindings(std::span<const rhi::ShaderBytecode* const> shaders, std::string_view name, PipelineBindings& bindings);
 
-		// The three usages of createTexture(), which has checked the size.
+		// The usages of createTexture(), which has checked the size.
 		rhi::TextureHandle createDepthTarget(const rhi::TextureDesc& desc);
 		rhi::TextureHandle createSampledTexture(const rhi::TextureDesc& desc);
 		rhi::TextureHandle createRenderTarget(const rhi::TextureDesc& desc);
+		rhi::TextureHandle createStorageTexture(const rhi::TextureDesc& desc);
+		// Frees the views of a texture for shaders, to read it and to write it, if it has some.
+		void removeShaderViews(const Texture& texture);
 
 		// Removes a buffer from the pool, which releases its resource, and frees its views if it has some.
 		void removeBuffer(rhi::BufferHandle handle);

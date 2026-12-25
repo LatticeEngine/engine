@@ -619,17 +619,10 @@ TEST_F(D3D12TextureBinding, ATextureReleasedSinceItWasSetSkipsTheDraw)
 	EXPECT_EQ(at(data, 5, 5), kBlack);
 }
 
-TEST_F(D3D12TextureBinding, RefusesWhatIsNotASampledTexture)
+TEST_F(D3D12TextureBinding, RefusesWhatShadersCannotRead)
 {
-	lattice::rhi::TextureDesc depthDesc;
-	depthDesc.format = Format::D32Float;
-	depthDesc.width = 4;
-	depthDesc.height = 4;
-	const TextureHandle depth = device->createTexture(depthDesc);
 	frame([&] { list->setTexture(0, {}); });
 	EXPECT_NE(takeError().find("null or destroyed"), std::string::npos);
-	frame([&] { list->setTexture(1, depth); });
-	EXPECT_NE(takeError().find("shaders cannot read"), std::string::npos);
 	frame([&] { list->setTexture(2, swapChain->currentBackBuffer()); });
 	EXPECT_NE(takeError().find("shaders cannot read"), std::string::npos);
 	frame([&] { list->setSampler(0, {}); });

@@ -414,14 +414,3 @@ TEST_F(D3D12RenderTarget, ADrawWithoutATargetIsSkipped)
 	endFrame();
 	expectError("no render target");
 }
-
-TEST_F(D3D12RenderTarget, ADepthTargetIsNotReadByShaders)
-{
-	TextureDesc desc = targetDesc(Format::D32Float);
-	desc.usage = TextureUsage::DepthTarget;
-	const TextureHandle depth = device->createTexture(desc);
-	beginFrame();
-	list->setTexture(0, depth);
-	endFrame();
-	expectError("shaders cannot read");
-}

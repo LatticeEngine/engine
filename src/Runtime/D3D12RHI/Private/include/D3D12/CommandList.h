@@ -31,8 +31,9 @@ namespace lattice::d3d12 {
 		[[nodiscard]] static std::unique_ptr<CommandList> create(Device& device);
 		void begin() override;
 		void end() override;
-		void barrier(rhi::TextureHandle texture, rhi::ResourceState before, rhi::ResourceState after) override;
 		/// A transition, or a UAV barrier from ShaderWrite to ShaderWrite: the state does not change then.
+		void barrier(rhi::TextureHandle texture, rhi::ResourceState before, rhi::ResourceState after) override;
+		/// The same for a buffer.
 		void barrier(rhi::BufferHandle buffer, rhi::ResourceState before, rhi::ResourceState after) override;
 		void clearRenderTarget(rhi::TextureHandle target, const math::Vec4& color) override;
 		/// Clears to 0, the farthest depth with reversed-Z: the value createTexture announced, which
@@ -65,6 +66,8 @@ namespace lattice::d3d12 {
 		void setStorageBuffer(std::uint32_t slot, rhi::BufferHandle buffer) override;
 		/// Only notes the sampler, as setTexture does.
 		void setSampler(std::uint32_t slot, rhi::SamplerHandle sampler) override;
+		/// Only notes the texture and its level, as setTexture does: the next dispatch builds the table.
+		void setStorageTexture(std::uint32_t slot, rhi::TextureHandle texture, std::uint32_t level) override;
 		/// Sets the pipeline state, and the compute root signature as setPipeline does the graphics one.
 		void setComputePipeline(rhi::ComputePipelineHandle pipeline) override;
 		/// Runs only if a compute pipeline is set, and every slot its shader uses, as for a draw.
@@ -124,6 +127,8 @@ namespace lattice::d3d12 {
 		bool bindTables(Stage& stage);
 		// The graphics or the compute function of D3D12.
 		void setRootConstants(const Stage& stage, std::uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS gpu);
+		// The work of both barrier(), for a resource that exists.
+		void barrier(ID3D12Resource* resource, rhi::ResourceState before, rhi::ResourceState after);
 		// Sets state on the list, unless it is the one already set.
 		void setState(ID3D12PipelineState* state);
 		void setRootTable(const Stage& stage, std::uint32_t parameter, D3D12_GPU_DESCRIPTOR_HANDLE table);
@@ -147,7 +152,14 @@ namespace lattice::d3d12 {
 		std::array<rhi::TextureHandle, rhi::kMaxTextureSlots> _textures{};
 		std::array<rhi::BufferHandle, rhi::kMaxTextureSlots> _buffers{};
 		std::array<rhi::SamplerHandle, rhi::kMaxSamplerSlots> _samplers{};	// set with setSampler
-		std::array<rhi::BufferHandle, rhi::kMaxStorageSlots> _storageBuffers{};	// set with setStorageBuffer
+		// Set with setStorageBuffer and setStorageTexture. They share the u registers, as above.
+		std::array<rhi::BufferHandle, rhi::kMaxStorageSlots> _storageBuffers{};
+		struct StorageTexture {
+			rhi::TextureHandle texture;
+			std::uint32_t level{0};
+			bool operator==(const StorageTexture&) const = default;
+		};
+		std::array<StorageTexture, rhi::kMaxStorageSlots> _storageTextures{};
 		Stage _draws;
 		Stage _dispatches{ .isCompute = true };
 		// D3D12 keeps one pipeline state for both, unlike the RHI: each draw or dispatch sets its own, if

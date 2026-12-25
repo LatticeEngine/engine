@@ -212,9 +212,12 @@ namespace {
 		return reflection;
 	}
 
+	/// What the names of the engine's own resources start with.
+	constexpr std::string_view kEnginePrefix = "Lattice";
+
 	/// The kind of binding of a resource, or nothing for one the engine cannot bind: raw and typed
-	/// buffers, buffers with a counter, cube maps, volumes, texture arrays, textures of integers read by
-	/// a shader, comparison samplers (ADR-0020, section 8; ADR-0022, sections 2 and 3).
+	/// buffers, buffers with a counter, cube maps, volumes, texture arrays, textures of signed
+	/// integers, comparison samplers (ADR-0020, section 8; ADR-0022, sections 2 and 3).
 	std::optional<ShaderBindingKind> bindingKind(const D3D12_SHADER_INPUT_BIND_DESC& bind)
 	{
 		switch (bind.Type) {
@@ -223,7 +226,7 @@ namespace {
 		case D3D_SIT_TEXTURE:
 			// Buffer<float4>, TextureCube and the others have this type too.
 			if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2D
-				&& bind.ReturnType != D3D_RETURN_TYPE_UINT && bind.ReturnType != D3D_RETURN_TYPE_SINT) {
+				&& bind.ReturnType != D3D_RETURN_TYPE_SINT) {	// uint: Format::R32Uint
 				return ShaderBindingKind::Texture;
 			}
 			return std::nullopt;
@@ -413,7 +416,7 @@ namespace {
 	/// The resources the shader reads, as bindings. Prints an error naming the resource, and returns
 	/// nothing, for anything the engine cannot bind (ADR-0018, section 4; ADR-0020, section 8;
 	/// ADR-0022, section 4).
-	std::optional<std::vector<ShaderBinding>> collectBindings(ID3D12ShaderReflection* reflection, ShaderStage stage, const std::filesystem::path& input)
+	std::optional<std::vector<ShaderBinding>> collectBindings(ID3D12ShaderReflection* reflection, ShaderStage stage, bool isSurface, const std::filesystem::path& input)
 	{
 		D3D12_SHADER_DESC desc{};
 		HRESULT hr = reflection->GetDesc(&desc);
@@ -437,7 +440,7 @@ namespace {
 			const std::optional<ShaderBindingKind> kind = bindingKind(bind);
 			if (!kind) {
 				std::snprintf(message, sizeof(message),
-					"uses %s: the engine binds only cbuffer, Texture2D of floats, SamplerState, StructuredBuffer, "
+					"uses %s: the engine binds only cbuffer, Texture2D of floats or uint, SamplerState, StructuredBuffer, "
 					"RWStructuredBuffer without a counter and RWTexture2D (ADR-0022)", bind.Name);
 				printError(input, message);
 				return std::nullopt;
@@ -468,6 +471,14 @@ namespace {
 				return std::nullopt;
 			}
 
+			// The textures of a material are images: checkSurfaceSlots would not see the difference.
+			if (isSurface && *kind == ShaderBindingKind::Texture && bind.ReturnType == D3D_RETURN_TYPE_UINT
+				&& !std::string_view(bind.Name).starts_with(kEnginePrefix)) {
+				std::snprintf(message, sizeof(message), "%s is a texture of integers: a surface reads only textures of floats (ADR-0022)", bind.Name);
+				printError(input, message);
+				return std::nullopt;
+			}
+
 			ShaderBinding binding{*kind, static_cast<std::uint8_t>(bind.BindPoint), 0, bind.Name, {}};
 			// For these two, DXC gives the bytes of one element in NumSamples. For a texture, it is -1.
 			if (*kind == ShaderBindingKind::Buffer || *kind == ShaderBindingKind::StorageBuffer) {
@@ -489,8 +500,6 @@ namespace {
 	constexpr std::uint32_t kSurfaceConstantSlot = 3;
 	constexpr std::uint32_t kSurfaceTextureSlots = 8;
 	constexpr std::uint32_t kSurfaceSamplerSlots = 4;
-	/// What the names of the engine's own resources start with.
-	constexpr std::string_view kEnginePrefix = "Lattice";
 
 	/// Whether a surface shader only reads its own slots, and no buffer, the engine's resources aside. Prints an
 	/// error naming the resource if not.
@@ -575,7 +584,7 @@ int main(int argc, char** argv)
 		return 1;
 	}
 
-	std::optional<std::vector<ShaderBinding>> bindings = collectBindings(reflection.Get(), options->stage, shown);
+	std::optional<std::vector<ShaderBinding>> bindings = collectBindings(reflection.Get(), options->stage, options->isSurface, shown);
 	if (!bindings || (options->isSurface && !checkSurfaceSlots(*bindings, shown))) {
 		return 1;
 	}
