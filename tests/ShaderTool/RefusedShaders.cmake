@@ -1,26 +1,27 @@
 # Compiles shaders the engine cannot bind, and checks that lattice_shader_tool refuses each one with
 # the right message, and writes no .shader (ADR-0018, section 4; ADR-0020, section 8; ADR-0021,
-# section 6). Run by CTest:
+# section 6; ADR-0022, sections 2 to 4). Run by CTest:
 #
 #     cmake -DDXC=<dxc.exe> -DTOOL=<lattice_shader_tool.exe> -DWORK_DIR=<folder> -P RefusedShaders.cmake
 get_filename_component(dxcDir ${DXC} DIRECTORY)
 file(MAKE_DIRECTORY ${WORK_DIR})
 set(failures 0)
 
+# Runs at the stage of the variable stage: ps or cs.
 # run(<name> <expected text of the error, empty if the shader must be accepted> <HLSL>)
 function(run name expected hlsl)
-    set(source ${WORK_DIR}/${name}.ps.hlsl)
+    set(source ${WORK_DIR}/${name}.${stage}.hlsl)
     set(dxil ${WORK_DIR}/${name}.dxil)
     set(output ${WORK_DIR}/${name}.shader)
     file(REMOVE ${dxil} ${output})
     file(WRITE ${source} "${hlsl}")
-    execute_process(COMMAND ${DXC} -HV 2021 -E main -T ps_6_0 -Fo ${dxil} ${source}
+    execute_process(COMMAND ${DXC} -HV 2021 -E main -T ${stage}_6_0 -Fo ${dxil} ${source}
         RESULT_VARIABLE result OUTPUT_VARIABLE text ERROR_VARIABLE text)
     if(NOT result EQUAL 0)
         message(SEND_ERROR "${name}: DXC refused the shader of the test: ${text}")
         return()
     endif()
-    execute_process(COMMAND ${TOOL} --dxc-dir ${dxcDir} --stage ps --input ${dxil} --output ${output} --source ${source}
+    execute_process(COMMAND ${TOOL} --dxc-dir ${dxcDir} --stage ${stage} --input ${dxil} --output ${output} --source ${source}
         RESULT_VARIABLE result ERROR_VARIABLE text)
     if(expected STREQUAL "")
         if(NOT result EQUAL 0 OR NOT EXISTS ${output})
@@ -36,6 +37,7 @@ function(run name expected hlsl)
     endif()
 endfunction()
 
+set(stage ps)
 set(main "float4 main(float4 p : SV_Position) : SV_Target")
 set(sampler "SamplerState s : register(s0);")
 
@@ -53,7 +55,7 @@ run(Volume "uses t: the engine binds only" "Texture3D t : register(t0); ${sample
 run(Texture2DArray "uses t: the engine binds only" "Texture2DArray t : register(t0); ${sampler} ${main} { return t.Sample(s, p.xyz); }")
 run(Integers "uses t: the engine binds only" "Texture2D<uint4> t : register(t0); ${main} { return t.Load(int3(p.xy, 0)); }")
 run(TypedBuffer "uses t: the engine binds only" "Buffer<float4> t : register(t0); ${main} { return t.Load(int(p.x)); }")
-run(Uav "uses u: the engine binds only" "RWTexture2D<float4> u : register(u0); ${main} { u[uint2(p.xy)] = p; return p; }")
+run(Uav "u uses u0: only a compute shader can write" "RWTexture2D<float4> u : register(u0); ${main} { u[uint2(p.xy)] = p; return p; }")
 run(Comparison "uses c: the engine binds only" "Texture2D t : register(t0); SamplerComparisonState c : register(s0); ${main} { return t.SampleCmp(c, p.xy, 0.5); }")
 
 # The values of a material are set by name: only float to float4. Other buffers take any type.
@@ -65,3 +67,48 @@ run(MaterialArray "a, ${refused}" "cbuffer Material : register(b3) { float4 a[2]
 run(MaterialStruct "s, ${refused}" "struct S { float x; }; cbuffer Material : register(b3) { S s; }; ${main} { return s.x; }")
 run(MaterialUnread "i, ${refused}" "cbuffer Material : register(b3) { float a; int i; }; ${main} { return a; }")
 run(OtherBufferMatrix "" "cbuffer Object : register(b1) { float4x4 m; int i; }; ${main} { return mul(m, p) * i; }")
+
+# Buffers are read by any shader, and written only by compute shaders.
+run(ReadBuffer "" "StructuredBuffer<float4> b : register(t15); ${main} { return b[int(p.x)]; }")
+run(WriteBufferPixel "b uses u2: only a compute shader can write" "RWStructuredBuffer<float4> b : register(u2); ${main} { b[int(p.x)] = p; return p; }")
+run(BufferSlot "b uses t16, the last slot is t15" "StructuredBuffer<float4> b : register(t16); ${main} { return b[int(p.x)]; }")
+
+set(stage cs)
+set(main "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)")
+run(Compute "" "RWStructuredBuffer<uint> b : register(u0); RWTexture2D<float4> t : register(u7); ${main} { b[id.x] = 1; t[id.xy] = 1; }")
+run(ComputeIntegers "" "RWTexture2D<uint> t : register(u0); ${main} { t[id.xy] = id.x; }")
+run(StorageSlot "b uses u8, the last slot is u7" "RWStructuredBuffer<uint> b : register(u8); ${main} { b[id.x] = 1; }")
+run(StorageSpace "register space 1" "RWStructuredBuffer<uint> b : register(u0, space1); ${main} { b[id.x] = 1; }")
+run(Counter "uses b: the engine binds only" "RWStructuredBuffer<uint> b : register(u0); ${main} { b[b.IncrementCounter()] = 1; }")
+run(Append "uses b: the engine binds only" "AppendStructuredBuffer<uint> b : register(u0); ${main} { b.Append(1); }")
+run(RawBuffer "uses b: the engine binds only" "ByteAddressBuffer b : register(t0); RWTexture2D<uint> t : register(u0); ${main} { t[id.xy] = b.Load(0); }")
+run(WriteRawBuffer "uses b: the engine binds only" "RWByteAddressBuffer b : register(u0); ${main} { b.Store(0, 1); }")
+run(WriteTypedBuffer "uses b: the engine binds only" "RWBuffer<float> b : register(u0); ${main} { b[id.x] = 1; }")
+run(WriteVolume "uses t: the engine binds only" "RWTexture3D<float4> t : register(u0); ${main} { t[id] = 1; }")
+run(WriteTextureArray "uses t: the engine binds only" "RWTexture2DArray<float4> t : register(u0); ${main} { t[id] = 1; }")
+
+# The elements of a buffer have the same bytes on every API (ADR-0022, section 2).
+# layout(<name> <expected> <other structs> <members of the element>)
+function(layout name expected structs members)
+    run(Layout${name} "${expected}" "${structs} struct Item { ${members} }; RWStructuredBuffer<Item> items : register(u0); ${main} { items[id.x] = (Item)0; }")
+endfunction()
+layout(Packed "" "" "float3 a; float b; float2 c; int d; bool e; float4 f;")
+layout(Scalars "" "" "float a; uint b; int c;")
+layout(Matrices "" "" "float4x4 a; float4x3 b; row_major float3x4 c; float2x2 d; float2 e; float2 f;")
+layout(Arrays "" "" "float a[4]; float2 b[2]; float4 c[3];")
+layout(Nested "" "struct In { float3 a; float b; };" "float4 a; In b; In c[2];")
+layout(Float2 "items.b starts at byte 4, Vulkan and OpenGL need a multiple of 8" "" "float a; float2 b; float c;")
+layout(Float3 "items.b starts at byte 4, Vulkan and OpenGL need a multiple of 16" "" "float a; float3 b;")
+layout(Float4 "items.b starts at byte 8, Vulkan and OpenGL need a multiple of 16" "" "float2 a; float4 b; float2 c;")
+layout(NestedStart "items.b starts at byte 4, Vulkan and OpenGL need a multiple of 16" "struct In { float4 a; };" "float a; In b; float3 c;")
+layout(NestedMember "items.b.d starts at byte 4, Vulkan and OpenGL need a multiple of 8" "struct In { float c; float2 d; float e; };" "float4 a; In b;")
+layout(Size "items is a struct of 20 bytes, Vulkan and OpenGL need a multiple of 16" "" "float4 a; float b;")
+layout(NestedSize "items.a is a struct of 12 bytes, Vulkan and OpenGL need a multiple of 16" "struct In { float3 a; };" "In a; float b;")
+layout(ArrayOf3 "items.a is an array of elements of 12 bytes" "" "float3 a[4];")
+layout(Columns3 "items.a is a matrix of vectors of 12 bytes" "" "float3x4 a;")
+layout(Rows3 "items.a is a matrix of vectors of 12 bytes" "" "row_major float4x3 a;")
+layout(Double "items.a has a type the engine does not use in buffers" "" "double a;")
+run(LayoutPlain3 "items has elements of 12 bytes, Vulkan and OpenGL need a multiple of 16" "RWStructuredBuffer<float3> items : register(u0); ${main} { items[id.x] = 1; }")
+run(LayoutPlain4 "" "RWStructuredBuffer<float4> items : register(u0); ${main} { items[id.x] = 1; }")
+run(LayoutMatrix "" "RWStructuredBuffer<float4x4> items : register(u0); ${main} { items[id.x] = (float4x4)0; }")
+run(LayoutRead "items.b starts at byte 4" "struct Item { float a; float3 b; }; StructuredBuffer<Item> items : register(t0); RWStructuredBuffer<float> o : register(u0); ${main} { o[id.x] = items[id.x].b.x; }")

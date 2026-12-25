@@ -60,6 +60,11 @@ run(Sampler4 "s uses s4, ${kept}" "Texture2D t : register(t0); SamplerState s : 
 run(MaterialElsewhere "Material uses b5, ${kept}" "cbuffer Material : register(b5) { float3 v; }; ${surface} r.baseColor = v; ${end}")
 run(Globals "Globals uses b" "float3 v; ${surface} r.baseColor = v; ${end}")
 
+# A buffer is never for a surface, even in a texture slot.
+run(Buffer0 "b is a StructuredBuffer: a surface has only" "StructuredBuffer<float4> b : register(t0); ${surface} r.baseColor = b[0].rgb; ${end}")
+run(EngineBuffer "" "StructuredBuffer<float4> LatticeList : register(t9); ${surface} r.baseColor = LatticeList[0].rgb; ${end}")
+run(Storage0 "b uses u0: only a compute shader can write" "RWStructuredBuffer<float3> b : register(u0); ${surface} b[0] = 1.0; ${end}")
+
 # The values: under one name, of the types a material can set.
 run(WrongName "the cbuffer of a surface must be named Material" "cbuffer Mine : register(b3) { float3 v; }; ${surface} r.baseColor = v; ${end}")
 run(WrongType "m, in cbuffer Material" "cbuffer Material : register(b3) { float4x4 m; }; ${surface} r.baseColor = m[0].xyz; ${end}")

@@ -22,6 +22,7 @@
 #include <d3d12shader.h>
 #include <dxcapi.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -211,9 +212,9 @@ namespace {
 		return reflection;
 	}
 
-	/// The kind of binding of a resource, or nothing for one the engine cannot bind: UAVs, buffers,
-	/// cube maps, volumes, texture arrays, textures of integers, comparison samplers (ADR-0020,
-	/// section 8).
+	/// The kind of binding of a resource, or nothing for one the engine cannot bind: raw and typed
+	/// buffers, buffers with a counter, cube maps, volumes, texture arrays, textures of integers read by
+	/// a shader, comparison samplers (ADR-0020, section 8; ADR-0022, sections 2 and 3).
 	std::optional<ShaderBindingKind> bindingKind(const D3D12_SHADER_INPUT_BIND_DESC& bind)
 	{
 		switch (bind.Type) {
@@ -229,6 +230,16 @@ namespace {
 		case D3D_SIT_SAMPLER:
 			if ((bind.uFlags & D3D_SIF_COMPARISON_SAMPLER) == 0) {
 				return ShaderBindingKind::Sampler;
+			}
+			return std::nullopt;
+		case D3D_SIT_STRUCTURED:
+			return ShaderBindingKind::Buffer;
+		case D3D_SIT_UAV_RWSTRUCTURED:
+			return ShaderBindingKind::StorageBuffer;
+		case D3D_SIT_UAV_RWTYPED:
+			// RWBuffer and RWTexture3D have this type too. Integers are allowed.
+			if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2D) {
+				return ShaderBindingKind::StorageTexture;
 			}
 			return std::nullopt;
 		default:
@@ -300,9 +311,109 @@ namespace {
 		return true;
 	}
 
+	/// The bytes a type takes in a StructuredBuffer, and what its position must be a multiple of on Vulkan
+	/// and OpenGL (std430).
+	struct TypeLayout {
+		std::uint32_t size = 0;
+		std::uint32_t alignment = 1;
+	};
+
+	/// The layout of a type used by a buffer, if it is the same on every API; if not, prints why and
+	/// returns nothing (ADR-0022, section 2). D3D12 packs the members, std430 aligns them: nothing may
+	/// have to move.
+	/// @param path What the messages name: "items", then "items.position" for its members.
+	std::optional<TypeLayout> commonLayout(ID3D12ShaderReflectionType* type, const std::string& path, const std::filesystem::path& input)
+	{
+		const auto refuse = [&](const std::string& reason) {
+			printError(input, (path + " " + reason + " (ADR-0022)").c_str());
+			return std::nullopt;
+		};
+
+		D3D12_SHADER_TYPE_DESC desc{};
+		const HRESULT hr = type->GetDesc(&desc);
+		if (FAILED(hr)) {
+			printError(input, ("could not read the type of " + path).c_str(), hr);
+			return std::nullopt;
+		}
+
+		TypeLayout layout;
+		// The layout of count values in a row: an array, or the vectors of a matrix.
+		const auto repeat = [&](std::uint32_t count, const char* what) {
+			if (layout.size % layout.alignment != 0) {
+				refuse("is " + std::string(what) + " " + std::to_string(layout.size) + " bytes, Vulkan and OpenGL need a multiple of "
+					+ std::to_string(layout.alignment) + ": use 4 components or add a reserved member");
+				return false;
+			}
+			layout.size *= count;
+			return true;
+		};
+
+		if (desc.Class == D3D_SVC_STRUCT) {	// Rows and Columns mean nothing here
+			for (UINT i = 0; i < desc.Members; ++i) {
+				ID3D12ShaderReflectionType* memberType = type->GetMemberTypeByIndex(i);
+				const std::string memberPath = path + "." + type->GetMemberTypeName(i);
+				const std::optional<TypeLayout> member = commonLayout(memberType, memberPath, input);
+				D3D12_SHADER_TYPE_DESC memberDesc{};
+				if (!member || FAILED(memberType->GetDesc(&memberDesc))) {
+					return std::nullopt;
+				}
+				// Relative to its struct, which is itself at a multiple of a larger alignment.
+				if (memberDesc.Offset % member->alignment != 0) {
+					printError(input, (memberPath + " starts at byte " + std::to_string(memberDesc.Offset) + ", Vulkan and OpenGL need a multiple of "
+						+ std::to_string(member->alignment) + ": reorder the members or add a reserved one (ADR-0022)").c_str());
+					return std::nullopt;
+				}
+				layout.size = memberDesc.Offset + member->size;
+				layout.alignment = std::max(layout.alignment, member->alignment);
+			}
+			if (layout.size % layout.alignment != 0) {
+				return refuse("is a struct of " + std::to_string(layout.size) + " bytes, Vulkan and OpenGL need a multiple of "
+					+ std::to_string(layout.alignment) + ": add reserved members at its end");
+			}
+		}
+		else {
+			if (desc.Type != D3D_SVT_FLOAT && desc.Type != D3D_SVT_INT && desc.Type != D3D_SVT_UINT && desc.Type != D3D_SVT_BOOL) {
+				return refuse("has a type the engine does not use in buffers: only float, int, uint and bool");
+			}
+			const bool isMatrix = desc.Class == D3D_SVC_MATRIX_COLUMNS || desc.Class == D3D_SVC_MATRIX_ROWS;
+			// A matrix is stored as its columns, each with one value per row; or the other way round.
+			const bool isByColumns = desc.Class == D3D_SVC_MATRIX_COLUMNS;
+			const std::uint32_t components = isByColumns ? desc.Rows : desc.Columns;
+			layout.size = components * 4;
+			layout.alignment = (components == 3 ? 4 : components) * 4;
+			if (isMatrix && !repeat(isByColumns ? desc.Columns : desc.Rows, "a matrix of vectors of")) {
+				return std::nullopt;
+			}
+		}
+
+		if (desc.Elements > 0 && !repeat(desc.Elements, "an array of elements of")) {	// 0: not an array
+			return std::nullopt;
+		}
+		return layout;
+	}
+
+	/// Whether the elements of a buffer have the same bytes on every API. Prints an error if not.
+	bool checkElementLayout(ID3D12ShaderReflection* reflection, const char* name, const std::filesystem::path& input)
+	{
+		// Owned by the reflection. It describes the element of a buffer as the only variable of a cbuffer.
+		ID3D12ShaderReflectionType* type = reflection->GetConstantBufferByName(name)->GetVariableByIndex(0)->GetType();
+		const std::optional<TypeLayout> layout = commonLayout(type, name, input);
+		if (!layout) {
+			return false;
+		}
+		// The elements follow each other, like in an array: a StructuredBuffer<float3> fails here.
+		if (layout->size % layout->alignment != 0) {
+			printError(input, (std::string(name) + " has elements of " + std::to_string(layout->size) + " bytes, Vulkan and OpenGL need a multiple of "
+				+ std::to_string(layout->alignment) + ": use 4 components (ADR-0022)").c_str());
+			return false;
+		}
+		return true;
+	}
+
 	/// The resources the shader reads, as bindings. Prints an error naming the resource, and returns
-	/// nothing, for anything the engine cannot bind (ADR-0018, section 4; ADR-0020, section 8).
-	std::optional<std::vector<ShaderBinding>> collectBindings(ID3D12ShaderReflection* reflection, const std::filesystem::path& input)
+	/// nothing, for anything the engine cannot bind (ADR-0018, section 4; ADR-0020, section 8;
+	/// ADR-0022, section 4).
+	std::optional<std::vector<ShaderBinding>> collectBindings(ID3D12ShaderReflection* reflection, ShaderStage stage, const std::filesystem::path& input)
 	{
 		D3D12_SHADER_DESC desc{};
 		HRESULT hr = reflection->GetDesc(&desc);
@@ -326,7 +437,8 @@ namespace {
 			const std::optional<ShaderBindingKind> kind = bindingKind(bind);
 			if (!kind) {
 				std::snprintf(message, sizeof(message),
-					"uses %s: the engine binds only cbuffer, Texture2D of floats and SamplerState (ADR-0020)", bind.Name);
+					"uses %s: the engine binds only cbuffer, Texture2D of floats, SamplerState, StructuredBuffer, "
+					"RWStructuredBuffer without a counter and RWTexture2D (ADR-0022)", bind.Name);
 				printError(input, message);
 				return std::nullopt;
 			}
@@ -348,8 +460,22 @@ namespace {
 				return std::nullopt;
 			}
 
-			// Only a constant buffer has a size and members.
+			const bool isStorage = *kind == ShaderBindingKind::StorageBuffer || *kind == ShaderBindingKind::StorageTexture;
+			if (isStorage && stage != ShaderStage::Compute) {
+				std::snprintf(message, sizeof(message), "%s uses u%u: only a compute shader can write to a resource (ADR-0022)",
+					bind.Name, bind.BindPoint);
+				printError(input, message);
+				return std::nullopt;
+			}
+
 			ShaderBinding binding{*kind, static_cast<std::uint8_t>(bind.BindPoint), 0, bind.Name, {}};
+			// For these two, DXC gives the bytes of one element in NumSamples. For a texture, it is -1.
+			if (*kind == ShaderBindingKind::Buffer || *kind == ShaderBindingKind::StorageBuffer) {
+				binding.size = bind.NumSamples;
+				if (!checkElementLayout(reflection, bind.Name, input)) {
+					return std::nullopt;
+				}
+			}
 			if (*kind == ShaderBindingKind::ConstantBuffer && !collectMembers(reflection, binding, input)) {
 				return std::nullopt;
 			}
@@ -366,20 +492,32 @@ namespace {
 	/// What the names of the engine's own resources start with.
 	constexpr std::string_view kEnginePrefix = "Lattice";
 
-	/// Whether a surface shader only reads its own slots, the engine's resources aside. Prints an
+	/// Whether a surface shader only reads its own slots, and no buffer, the engine's resources aside. Prints an
 	/// error naming the resource if not.
 	bool checkSurfaceSlots(const std::vector<ShaderBinding>& bindings, const std::filesystem::path& input)
 	{
 		char message[256];
 		for (const ShaderBinding& binding : bindings) {
+			const bool isEngine = binding.name.starts_with(kEnginePrefix);
+			if (binding.kind == ShaderBindingKind::Buffer && !isEngine) {
+				std::snprintf(message, sizeof(message),
+					"%s is a StructuredBuffer: a surface has only a cbuffer Material, Texture2D and SamplerState (ADR-0022)", binding.name.c_str());
+				printError(input, message);
+				return false;
+			}
+
 			bool isSurfaceSlot = false;
 			switch (binding.kind) {
 			case ShaderBindingKind::ConstantBuffer: isSurfaceSlot = binding.slot == kSurfaceConstantSlot; break;
 			case ShaderBindingKind::Texture:        isSurfaceSlot = binding.slot < kSurfaceTextureSlots; break;
 			case ShaderBindingKind::Sampler:        isSurfaceSlot = binding.slot < kSurfaceSamplerSlots; break;
+			// A surface is a pixel shader: collectBindings already refused the last two.
+			case ShaderBindingKind::Buffer:
+			case ShaderBindingKind::StorageBuffer:
+			case ShaderBindingKind::StorageTexture: break;
 			}
 
-			if (!isSurfaceSlot && !binding.name.starts_with(kEnginePrefix)) {
+			if (!isSurfaceSlot && !isEngine) {
 				std::snprintf(message, sizeof(message),
 					"%s uses %c%u, kept for the engine: a surface has b3, t0 to t7 and s0 to s3 (ADR-0021)",
 					binding.name.c_str(), registerLetter(binding.kind), static_cast<unsigned>(binding.slot));
@@ -437,7 +575,7 @@ int main(int argc, char** argv)
 		return 1;
 	}
 
-	std::optional<std::vector<ShaderBinding>> bindings = collectBindings(reflection.Get(), shown);
+	std::optional<std::vector<ShaderBinding>> bindings = collectBindings(reflection.Get(), options->stage, shown);
 	if (!bindings || (options->isSurface && !checkSurfaceSlots(*bindings, shown))) {
 		return 1;
 	}
