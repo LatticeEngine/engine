@@ -190,6 +190,7 @@ namespace {
 			Camera& camera = node.addComponent<Camera>();
 			camera.setFieldOfView(kPi / 2.0f);
 			camera.setExposure(-std::log2(1.2f));	// light is multiplied by 1
+			camera.setAntiAliasing(lattice::renderer::AntiAliasing::None);	// each image stands alone; see TemporalTests.cpp
 			return camera;
 		}
 
@@ -300,8 +301,8 @@ namespace {
 		Level _previousLevel{ Level::Info };
 	};
 
-	// Without a depth buffer, what is drawn last stays: the order can be seen.
-	class D3D12SceneOrder : public D3D12Scene {
+	// The caller gives no depth target.
+	class D3D12SceneWithoutDepth : public D3D12Scene {
 	protected:
 		[[nodiscard]] Format depthFormat() const override { return Format::Unknown; }
 	};
@@ -318,6 +319,9 @@ TEST(RendererCamera, Defaults)
 	EXPECT_EQ(camera.farPlane(), 1000.0f);
 	EXPECT_EQ(camera.exposure(), 15.0f);
 	EXPECT_EQ(camera.priority(), 0);
+	EXPECT_EQ(camera.antiAliasing(), lattice::renderer::AntiAliasing::Temporal);
+	EXPECT_EQ(camera.renderScale(), 1.0f);
+	EXPECT_EQ(camera.sharpness(), 0.3f);
 	EXPECT_NE(camera.node().transform(), nullptr);	// added with it
 }
 
@@ -654,17 +658,40 @@ TEST_F(D3D12Scene, ObjectsAreGroupedBySurfaceThenByMaterial)
 	EXPECT_EQ(renderer->stats().materialChanges, 3u);
 }
 
-TEST_F(D3D12SceneOrder, FromNearToFar)
+TEST_F(D3D12Scene, FromNearToFar)
 {
 	makeCamera();
-	// Same material, so only the distance decides; the surface shows the position on its right half.
+	// Three squares at the same place, whose vertices have another normal: at the same depth, the last one
+	// drawn stays. A triangle far behind, too thin to be seen, moves the centre of their boxes away.
 	const MaterialHandle normals = renderer->createMaterial({ .surface = "Normals" });
-	makeCube(Vec3(0.0f, 0.0f, 2.0f), normals);
-	makeCube(Vec3(0.0f, 0.0f, 0.0f), normals);
-	makeCube(Vec3(0.0f, 0.0f, 1.0f), normals);
+	const auto square = [&](float behind) {
+		lattice::renderer::MeshData data;
+		const Vec3 normal = Vec3(behind, 0.0f, -1.0f).normalisedCopy();
+		for (const auto& [x, y] : { std::pair{ -1.0f, 1.0f }, std::pair{ 1.0f, 1.0f }, std::pair{ 1.0f, -1.0f }, std::pair{ -1.0f, -1.0f } })
+			data.vertices.push_back({ Vec3(x, y, 0.0f), normal, {} });
+		data.vertices.push_back({ Vec3(0.0f, 0.0f, behind), normal, {} });
+		data.indices = { 0, 1, 2, 0, 2, 3, 4, 4, 4 };
+		return renderer->createMesh(data);
+	};
+	for (const float behind : { 4.0f, 1.0f, 2.0f })
+		scene->createNode("square").addComponent<MeshRenderer>(square(behind), normals);
 	update();
 	render();
-	EXPECT_NEAR(at(8, 8).z, 1.5f, 0.01f);	// drawn last: the front face of the farthest
+	EXPECT_EQ(renderer->stats().draws, 3u);
+	EXPECT_NEAR(middle().x / -middle().z, 4.0f, 0.05f);	// the farthest
+}
+
+// --- The depth, for what is drawn on top (ADR-0023) ---
+
+TEST_F(D3D12SceneWithoutDepth, TheCloserObjectStillHidesTheOther)
+{
+	makeCamera();
+	makeCube(Vec3(0.0f, 0.0f, 3.0f), colored(kGreen));
+	makeCube(Vec3(0.0f, 0.0f, 0.0f), colored(kRed));
+	makeCube(Vec3(0.0f, 0.0f, 1.5f), colored(kGreen));
+	update();
+	render();
+	expectNear(middle(), kRed);
 }
 
 // --- HDR, exposure, tone mapping ---

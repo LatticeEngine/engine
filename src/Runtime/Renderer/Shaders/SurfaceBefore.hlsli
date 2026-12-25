@@ -28,6 +28,10 @@ cbuffer LatticeFrame : register(b0)
     float3   latticeAmbientGround;   // in lux, times the exposure
     float    latticePadding;
     LatticeDirectionalLight latticeDirectionalLights[4];
+    // Without the jitter of the temporal anti-aliasing, which latticeViewProjection has (ADR-0023):
+    // where a point is in this image, and where it was in the previous one.
+    float4x4 latticeStillViewProjection;
+    float4x4 latticePreviousViewProjection;
 };
 
 // Once per object.
@@ -35,7 +39,19 @@ cbuffer LatticeObject : register(b1)
 {
     float4x4 latticeWorld;
     float4x4 latticeNormalMatrix;   // turns normals: the inverse transpose of latticeWorld, up to a factor
+    float4x4 latticePreviousWorld;  // the one of the previous image
 };
+
+// Where a vertex is, in the world and on the screen. The objects are drawn twice, first for their depth,
+// and only the same depth is kept the second time (ADR-0023, section 3): precise makes every shader
+// that calls this compute the same bits.
+void latticePlace(float3 position, out float4 worldPosition, out float4 clipPosition)
+{
+    precise const float4 inWorld = mul(latticeWorld, float4(position, 1.0));
+    precise const float4 onScreen = mul(latticeViewProjection, inWorld);
+    worldPosition = inWorld;
+    clipPosition = onScreen;
+}
 
 // A point light, or a spot.
 struct LatticeLocalLight

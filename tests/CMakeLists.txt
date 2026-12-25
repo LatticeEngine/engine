@@ -87,6 +87,7 @@ add_executable(lattice_tests
     Renderer/SceneRenderingTests.cpp
     Renderer/ShapesTests.cpp
     Renderer/SurfaceTests.cpp
+    Renderer/TemporalTests.cpp
     Scene/ComponentTests.cpp
     Scene/InterpolationTests.cpp
     Scene/SceneTests.cpp

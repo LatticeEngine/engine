@@ -20,7 +20,8 @@ namespace lattice::rhi {
 		RGBA8UnormSrgb = 6,	///< RGBA8Unorm holding sRGB colours: linear once read by a shader, converted back when written (ADR-0020). An image of colours, the back buffer
 		RGBA16Float = 7,	///< 4 floats of 16 bits: a colour that can be above 1, up to 65504, for a render target (ADR-0021)
 		R32Float = 8,		///< 1 float: any number, for a storage texture. Unlike the ones above, a compute shader can also read it back where it writes it (ADR-0022)
-		R32Uint = 9			///< 1 unsigned integer, for a storage texture: as R32Float, and with atomic operations. A shader reads it with Load, not through a sampler (ADR-0022)
+		R32Uint = 9,		///< 1 unsigned integer, for a storage texture: as R32Float, and with atomic operations. A shader reads it with Load, not through a sampler (ADR-0022)
+		RG16Float = 10		///< 2 floats of 16 bits, for a render target: how far each pixel moved (ADR-0023)
 	};
 
 	/// The size of one pixel, or of one field of a vertex; 0 for Unknown.
@@ -37,6 +38,7 @@ namespace lattice::rhi {
 		case Format::RGBA16Float:    return 8;
 		case Format::R32Float:       return 4;
 		case Format::R32Uint:        return 4;
+		case Format::RG16Float:      return 4;
 		}
 		return 0;
 	}

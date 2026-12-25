@@ -113,6 +113,9 @@ namespace lattice::rhi {
 		/// there is nothing to destroy (ADR-0020, section 3). A null handle if desc is not valid; the
 		/// reason is in the log.
 		[[nodiscard]] virtual SamplerHandle createSampler(const SamplerDesc& desc) = 0;
+		/// What sampler was created from: to create another one that differs a little. nullptr if the handle
+		/// is null. Valid until the next createSampler.
+		[[nodiscard]] virtual const SamplerDesc* samplerDesc(SamplerHandle sampler) const = 0;
 
 		/// The pixels asked for with CommandList::readTexture, or the bytes with readBuffer, once the GPU has copied them; nothing
 		/// before that. It never blocks: ask again at the next frame, or call waitIdle() first. Giving

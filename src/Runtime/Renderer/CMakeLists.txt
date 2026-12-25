@@ -11,10 +11,12 @@ lattice_add_module(Renderer
         Private/source/Renderer/Renderer.cpp
         Private/source/Renderer/Shapes.cpp
         Private/source/Renderer/Surface.cpp
+        Private/source/Renderer/Temporal.cpp
     HEADERS
         Private/include/Renderer/Exposure.h
         Private/include/Renderer/Surface.h
         Private/include/Renderer/SurfaceConstants.h
+        Private/include/Renderer/Temporal.h
         Public/include/Renderer/Camera.h
         Public/include/Renderer/Light.h
         Public/include/Renderer/Material.h

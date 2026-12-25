@@ -114,6 +114,8 @@ namespace lattice::rhi {
 		/// depth to hide what is behind. A null depth: no depth target. The pipeline must agree:
 		/// its renderTargetFormat is the one of target, and its depthFormat the one of depth, or Unknown
 		/// without it (ADR-0019, section 5).
+		/// A null target with a depth: only the depth is written, with a pipeline whose renderTargetFormat
+		/// is Unknown (ADR-0023, section 8). Both null is an error.
 		virtual void setRenderTarget(TextureHandle target, TextureHandle depth = {}) = 0;
 		/// The following draws map clip space to viewport.
 		virtual void setViewport(const Viewport& viewport) = 0;
@@ -220,8 +222,8 @@ namespace lattice::rhi {
 
 		/// Records a copy of texture for the CPU, which gets it with Device::takeReadback once the
 		/// GPU has made it (ADR-0020, section 5). The pixels are those left by the commands recorded
-		/// before. The format of texture must be one of those with 4 x 8 bits, RGBA16Float, R32Float or
-		/// R32Uint. A back buffer, a render target or a storage texture must be in the CopySource state; a
+		/// before. The format of texture must be one of those with 4 x 8 bits, RGBA16Float, RG16Float,
+		/// R32Float or R32Uint. A back buffer, a render target or a storage texture must be in the CopySource state; a
 		/// sampled texture needs no barrier.
 		/// @param level Which of its mipmaps to copy; 0 is the full image.
 		/// @return A null handle if it fails; the reason is in the log.

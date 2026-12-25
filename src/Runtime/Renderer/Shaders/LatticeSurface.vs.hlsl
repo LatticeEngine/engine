@@ -12,10 +12,12 @@ struct VertexInput
 LatticeInterpolants main(VertexInput input)
 {
     LatticeInterpolants output;
-    const float4 worldPosition = mul(latticeWorld, float4(input.position, 1.0));
+    float4 worldPosition;
+    precise float4 clipPosition;
+    latticePlace(input.position, worldPosition, clipPosition);
     output.worldPosition = worldPosition.xyz;
     output.normal        = mul((float3x3)latticeNormalMatrix, input.normal);
     output.uv            = input.uv;
-    output.position      = mul(latticeViewProjection, worldPosition);
+    output.position      = clipPosition;
     return output;
 }

@@ -55,6 +55,17 @@ namespace lattice::d3d12 {
 			return D3D12_CULL_MODE_NONE;
 		}
 
+		// The D3D12 comparison of an RHI one: of the new pixel with the one already there.
+		D3D12_COMPARISON_FUNC toD3D12(rhi::DepthCompare compare)
+		{
+			switch (compare)
+			{
+			case rhi::DepthCompare::Greater:	return D3D12_COMPARISON_FUNC_GREATER;
+			case rhi::DepthCompare::Equal:		return D3D12_COMPARISON_FUNC_EQUAL;
+			}
+			return D3D12_COMPARISON_FUNC_GREATER;
+		}
+
 		// The D3D12 address mode of an RHI one.
 		D3D12_TEXTURE_ADDRESS_MODE toD3D12(rhi::AddressMode mode)
 		{
@@ -691,25 +702,27 @@ namespace lattice::d3d12 {
 
 	rhi::PipelineHandle Device::createPipeline(const rhi::PipelineDesc& desc)
 	{
-		if (!desc.pixelShader || !desc.vertexShader)
+		const bool hasDepth = desc.depthFormat != rhi::Format::Unknown;
+		const bool hasColor = desc.renderTargetFormat != rhi::Format::Unknown;
+		if (!hasColor && !hasDepth)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": renderTargetFormat is Unknown (SwapChain::format() for the back buffer), and so is depthFormat: it draws into nothing", desc.name);
+			return {};
+		}
+
+		// Without a colour, the depth can be written without a pixel shader.
+		if (!desc.vertexShader || (hasColor && !desc.pixelShader))
 		{
 			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": it needs a vertex shader and a pixel shader", desc.name);
 			return {};
 		}
 
-		if (desc.pixelShader->stage != rhi::ShaderStage::Pixel || desc.vertexShader->stage != rhi::ShaderStage::Vertex)
+		if ((desc.pixelShader && desc.pixelShader->stage != rhi::ShaderStage::Pixel) || desc.vertexShader->stage != rhi::ShaderStage::Vertex)
 		{
 			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": a shader is not of its stage (vertexShader must be a vertex shader, pixelShader a pixel shader)", desc.name);
 			return {};
 		}
 
-		if (desc.renderTargetFormat == rhi::Format::Unknown)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": renderTargetFormat is Unknown (SwapChain::format() for the back buffer)", desc.name);
-			return {};
-		}
-
-		const bool hasDepth = desc.depthFormat != rhi::Format::Unknown;
 		if (hasDepth && desc.depthFormat != rhi::Format::D32Float)
 		{
 			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": depthFormat must be D32Float, or Unknown to draw without a depth target", desc.name);
@@ -727,7 +740,7 @@ namespace lattice::d3d12 {
 		pipeline.depthFormat = desc.depthFormat;
 
 		const std::array shaders{ desc.vertexShader, desc.pixelShader };
-		if (!createBindings(shaders, desc.name, pipeline))
+		if (!createBindings(std::span(shaders).first(desc.pixelShader ? 2 : 1), desc.name, pipeline))
 			return {};
 
 		std::vector<std::string> semantics;
@@ -761,7 +774,8 @@ namespace lattice::d3d12 {
 		D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc{};
 		psoDesc.pRootSignature = pipeline.rootSignature.Get();
 		psoDesc.VS = { desc.vertexShader->code.data(), desc.vertexShader->code.size() };
-		psoDesc.PS = { desc.pixelShader->code.data(), desc.pixelShader->code.size() };
+		if (desc.pixelShader)
+			psoDesc.PS = { desc.pixelShader->code.data(), desc.pixelShader->code.size() };
 
 		psoDesc.InputLayout = { elements.data(), static_cast<UINT>(elements.size()) };
 		psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
@@ -776,14 +790,13 @@ namespace lattice::d3d12 {
 		{
 			psoDesc.DepthStencilState.DepthEnable = desc.depthTest;
 			psoDesc.DepthStencilState.DepthWriteMask = desc.depthWrite ? D3D12_DEPTH_WRITE_MASK_ALL : D3D12_DEPTH_WRITE_MASK_ZERO;
-			// Reversed-Z: the greater depth is the closer one (ADR-0019, section 4).
-			psoDesc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_GREATER;
+			psoDesc.DepthStencilState.DepthFunc = toD3D12(desc.depthCompare);
 			psoDesc.DSVFormat = toDxgi(desc.depthFormat);
 		}
 
 		psoDesc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
 		psoDesc.SampleMask = UINT_MAX;
-		psoDesc.NumRenderTargets = 1;
+		psoDesc.NumRenderTargets = hasColor ? 1 : 0;	// the format is then Unknown, as D3D12 wants
 		psoDesc.RTVFormats[0] = toDxgi(desc.renderTargetFormat);
 		psoDesc.SampleDesc.Count = 1;
 
@@ -967,9 +980,9 @@ namespace lattice::d3d12 {
 
 	rhi::TextureHandle Device::createRenderTarget(const rhi::TextureDesc& desc)
 	{
-		if (desc.format != rhi::Format::RGBA16Float && desc.format != rhi::Format::RGBA8Unorm && desc.format != rhi::Format::RGBA8UnormSrgb)
+		if (desc.format != rhi::Format::RGBA16Float && desc.format != rhi::Format::RG16Float && desc.format != rhi::Format::RGBA8Unorm && desc.format != rhi::Format::RGBA8UnormSrgb)
 		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a render target must be RGBA16Float, RGBA8Unorm or RGBA8UnormSrgb", desc.name);
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a render target must be RGBA16Float, RG16Float, RGBA8Unorm or RGBA8UnormSrgb", desc.name);
 			return {};
 		}
 
@@ -1138,6 +1151,14 @@ namespace lattice::d3d12 {
 			return {};
 		}
 
+		// Written this way, what is not a number is refused too: never equal to itself, it would make a new
+		// sampler at each call.
+		if (!(desc.mipBias >= -rhi::kMaxMipBias && desc.mipBias <= rhi::kMaxMipBias))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create a sampler: its mipBias is {}, it must be from {} to {}", desc.mipBias, -rhi::kMaxMipBias, rhi::kMaxMipBias);
+			return {};
+		}
+
 		// A few samplers at most: looking at each one is fast enough.
 		for (const rhi::SamplerHandle handle : _samplerHandles)
 		{
@@ -1151,6 +1172,7 @@ namespace lattice::d3d12 {
 		sampler.native.AddressU = toD3D12(desc.addressU);
 		sampler.native.AddressV = toD3D12(desc.addressV);
 		sampler.native.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;	// for volumes only
+		sampler.native.MipLODBias = desc.mipBias;
 		sampler.native.MaxAnisotropy = desc.maxAnisotropy;
 		sampler.native.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;	// not a comparison sampler
 		sampler.native.MinLOD = 0.0f;
@@ -1159,6 +1181,12 @@ namespace lattice::d3d12 {
 		const rhi::SamplerHandle handle = _samplers.add(sampler);
 		_samplerHandles.push_back(handle);
 		return handle;
+	}
+
+	const rhi::SamplerDesc* Device::samplerDesc(rhi::SamplerHandle handle) const
+	{
+		const Sampler* found = _samplers.get(handle);
+		return found != nullptr ? &found->desc : nullptr;
 	}
 
 	Sampler* Device::sampler(rhi::SamplerHandle handle)

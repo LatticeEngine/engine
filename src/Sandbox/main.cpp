@@ -34,7 +34,9 @@
 // by a low sun, a bulb that goes around and a torch that sweeps. It describes a scene and draws nothing.
 //
 // Drag with the left button to turn around the scene, wheel to come closer, 1, 2 and 3 to turn
-// the sun, the bulb and the torch on or off, 4 to stop and start the automatic exposure, Escape to quit.
+// the sun, the bulb and the torch on or off, 4 to stop and start the automatic exposure, 5 to turn the
+// anti-aliasing on or off, 6 to draw the scene at 100, 67 or 50 % of the window, 7 to turn the sharpness
+// on or off, Escape to quit.
 
 namespace
 {
@@ -42,6 +44,7 @@ namespace
 	using lattice::math::Vec3;
 	using lattice::math::Vec4;
 	using lattice::math::toRadians;
+	using lattice::renderer::AntiAliasing;
 	using lattice::renderer::Camera;
 	using lattice::renderer::ExposureMode;
 	using lattice::renderer::Light;
@@ -178,12 +181,12 @@ namespace
 		float _distance = 6.5f;
 	};
 
-	// Shows the frames and the fixed steps per second in the title of the window.
+	// Shows the frames and the fixed steps per second in the title of the window, and the anti-aliasing.
 	class TitleStats final : public Component
 	{
 	public:
-		// window must outlive the component.
-		explicit TitleStats(lattice::platform::Window& window) : _window(&window) {}
+		// window and camera must outlive the component.
+		TitleStats(lattice::platform::Window& window, const Camera& camera) : _window(&window), _camera(&camera) {}
 
 		void fixedUpdate(float /*fixedDeltaTime*/) override { ++_steps; }
 
@@ -193,7 +196,9 @@ namespace
 			_elapsed += deltaTime;
 			if (_elapsed < 1.0f)	// once per second, not every frame
 				return;
-			_window->setTitle(std::format("Lattice Sandbox | {:.0f} FPS | {:.0f} fixed steps/s", _frames / _elapsed, _steps / _elapsed));
+			const std::string antiAliasing = _camera->antiAliasing() == AntiAliasing::None ? "no anti-aliasing"
+				: std::format("scene at {:.0f} %, sharpness {}", _camera->renderScale() * 100.0f, _camera->sharpness());
+			_window->setTitle(std::format("Lattice Sandbox | {:.0f} FPS | {:.0f} fixed steps/s | {}", _frames / _elapsed, _steps / _elapsed, antiAliasing));
 			_frames = 0;
 			_steps = 0;
 			_elapsed = 0.0f;
@@ -201,6 +206,7 @@ namespace
 
 	private:
 		lattice::platform::Window* _window;
+		const Camera* _camera;
 		int _frames = 0;
 		int _steps = 0;
 		float _elapsed = 0.0f;
@@ -222,8 +228,8 @@ namespace
 				return;
 			}
 
-			scene().createNode("stats").addComponent<TitleStats>(window());
 			makeCamera();
+			_camera->node().addComponent<TitleStats>(window(), *_camera);
 			makeObjects(crateImage, tileNormals);
 			makeLights();
 		}
@@ -250,6 +256,9 @@ namespace
 			case Key::Num2: toggle("bulb"); break;
 			case Key::Num3: toggle("torch"); break;
 			case Key::Num4: toggleExposure(); break;
+			case Key::Num5: toggleAntiAliasing(); break;
+			case Key::Num6: changeScale(); break;
+			case Key::Num7: toggleSharpness(); break;
 			default: break;
 			}
 		}
@@ -388,6 +397,25 @@ namespace
 		{
 			if (_camera != nullptr)
 				_camera->setExposureMode(_camera->exposureMode() == ExposureMode::Manual ? ExposureMode::Automatic : ExposureMode::Manual);
+		}
+
+		void toggleAntiAliasing()
+		{
+			if (_camera != nullptr)
+				_camera->setAntiAliasing(_camera->antiAliasing() == AntiAliasing::None ? AntiAliasing::Temporal : AntiAliasing::None);
+		}
+
+		// 100 %, 67 %, 50 %, and again. The title of the window shows it.
+		void changeScale()
+		{
+			if (_camera != nullptr)
+				_camera->setRenderScale(_camera->renderScale() == 1.0f ? 0.67f : _camera->renderScale() == 0.67f ? 0.5f : 1.0f);
+		}
+
+		void toggleSharpness()
+		{
+			if (_camera != nullptr)
+				_camera->setSharpness(_camera->sharpness() == 0.0f ? 0.3f : 0.0f);
 		}
 
 		Camera* _camera = nullptr;	// belongs to the scene

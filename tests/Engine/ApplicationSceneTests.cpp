@@ -64,7 +64,9 @@ namespace {
 			camera = &scene().createNode("camera");
 			camera->addComponent<Transform>(Vec3(0.0f, 0.0f, -2.0f));
 			// These two show the colour of the cube as it is.
-			camera->addComponent<Camera>().setExposure(-std::log2(1.2f));
+			Camera& settings = camera->addComponent<Camera>();
+			settings.setExposure(-std::log2(1.2f));
+			settings.setAntiAliasing(lattice::renderer::AntiAliasing::None);	// each image stands alone
 			const Vec3 light(3.14159265f, 3.14159265f, 3.14159265f);
 			renderer().setAmbientLight({ light, light });
 			const auto green = renderer().createStandardMaterial("Green");
