@@ -225,7 +225,7 @@ namespace lattice::engine {
 		_commandList->barrier(backBuffer, rhi::ResourceState::Present, rhi::ResourceState::RenderTarget);
 
 		// The scene, or the background alone without a camera. Clears both.
-		_renderer->render(*_commandList, { backBuffer, _depthBuffer, width, height, _desc.clearColor }, _time.fixedAlpha);
+		_renderer->render(*_commandList, { backBuffer, _depthBuffer, width, height, _desc.clearColor }, _time.fixedAlpha, _time.deltaTime);
 
 		// The game draws on top, into the whole back buffer, with the depth of the scene.
 		_commandList->setRenderTarget(backBuffer, _depthBuffer);

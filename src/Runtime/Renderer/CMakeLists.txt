@@ -3,6 +3,7 @@
 lattice_add_module(Renderer
     SOURCES
         Private/source/Renderer/Camera.cpp
+        Private/source/Renderer/Exposure.cpp
         Private/source/Renderer/Light.cpp
         Private/source/Renderer/Material.cpp
         Private/source/Renderer/Mesh.cpp
@@ -11,6 +12,7 @@ lattice_add_module(Renderer
         Private/source/Renderer/Shapes.cpp
         Private/source/Renderer/Surface.cpp
     HEADERS
+        Private/include/Renderer/Exposure.h
         Private/include/Renderer/Surface.h
         Private/include/Renderer/SurfaceConstants.h
         Public/include/Renderer/Camera.h
