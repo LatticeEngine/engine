@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <numbers>
 #include <span>
 #include <string>
@@ -20,9 +21,11 @@
 #include "RHI/CommandList.h"
 #include "RHI/Device.h"
 #include "RHI/Pipeline.h"
+#include "RHI/Readback.h"
 #include "RHI/Sampler.h"
 #include "RHI/Texture.h"
 #include "Renderer/Camera.h"
+#include "Renderer/Exposure.h"
 #include "Renderer/MeshRenderer.h"
 #include "Renderer/Surface.h"
 #include "Renderer/SurfaceConstants.h"
@@ -162,6 +165,10 @@ namespace lattice::renderer {
 		for (const std::unique_ptr<Surface>& surface : _surfaces)
 			_device.destroy(surface->pipeline);
 		_device.destroy(_toneMapping);
+		_device.destroy(_histogramPipeline);
+		_device.destroy(_histogram);
+		for (const Measure& measure : _measures)
+			_device.destroy(measure.histogram);
 		_device.destroy(_sceneTexture);
 		_device.destroy(_whiteTexture);	// the sampler belongs to the device
 	}
@@ -350,6 +357,13 @@ namespace lattice::renderer {
 	void Renderer::remove(Camera& camera)
 	{
 		std::erase(_cameras, &camera);
+		// Another camera could be created at the same address.
+		std::erase_if(_measures, [&](const Measure& measure) {
+			if (measure.camera != &camera)
+				return false;
+			_device.destroy(measure.histogram);
+			return true;
+		});
 	}
 
 	void Renderer::add(Light& light)
@@ -425,6 +439,11 @@ namespace lattice::renderer {
 	// ---- The frame -----------------------------------------------------------------------------
 
 	const Camera* Renderer::activeCamera() const noexcept
+	{
+		return findCamera();
+	}
+
+	Camera* Renderer::findCamera() const noexcept
 	{
 		// The first of the highest.
 		const auto it = std::max_element(_cameras.begin(), _cameras.end(),
@@ -511,7 +530,95 @@ namespace lattice::renderer {
 		return !_sceneTexture.isNull();
 	}
 
-	void Renderer::render(rhi::CommandList& commandList, const RenderTargets& targets, float alpha)
+	bool Renderer::createHistogram()
+	{
+		if (!_histogramPipeline.isNull())
+			return true;
+		if (_histogramFailed)
+			return false;
+
+		if (const std::optional<rhi::ShaderBytecode> shader = rhi::loadShader(_device.backend(), "LatticeHistogram", rhi::ShaderStage::Compute)) {
+			rhi::BufferDesc buffer;
+			buffer.usage = rhi::BufferUsage::Storage;
+			buffer.size = sizeof(Histogram);
+			buffer.stride = sizeof(std::uint32_t);
+			buffer.name = "Histogram";
+			_histogram = _device.createBuffer(buffer);
+
+			rhi::ComputePipelineDesc pipeline;
+			pipeline.computeShader = &*shader;
+			pipeline.name = "Histogram";
+			if (!_histogram.isNull())
+				_histogramPipeline = _device.createComputePipeline(pipeline);
+		}
+		_histogramFailed = _histogramPipeline.isNull();
+		if (_histogramFailed)
+			LATTICE_LOG_ERROR(Renderer, "The automatic exposure does not work: the brightness of the scene cannot be measured");
+		return !_histogramFailed;
+	}
+
+	void Renderer::measureScene(rhi::CommandList& commandList, const RenderTargets& targets, const Camera& camera)
+	{
+		if (!createHistogram())
+			return;
+
+		const bool hasDepth = !targets.depth.isNull();
+		HistogramConstants constants;
+		constants.width = targets.width;
+		constants.height = targets.height;
+		constants.exposure = camera.exposureFactor();
+		constants.hasDepth = hasDepth ? 1 : 0;
+
+		constexpr Histogram kEmpty{};
+		commandList.updateBuffer(_histogram, 0, kEmpty.data(), sizeof(kEmpty));
+		if (hasDepth)
+			commandList.barrier(targets.depth, rhi::ResourceState::DepthWrite, rhi::ResourceState::ShaderRead);
+		commandList.setComputePipeline(_histogramPipeline);
+		commandList.setConstants(0, constants);
+		commandList.setTexture(0, _sceneTexture);
+		commandList.setTexture(1, hasDepth ? targets.depth : _sceneTexture);	// the slot needs one, even if it is not read
+		commandList.setStorageBuffer(0, _histogram);
+		commandList.dispatch((targets.width + 7) / 8, (targets.height + 7) / 8);	// groups of 8 x 8 pixels
+		if (hasDepth)
+			commandList.barrier(targets.depth, rhi::ResourceState::ShaderRead, rhi::ResourceState::DepthWrite);
+		commandList.barrier(_histogram, rhi::ResourceState::ShaderWrite, rhi::ResourceState::CopySource);
+
+		// At most one per frame in flight, and the one being recorded: more means lists that were never
+		// submitted, whose results never come.
+		if (_measures.size() > rhi::kFramesInFlight + 1) {
+			_device.destroy(_measures.front().histogram);
+			_measures.erase(_measures.begin());
+		}
+		const rhi::ReadbackHandle readback = commandList.readBuffer(_histogram, 0, sizeof(Histogram));
+		if (!readback.isNull())
+			_measures.push_back({ readback, &camera, camera._exposureVersion });
+	}
+
+	std::optional<float> Renderer::takeMeasure(const Camera& camera)
+	{
+		std::optional<float> newest;
+		std::size_t kept = 0;
+		for (const Measure& measure : _measures) {
+			if (measure.camera != &camera || measure.version != camera._exposureVersion || camera.exposureMode() == ExposureMode::Manual) {
+				_device.destroy(measure.histogram);
+				continue;
+			}
+			const std::optional<rhi::ReadbackData> data = _device.takeReadback(measure.histogram);
+			if (!data) {
+				_measures[kept++] = measure;	// not there yet
+				continue;
+			}
+			Histogram histogram{};
+			std::memcpy(histogram.data(), data->pixels.data(), std::min(sizeof(histogram), data->pixels.size()));
+			// Nothing was drawn: the last measure stays.
+			if (const std::optional<float> exposure = measureExposure(histogram))
+				newest = exposure;
+		}
+		_measures.resize(kept);
+		return newest;
+	}
+
+	void Renderer::render(rhi::CommandList& commandList, const RenderTargets& targets, float alpha, float deltaTime)
 	{
 		_stats = {};
 		_stats.objects = static_cast<std::uint32_t>(_objects.size());
@@ -521,11 +628,14 @@ namespace lattice::renderer {
 		if (!targets.depth.isNull())
 			commandList.clearDepth(targets.depth);
 
-		const Camera* camera = activeCamera();
+		Camera* camera = findCamera();
 		if (camera == nullptr || camera->node().transform() == nullptr || !prepareScene(targets)) {
 			commandList.clearRenderTarget(targets.color, targets.clearColor);
 			return;
 		}
+
+		// Before anything uses the exposure: it is the same for the whole frame.
+		camera->adaptExposure(takeMeasure(*camera), deltaTime);
 
 		// 1. The scene, in colours that can be above 1.
 		const float width = static_cast<float>(targets.width);
@@ -536,8 +646,12 @@ namespace lattice::renderer {
 		commandList.setScissor({ 0, 0, targets.width, targets.height });
 		drawObjects(commandList, *camera, width / height, alpha);
 
-		// 2. The tone mapping. It writes every pixel of the target: no need to clear it.
+		// 2. Its brightness, for the exposure of the next frames.
 		commandList.barrier(_sceneTexture, rhi::ResourceState::RenderTarget, rhi::ResourceState::ShaderRead);
+		if (camera->exposureMode() == ExposureMode::Automatic)
+			measureScene(commandList, targets, *camera);
+
+		// 3. The tone mapping. It writes every pixel of the target: no need to clear it.
 		commandList.setRenderTarget(targets.color);
 		commandList.setPipeline(_toneMapping);
 		commandList.setTexture(0, _sceneTexture);

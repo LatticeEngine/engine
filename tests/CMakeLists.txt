@@ -80,6 +80,7 @@ add_executable(lattice_tests
     RHI/PoolTests.cpp
     RHI/ShaderTests.cpp
     RHI/ShaderFileTests.cpp
+    Renderer/ExposureTests.cpp
     Renderer/LightingTests.cpp
     Renderer/MaterialTests.cpp
     Renderer/MeshTests.cpp

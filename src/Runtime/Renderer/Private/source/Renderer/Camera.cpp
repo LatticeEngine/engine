@@ -1,9 +1,11 @@
 #include "Renderer/Camera.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
 #include "LatticeAssert.h"
+#include "Renderer/Exposure.h"
 #include "Renderer/Renderer.h"
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
@@ -32,7 +34,66 @@ namespace lattice::renderer {
 	{
 		// The luminance that saturates a sensor of ISO 100 is 1.2 * 2^EV100 cd/m2 (ISO 12232, with a
 		// lens that lets 65 % of the light through): it becomes 1.
-		return 1.0f / (1.2f * std::exp2(_exposure));
+		return 1.0f / (1.2f * std::exp2(currentExposure()));
+	}
+
+	void Camera::setExposureMode(ExposureMode mode) noexcept
+	{
+		if (mode == _exposureMode)
+			return;
+		_exposureMode = mode;
+		_adapted.reset();
+		resetExposure();
+	}
+
+	void Camera::setExposureLimits(float minEv, float maxEv) noexcept
+	{
+		LATTICE_ASSERT(std::isfinite(minEv) && std::isfinite(maxEv) && minEv <= maxEv, Renderer, "Camera: the exposure limits must be finite, the lowest first");
+		_minExposure = minEv;
+		_maxExposure = maxEv;
+	}
+
+	void Camera::setExposureCompensation(float ev) noexcept
+	{
+		LATTICE_ASSERT(std::isfinite(ev), Renderer, "Camera: the exposure compensation must be a finite number");
+		_compensation = ev;
+	}
+
+	void Camera::setExposureSpeed(float toBright, float toDark) noexcept
+	{
+		LATTICE_ASSERT(std::isfinite(toBright) && std::isfinite(toDark) && toBright > 0.0f && toDark > 0.0f, Renderer, "Camera: the exposure speeds must be finite and above 0");
+		_speedToBright = toBright;
+		_speedToDark = toDark;
+	}
+
+	void Camera::resetExposure() noexcept
+	{
+		// _adapted stays: without it, the image would flash until the next measure.
+		_measured.reset();
+		_adaptAtOnce = true;
+		++_exposureVersion;
+	}
+
+	float Camera::currentExposure() const noexcept
+	{
+		if (_exposureMode == ExposureMode::Manual)
+			return _exposure;
+		return std::clamp(_adapted.value_or(_exposure), _minExposure, _maxExposure);
+	}
+
+	void Camera::adaptExposure(std::optional<float> measured, float seconds) noexcept
+	{
+		if (_exposureMode == ExposureMode::Manual)
+			return;
+		if (measured)
+			_measured = measured;
+		if (!_measured)
+			return;
+
+		// The limits are for the target: past them, coming back would take time and nothing would move.
+		const float target = std::clamp(*_measured - _compensation, _minExposure, _maxExposure);
+		_adapted = _adaptAtOnce ? target : approachExposure(currentExposure(), target, _speedToBright, _speedToDark, seconds);
+		_adaptAtOnce = false;
 	}
 
 	math::Mat4 Camera::viewMatrix(float alpha) const

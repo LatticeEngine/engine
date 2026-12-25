@@ -218,11 +218,12 @@ function(lattice_add_surfaces target)
     get_filename_component(engineDir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/Runtime/Renderer/Shaders" ABSOLUTE)
     _lattice_executable_dir(${target} binaryDir executableDir)
 
-    # The shaders of the engine: the vertex shader of the surfaces, and the two of the tone mapping.
+    # The shaders of the engine: the vertex shader of the surfaces, the two of the tone
+    # mapping, and the one that measures the brightness of the image.
     set(outputs "")
     set(sources "${engineDir}/SurfaceBefore.hlsli" "${engineDir}/SurfaceAfter.hlsli"
         "${engineDir}/Lighting.hlsli")
-    foreach(stem IN ITEMS LatticeSurface.vs LatticeFullScreen.vs LatticeToneMapping.ps)
+    foreach(stem IN ITEMS LatticeSurface.vs LatticeFullScreen.vs LatticeToneMapping.ps LatticeHistogram.cs)
         string(REGEX MATCH "[^.]+$" stage ${stem})
         set(source "${engineDir}/${stem}.hlsl")
         _lattice_add_shader_command(${target} STEM ${stem} STAGE ${stage}

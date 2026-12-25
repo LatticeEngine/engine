@@ -145,9 +145,12 @@ namespace lattice::renderer {
 		///
 		/// Changes the render target, the viewport and the scissor of commandList: set them again to
 		/// draw on top.
+		/// With a camera in the Automatic exposure mode, also measures the brightness of the scene, for the
+		/// next frames (ADR-0022, section 8). commandList must then be submitted, to the graphics queue.
 		/// @param alpha Time::fixedAlpha, the position between the last two fixed steps, for what
 		/// Transform::setInterpolated concerns: objects, camera and lights. 1 is where they are.
-		void render(rhi::CommandList& commandList, const RenderTargets& targets, float alpha = 1.0f);
+		/// @param deltaTime Time::deltaTime, for the automatic exposure: 0 only applies a first measure.
+		void render(rhi::CommandList& commandList, const RenderTargets& targets, float alpha = 1.0f, float deltaTime = 0.0f);
 		/// The last scene drawn, before the tone mapping: an RGBA16Float render target, in the
 		/// RenderTarget state, of the size of the targets. Null before the first frame with a camera.
 		[[nodiscard]] rhi::TextureHandle sceneTexture() const noexcept { return _sceneTexture; }
@@ -180,6 +183,18 @@ namespace lattice::renderer {
 		// cannot be created: the reason is logged once, not at each frame.
 		bool prepareScene(const RenderTargets& targets);
 		bool createToneMapping();
+
+		// activeCamera(), which can be changed.
+		Camera* findCamera() const noexcept;
+		// Creates what measureScene() needs, once. false if it failed, which is logged the first time.
+		bool createHistogram();
+		// Counts the pixels of _sceneTexture, in the ShaderRead state, by brightness. The CPU reads the result
+		// a few frames later.
+		void measureScene(rhi::CommandList& commandList, const RenderTargets& targets, const Camera& camera);
+		// The newest brightness measured for camera, in EV100, if one arrived since the last call. The
+		// images of other cameras, or older than its last resetExposure(), are forgotten.
+		std::optional<float> takeMeasure(const Camera& camera);
+
 		// The ambient light, and the strongest directional ones.
 		void fillLights(FrameConstants& frame, float alpha);
 		// The objects camera sees, into the target that is set.
@@ -243,5 +258,16 @@ namespace lattice::renderer {
 		rhi::TextureHandle _sceneTexture;	// null as well if its creation failed at this size
 		std::uint32_t _sceneWidth = 0;
 		std::uint32_t _sceneHeight = 0;
+
+		// The histogram of an image, on its way to the CPU.
+		struct Measure {
+			rhi::ReadbackHandle histogram;
+			const Camera* camera;	// only compared
+			std::uint32_t version;	// Camera::_exposureVersion of this image
+		};
+		std::vector<Measure> _measures;		// the oldest first
+		rhi::ComputePipelineHandle _histogramPipeline;
+		rhi::BufferHandle _histogram;		// a Histogram
+		bool _histogramFailed = false;		// not tried again
 	};
 }

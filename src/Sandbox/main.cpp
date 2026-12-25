@@ -34,7 +34,7 @@
 // by a low sun, a bulb that goes around and a torch that sweeps. It describes a scene and draws nothing.
 //
 // Drag with the left button to turn around the scene, wheel to come closer, 1, 2 and 3 to turn
-// the sun, the bulb and the torch on or off, Escape to quit.
+// the sun, the bulb and the torch on or off, 4 to stop and start the automatic exposure, Escape to quit.
 
 namespace
 {
@@ -43,6 +43,7 @@ namespace
 	using lattice::math::Vec4;
 	using lattice::math::toRadians;
 	using lattice::renderer::Camera;
+	using lattice::renderer::ExposureMode;
 	using lattice::renderer::Light;
 	using lattice::renderer::LightType;
 	using lattice::renderer::MaterialHandle;
@@ -248,6 +249,7 @@ namespace
 			case Key::Num1: toggle("sun"); break;
 			case Key::Num2: toggle("bulb"); break;
 			case Key::Num3: toggle("torch"); break;
+			case Key::Num4: toggleExposure(); break;
 			default: break;
 			}
 		}
@@ -256,7 +258,10 @@ namespace
 		void makeCamera()
 		{
 			Node& node = scene().createNode("camera");
-			node.addComponent<Camera>().setExposure(3.5f);	// nightfall: a bulb is as bright as the sky
+			Camera& camera = node.addComponent<Camera>();
+			camera.setExposure(3.5f);	// nightfall: a bulb is as bright as the sky
+			camera.setExposureMode(ExposureMode::Automatic);	// then follows the lights
+			_camera = &camera;
 			node.addComponent<Orbit>(input());
 		}
 
@@ -379,6 +384,13 @@ namespace
 				node->setActive(!node->activeSelf());
 		}
 
+		void toggleExposure()
+		{
+			if (_camera != nullptr)
+				_camera->setExposureMode(_camera->exposureMode() == ExposureMode::Manual ? ExposureMode::Automatic : ExposureMode::Manual);
+		}
+
+		Camera* _camera = nullptr;	// belongs to the scene
 		MeshHandle _cube;
 		MeshHandle _sphere;
 		std::vector<MaterialHandle> _texturedMaterials;

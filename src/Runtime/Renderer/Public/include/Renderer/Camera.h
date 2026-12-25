@@ -3,6 +3,8 @@
 /// @file
 /// Camera: the component that says from where the scene is seen (ADR-0021).
 
+#include <cstdint>
+#include <optional>
 #include <tuple>
 
 #include "Math/MathsGeneral.h"
@@ -12,6 +14,12 @@
 
 namespace lattice::renderer {
 	class Renderer;
+
+	/// Who chooses the exposure of a Camera (ADR-0022, section 8).
+	enum class ExposureMode : std::uint8_t {
+		Manual = 0,		///< Camera::setExposure: the same light always looks the same
+		Automatic = 1	///< the brightness of the image, as the eye gets used to it
+	};
 
 	/// Shows the scene from its node, looking along the +Z axis of the node, +Y up (ADR-0007). The
 	/// scale of the node is ignored.
@@ -42,11 +50,34 @@ namespace lattice::renderer {
 
 		/// How much light the camera lets in, in EV100, as on a real one: about 15 in full sun, 12 under
 		/// clouds, 5 to 8 indoors, 0 at night. One more makes the image half as bright. 15 by default.
+		/// In the Automatic mode, it is only used until the first measure.
 		[[nodiscard]] float exposure() const noexcept { return _exposure; }
 		/// Any finite value; takes effect at the next frame drawn.
 		void setExposure(float ev100) noexcept;
-		/// What light is multiplied by to give a colour: 1 / (1.2 * 2^EV100).
+		/// What light is multiplied by to give a colour: 1 / (1.2 * 2^EV100), from currentExposure().
 		[[nodiscard]] float exposureFactor() const noexcept;
+
+		/// Manual by default.
+		[[nodiscard]] ExposureMode exposureMode() const noexcept { return _exposureMode; }
+		/// In the Automatic mode, the Renderer measures the brightness of each image, without the
+		/// background, and the exposure follows it two or three frames later. Going to this mode is like
+		/// resetExposure().
+		void setExposureMode(ExposureMode mode) noexcept;
+		/// The automatic exposure never leaves these limits, in EV100: a night stays dark. 0 and 16 by
+		/// default.
+		/// @pre both finite, `minEv <= maxEv`.
+		void setExposureLimits(float minEv, float maxEv) noexcept;
+		/// Makes the automatic image brighter above 0, darker below: 1 is twice as bright. 0 by default.
+		void setExposureCompensation(float ev) noexcept;
+		/// How fast the automatic exposure moves when the image gets brighter, and when it gets darker, in
+		/// EV per second. 3 and 1 by default: the eye gets used to light faster than to darkness.
+		/// @pre both finite and above 0.
+		void setExposureSpeed(float toBright, float toDark) noexcept;
+		/// The next image measured gives the automatic exposure at once, without moving slowly. Call it when
+		/// the camera jumps to another place. Until then, the exposure does not move.
+		void resetExposure() noexcept;
+		/// The EV100 used to draw: exposure(), or the automatic one.
+		[[nodiscard]] float currentExposure() const noexcept;
 
 		/// The camera with the highest one is used; 0 by default.
 		[[nodiscard]] int priority() const noexcept { return _priority; }
@@ -78,10 +109,25 @@ namespace lattice::renderer {
 		/// @}
 
 	private:
+		friend class Renderer;
+		// One step of the automatic exposure; nothing in the Manual mode. measured is the brightness of an
+		// image, in EV100, if there is a new one.
+		void adaptExposure(std::optional<float> measured, float seconds) noexcept;
+
 		float _fieldOfView = math::toRadians(60.0f);
 		float _near = 0.1f;
 		float _far = 1000.0f;
 		float _exposure = 15.0f;	// EV100
+		ExposureMode _exposureMode = ExposureMode::Manual;
+		float _minExposure = 0.0f;
+		float _maxExposure = 16.0f;
+		float _compensation = 0.0f;
+		float _speedToBright = 3.0f;
+		float _speedToDark = 1.0f;
+		std::optional<float> _measured;		// the last measure since resetExposure()
+		std::optional<float> _adapted;		// the automatic exposure; empty before the first measure
+		bool _adaptAtOnce = true;			// the next measure is applied without moving slowly
+		std::uint32_t _exposureVersion = 0;	// changed by resetExposure(): the Renderer ignores older images
 		int _priority = 0;
 		Renderer* _renderer = nullptr;	// the one that knows it; null while disabled
 	};
