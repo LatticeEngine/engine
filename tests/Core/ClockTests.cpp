@@ -70,8 +70,12 @@ TEST(Clock, ElapsedIsTheSumOfTheTicks)
 		sum += clock.tick();
 	}
 	const double elapsed = clock.elapsed();
-	EXPECT_GE(elapsed, sum);
-	EXPECT_LT(elapsed - sum, 0.005);	// only the time since the last tick is missing from the sum
+	const double sinceLastTick = clock.tick();
+	// Only the time since the last tick is missing from the sum. It is measured, not guessed: a busy machine can stop the
+	// test here for a while. The sum of rounded numbers can be off by its last bits.
+	constexpr double ROUNDING = 1e-9;
+	EXPECT_GE(elapsed, sum - ROUNDING);
+	EXPECT_LE(elapsed, sum + sinceLastTick + ROUNDING);
 }
 
 TEST(Clock, ResetStartsAgain)
