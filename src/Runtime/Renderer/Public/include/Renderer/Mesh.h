@@ -33,10 +33,14 @@ namespace lattice::renderer {
 	/// A mesh on the GPU, owned by the Renderer: made by Renderer::createMesh, read with
 	/// Renderer::mesh.
 	struct Mesh {
-		rhi::BufferHandle vertices;		///< of Vertex
-		rhi::BufferHandle indices;		///< of 32 bits
+		rhi::BufferHandle vertices;		///< of Vertex; shared with other meshes (ADR-0024, section 2)
+		rhi::BufferHandle indices;		///< of 32 bits; shared as well. They count from firstVertex
+		std::uint32_t firstVertex{ 0 };	///< where this mesh starts in vertices: the baseVertex of drawIndexed
+		std::uint32_t vertexCount{ 0 };
+		std::uint32_t firstIndex{ 0 };	///< where this mesh starts in indices
 		std::uint32_t indexCount{ 0 };	///< three per triangle
 		geometry::AABB bounds;			///< in the object's own space
+		float radius{ 0.0f };			///< of the sphere around the centre of bounds that contains every vertex
 	};
 
 	struct MeshTag;	///< tag of MeshHandle

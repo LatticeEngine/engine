@@ -48,6 +48,10 @@ namespace lattice::renderer {
 		[[nodiscard]] MaterialHandle material() const noexcept { return _material; }
 		/// Another material, from the next frame drawn. Only this object changes.
 		void setMaterial(MaterialHandle material) noexcept;
+		/// Whether it stops the lights that cast shadows; true by default. False for the glass of a bulb, whose light
+		/// is inside. It still receives the shadows of the others.
+		[[nodiscard]] bool castsShadows() const noexcept { return _castsShadows; }
+		void setCastsShadows(bool castsShadows) noexcept { _castsShadows = castsShadows; }
 
 		/// @}
 
@@ -66,6 +70,7 @@ namespace lattice::renderer {
 
 		MeshHandle _mesh;
 		MaterialHandle _material;
+		bool _castsShadows = true;
 		Renderer* _renderer = nullptr;	// the one that knows it; null while disabled
 		geometry::DynamicBVH::ProxyId _proxy = geometry::DynamicBVH::NULL_PROXY;	// its box in the tree of _renderer; none without a mesh
 		std::uint32_t _draw = 0;	// its place in the draws of the last frame that drew it

@@ -35,11 +35,20 @@ namespace lattice::scene {
 
 namespace lattice::renderer {
 	class Camera;
+	class GeometryBuffers;
 	class MeshRenderer;
+	class ShadowChanges;
+	class ShadowPages;
+	class ShadowPool;
+	struct Clipmap;
 	struct FrameConstants;
 	struct LocalLight;
+	struct LocalShadowMap;
 	struct LocalLightsConstants;
 	struct ObjectConstants;
+	struct ShadowBlock;
+	struct ShadowLightConstants;
+	struct ShadowObjectConstants;
 
 	/// The formats of the images the Renderer draws into.
 	struct RendererDesc {
@@ -56,6 +65,22 @@ namespace lattice::renderer {
 		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };	///< the background, linear
 	};
 
+	/// How the shadows are drawn (ADR-0024, section 1).
+	struct ShadowSettings {
+		/// The side of the texture that holds all the shadows, in texels: a power of 2, from 1024 to 16384. 8192
+		/// takes 256 MB, 4096 takes 64 MB. If it is too small, all the shadows are less precise: see
+		/// RenderStats::shadowCoarser.
+		std::uint32_t poolSize{ 8192 };
+		/// How far from the camera the directional lights have shadows, in metres. Finite, and above 0.
+		float distance{ 500.0f };
+		/// How many texels a soft edge reads, for each pixel and each light: from 1 to 64. More of them give less grain,
+		/// which the temporal anti-aliasing removes as well.
+		std::uint32_t samples{ 16 };
+		/// Whether the parts of the shadows where nothing moved are kept from one frame to the next, instead of being drawn
+		/// again. To look for an error: the shadows must be the same without it, only slower.
+		bool cache{ true };
+	};
+
 	/// What the last frame drew.
 	struct RenderStats {
 		std::uint32_t objects{ 0 };			///< enabled MeshRenderers, seen or not
@@ -63,6 +88,12 @@ namespace lattice::renderer {
 		std::uint32_t pipelineChanges{ 0 };	///< one per surface drawn: objects are sorted
 		std::uint32_t materialChanges{ 0 };	///< one per material drawn
 		std::uint32_t localLights{ 0 };		///< point and spot lights that can reach what is in view
+		/// The parts of 128 x 128 texels of the shadow maps that the image needs, out of (ShadowSettings::poolSize / 128)
+		/// squared. This one and the next one are those of a few frames before: the GPU counts them.
+		std::uint32_t shadowPages{ 0 };
+		/// How many times the precision of the shadows was divided by 2 for them to fit in the pool, from 0 to 4. If it is
+		/// often above 0, ShadowSettings::poolSize is too small for the scene.
+		std::uint32_t shadowCoarser{ 0 };
 	};
 
 	/// Owns the meshes and the materials, shared by the objects of a scene and designated by handles,
@@ -83,15 +114,15 @@ namespace lattice::renderer {
 		/// @name Meshes
 		/// @{
 
-		/// Copies data to the GPU and computes its box; data can go afterwards. name is shown by PIX
-		/// and RenderDoc.
+		/// Copies data to the GPU, into buffers shared by the meshes (ADR-0024, section 2), and computes its
+		/// box; data can go afterwards. name is for the log.
 		///
 		/// A null handle on failure, and an error in category Renderer: no vertex or no index, a number
 		/// of indices that is not a multiple of 3, an index past the last vertex, a position that is
-		/// not a finite number, or a buffer the device could not create.
+		/// not a finite number, or no memory left.
 		[[nodiscard]] MeshHandle createMesh(const MeshData& data, std::string_view name = {});
-		/// Destroys a mesh. Its handles become stale at once; its buffers are released once no frame
-		/// uses them. A null handle is ignored; a stale one logs an error.
+		/// Destroys a mesh. Its handles become stale at once; its place is used again once no frame
+		/// reads it. A null handle is ignored; a stale one logs an error.
 		void destroy(MeshHandle mesh);
 		/// The mesh, or nullptr if the handle is null or stale. Valid until the next createMesh or
 		/// destroy: keep the handle, not the pointer.
@@ -129,6 +160,22 @@ namespace lattice::renderer {
 		[[nodiscard]] const AmbientLight& ambientLight() const noexcept { return _ambientLight; }
 		/// Takes effect at the next frame drawn.
 		void setAmbientLight(const AmbientLight& light) noexcept { _ambientLight = light; }
+
+		/// @}
+
+		/// @name Shadows
+		/// @{
+
+		[[nodiscard]] const ShadowSettings& shadowSettings() const noexcept { return _shadowSettings; }
+		/// Takes effect at the next frame drawn.
+		/// @pre Each value is in the range ShadowSettings gives.
+		void setShadowSettings(const ShadowSettings& settings) noexcept;
+		/// The page table of the last frame, in the Common state: for the tests, and to look for an error. Null if no
+		/// light had shadows.
+		[[nodiscard]] rhi::BufferHandle shadowPageTable() const noexcept { return _shadowTable; }
+		/// The depths seen by the lights, in the pages of shadowPageTable(): a D32Float texture, in the DepthWrite state. Null
+		/// if no light had shadows in the last frame.
+		[[nodiscard]] rhi::TextureHandle shadowPool() const noexcept { return _shadowTexture; }
 
 		/// @}
 
@@ -213,6 +260,19 @@ namespace lattice::renderer {
 		// What the draws of the frame need: the constants, the lights and the objects camera sees. jitter is in
 		// pixels of the scene. isNext: the previous image is the one before, from the same camera.
 		void prepareObjects(FrameConstants& frame, const Camera& camera, float aspect, float alpha, const math::Vec2& jitter, bool isNext);
+		// Creates what the shadows need, and gives the pool its size. false if it failed, which is logged the first time.
+		bool prepareShadows();
+		// Gives maps to the points and the spots of _localLights that cast shadows, in _shadowLights and _localMaps: the
+		// strongest ones if there are too many. firstMap is how many maps come before.
+		void collectShadowLights(std::uint32_t firstMap);
+		// The objects that cast shadows, in view or not, in _casters and _casterBlocks, and what
+		// changed among them since the last call, in _shadowChanges.
+		void collectCasters(float alpha);
+		// Draws the pages of the shadow maps that the frame needs, found from _sceneDepth, in the DepthWrite state.
+		// false if no light has shadows: nothing is changed. Otherwise the target, the viewport, the scissor and the
+		// slots of the frame must be set again; frame then says which maps each light has.
+		// isTemporal is whether the next images will hide the grain of this one.
+		bool updateShadows(rhi::CommandList& commandList, FrameConstants& frame, const math::Mat4& projection, float alpha, bool isTemporal);
 		// The objects of the frame, into the target that is set: first their depth and their motion, then their
 		// colours where the depth is the same.
 		void drawMotion(rhi::CommandList& commandList);
@@ -246,7 +306,8 @@ namespace lattice::renderer {
 		// The objects in view that can be drawn, in _draws, in order.
 		void collectDraws(const geometry::Frustum& frustum, const math::Vec3& eye);
 
-		void releaseBuffers(const Mesh& mesh);
+		// Draws the indices of mesh. bound is the vertex buffer that is set: it only changes with the block.
+		static void drawMesh(rhi::CommandList& commandList, const Mesh& mesh, rhi::BufferHandle& bound);
 		// The surface called name, loaded if it is not yet; nullptr if it cannot be.
 		const Surface* surface(std::string_view name);
 		// What every surface needs: the vertex shader, the default texture and sampler. Once.
@@ -254,10 +315,13 @@ namespace lattice::renderer {
 
 		rhi::Device& _device;
 		RendererDesc _desc;
+		std::unique_ptr<GeometryBuffers> _geometry;	// what _meshes are made of
 		rhi::Pool<MeshTag, Mesh> _meshes;
 
 		std::optional<rhi::ShaderBytecode> _surfaceVertexShader;
 		rhi::TextureHandle _whiteTexture;
+		rhi::BufferHandle _noShadowTable;	// what the surfaces are given when there are no shadows: every slot must be set
+		rhi::BufferHandle _noShadowMaps;
 		rhi::SamplerHandle _defaultSampler;
 		std::vector<std::unique_ptr<Surface>> _surfaces;	// a few: searched by name. Before _materials, which point to them
 		rhi::Pool<MaterialTag, std::unique_ptr<Material>> _materials;	// unique_ptr: a Material never moves
@@ -302,6 +366,22 @@ namespace lattice::renderer {
 		std::uint32_t _previousVersion = 0;			// Camera::_historyVersion
 		math::Mat4 _previousViewProjection;			// without the jitter
 		std::uint64_t _frameNumber = 0;				// of the images with a camera, from 1
+
+		// The shadows (ADR-0024).
+		ShadowSettings _shadowSettings;
+		std::unique_ptr<ShadowPages> _shadowPages;	// null until a light has shadows
+		bool _shadowsFailed = false;		// not tried again
+		rhi::BufferHandle _shadowTable;		// of _shadowPages, if the last frame used it
+		std::unique_ptr<ShadowPool> _shadowPool;	// null like _shadowPages
+		rhi::TextureHandle _shadowTexture;	// of _shadowPool, if the last frame used it
+		std::vector<Clipmap> _clipmaps;		// of the frame; kept to avoid an allocation, like the next ones
+		std::vector<ShadowLightConstants> _shadowLights;
+		std::vector<LocalShadowMap> _localMaps;
+		std::vector<std::uint32_t> _shadowOrder;	// places in _localLights
+		bool _tooManyShadowsLogged = false;
+		std::vector<ShadowObjectConstants> _casters;
+		std::vector<ShadowBlock> _casterBlocks;
+		std::unique_ptr<ShadowChanges> _shadowChanges;	// among _casters
 
 		// The histogram of an image, on its way to the CPU.
 		struct Measure {

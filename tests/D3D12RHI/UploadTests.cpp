@@ -293,6 +293,69 @@ TEST_F(D3D12Upload, TheDataCanBeReusedRightAfterTheCall)
 	EXPECT_EQ(contents(handle), expected);
 }
 
+// --- A part of a buffer (ADR-0024, section 8) ---
+
+TEST_F(D3D12Upload, WritesAPartOfABuffer)
+{
+	std::vector<std::byte> bytes = pattern(1000, 6);
+	const BufferHandle handle = device->createBuffer(bufferDesc(bytes));
+	const std::vector<std::byte> middle = pattern(200, 7);
+	const std::vector<std::byte> end = pattern(100, 8);
+	EXPECT_TRUE(device->writeBuffer(handle, 300, middle.data(), middle.size()));	// after the first data
+	EXPECT_TRUE(device->writeBuffer(handle, 900, end.data(), end.size()));
+	EXPECT_TRUE(device->writeBuffer(handle, 1000, nullptr, 0));						// nothing
+	device->waitIdle();
+	std::copy(middle.begin(), middle.end(), bytes.begin() + 300);
+	std::copy(end.begin(), end.end(), bytes.begin() + 900);
+	EXPECT_EQ(contents(handle), bytes);
+
+	// Later as well, and in an index buffer.
+	EXPECT_TRUE(device->writeBuffer(handle, 0, end.data(), end.size()));
+	BufferDesc desc = bufferDesc(bytes);
+	desc.usage = lattice::rhi::BufferUsage::Index;
+	desc.initialData = nullptr;
+	const BufferHandle indices = device->createBuffer(desc);
+	EXPECT_TRUE(device->writeBuffer(indices, 0, bytes.data(), bytes.size()));
+	device->waitIdle();
+	EXPECT_EQ(contents(indices), bytes);
+	std::copy(end.begin(), end.end(), bytes.begin());
+	EXPECT_EQ(contents(handle), bytes);
+}
+
+TEST_F(D3D12Upload, RefusesToWriteOutsideABuffer)
+{
+	const std::vector<std::byte> bytes = pattern(100, 9);
+	const BufferHandle handle = device->createBuffer(bufferDesc(bytes));
+	const auto expectRefused = [&](BufferHandle buffer, std::uint64_t offset, std::uint64_t size, std::string_view what) {
+		EXPECT_FALSE(device->writeBuffer(buffer, offset, bytes.data(), size));
+		Logger::getInstance().flush();
+		ASSERT_EQ(errors.size(), 1u);
+		EXPECT_NE(errors[0].find(what), std::string::npos) << errors[0];
+		errors.clear();
+	};
+	expectRefused(handle, 1, 100, "Write of 100 bytes at 1");
+	expectRefused(handle, 0, 101, "Write of 101 bytes");
+	expectRefused(handle, UINT64_MAX - 3, 4, "Write of 4 bytes");	// offset + size is 0
+	expectRefused({}, 0, 4, "null or destroyed");
+	BufferDesc desc = bufferDesc(bytes);
+	desc.usage = lattice::rhi::BufferUsage::Storage;
+	expectRefused(device->createBuffer(desc), 0, 4, "updateBuffer");
+	device->waitIdle();
+	EXPECT_EQ(contents(handle), bytes);
+}
+
+TEST_F(D3D12Upload, TheFramesAreCounted)
+{
+	const std::uint64_t first = device->currentFrame();
+	EXPECT_LT(device->completedFrame(), first);
+	device->beginFrame();
+	device->endFrame();
+	EXPECT_EQ(device->currentFrame(), first + 1);
+	device->waitIdle();
+	EXPECT_GE(device->completedFrame(), first);
+	EXPECT_LT(device->completedFrame(), device->currentFrame());
+}
+
 TEST_F(D3D12Upload, ManyBuffersKeepTheirOwnData)
 {
 	std::vector<BufferHandle> handles;

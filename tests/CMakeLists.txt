@@ -84,7 +84,10 @@ add_executable(lattice_tests
     Renderer/LightingTests.cpp
     Renderer/MaterialTests.cpp
     Renderer/MeshTests.cpp
+    Renderer/RangeAllocatorTests.cpp
     Renderer/SceneRenderingTests.cpp
+    Renderer/ShadowMapsTests.cpp
+    Renderer/ShadowPagesTests.cpp
     Renderer/ShapesTests.cpp
     Renderer/SurfaceTests.cpp
     Renderer/TemporalTests.cpp

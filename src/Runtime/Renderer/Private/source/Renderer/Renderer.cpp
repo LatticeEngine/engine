@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -26,7 +27,11 @@
 #include "RHI/Texture.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Exposure.h"
+#include "Renderer/GeometryBuffers.h"
 #include "Renderer/MeshRenderer.h"
+#include "Renderer/ShadowChanges.h"
+#include "Renderer/ShadowPages.h"
+#include "Renderer/ShadowPool.h"
 #include "Renderer/Surface.h"
 #include "Renderer/SurfaceConstants.h"
 #include "Renderer/Temporal.h"
@@ -44,6 +49,7 @@ namespace lattice::renderer {
 		bool isSpot{ false };
 		float cosOuter{ 1.0f };			///< of the outer angle of a spot
 		float sinOuter{ 0.0f };
+		bool castsShadows{ false };
 	};
 
 	namespace {
@@ -160,6 +166,8 @@ namespace lattice::renderer {
 	Renderer::Renderer(rhi::Device& device, const RendererDesc& desc)
 		: _device(device)
 		, _desc(desc)
+		, _geometry(std::make_unique<GeometryBuffers>(device))
+		, _shadowChanges(std::make_unique<ShadowChanges>())
 	{
 	}
 
@@ -167,7 +175,6 @@ namespace lattice::renderer {
 	{
 		// They would still call it when they are disabled.
 		LATTICE_ASSERT(_objects.empty() && _cameras.empty() && _lights.empty(), Renderer, "The scene must be destroyed before its Renderer");
-		_meshes.forEach([this](const Mesh& mesh) { releaseBuffers(mesh); });
 		for (const std::unique_ptr<Surface>& surface : _surfaces)
 			_device.destroy(surface->pipeline);
 		_device.destroy(_motionPipeline);
@@ -181,6 +188,8 @@ namespace lattice::renderer {
 		destroyImages();
 		for (const rhi::TextureHandle history : _history)
 			_device.destroy(history);
+		_device.destroy(_noShadowTable);
+		_device.destroy(_noShadowMaps);
 		_device.destroy(_whiteTexture);	// the samplers belong to the device
 	}
 
@@ -191,31 +200,13 @@ namespace lattice::renderer {
 		if (!isValid(data, name))
 			return {};
 
-		const std::string verticesName = std::string(name) + " vertices";
-		rhi::BufferDesc vertexDesc;
-		vertexDesc.usage = rhi::BufferUsage::Vertex;
-		vertexDesc.size = static_cast<std::uint64_t>(data.vertices.size()) * sizeof(Vertex);
-		vertexDesc.stride = sizeof(Vertex);
-		vertexDesc.initialData = data.vertices.data();
-		vertexDesc.name = verticesName;
-
-		const std::string indicesName = std::string(name) + " indices";
-		rhi::BufferDesc indexDesc;
-		indexDesc.usage = rhi::BufferUsage::Index;
-		indexDesc.size = static_cast<std::uint64_t>(data.indices.size()) * sizeof(std::uint32_t);
-		indexDesc.stride = sizeof(std::uint32_t);
-		indexDesc.initialData = data.indices.data();
-		indexDesc.name = indicesName;
-
 		Mesh mesh;
-		mesh.vertices = _device.createBuffer(vertexDesc);
-		mesh.indices = _device.createBuffer(indexDesc);
-		if (mesh.vertices.isNull() || mesh.indices.isNull()) {
-			releaseBuffers(mesh);	// the device logged why; the other buffer must not stay
-			return {};
-		}
-		mesh.indexCount = static_cast<std::uint32_t>(data.indices.size());
+		if (!_geometry->add(data, name, mesh))
+			return {};	// logged
 		mesh.bounds = computeBounds(data);
+		const math::Vec3 center = (mesh.bounds.min + mesh.bounds.max) * 0.5f;
+		for (const Vertex& vertex : data.vertices)
+			mesh.radius = std::max(mesh.radius, (vertex.position - center).length());
 		return _meshes.add(mesh);
 	}
 
@@ -228,20 +219,13 @@ namespace lattice::renderer {
 			LATTICE_LOG_ERROR(Renderer, "Destroy of a mesh that no longer exists (slot {})", handle.index);
 			return;
 		}
-		releaseBuffers(*destroyed);
+		_geometry->remove(*destroyed);
 		_meshes.remove(handle);
 	}
 
 	const Mesh* Renderer::mesh(MeshHandle handle) const noexcept
 	{
 		return _meshes.get(handle);
-	}
-
-	void Renderer::releaseBuffers(const Mesh& mesh)
-	{
-		// The device waits for the frames in flight, and ignores a null handle.
-		_device.destroy(mesh.vertices);
-		_device.destroy(mesh.indices);
 	}
 
 	// ---- Materials -----------------------------------------------------------------------------
@@ -352,6 +336,22 @@ namespace lattice::renderer {
 			if (_whiteTexture.isNull())
 				return false;
 		}
+
+		const auto createEmpty = [this](rhi::BufferHandle& buffer, std::uint32_t stride, std::string_view name) {
+			if (!buffer.isNull())
+				return true;
+			const std::vector<std::byte> zeros(stride);
+			rhi::BufferDesc desc;
+			desc.usage = rhi::BufferUsage::Storage;
+			desc.size = stride;
+			desc.stride = stride;
+			desc.initialData = zeros.data();
+			desc.name = name;
+			buffer = _device.createBuffer(desc);
+			return !buffer.isNull();
+		};
+		if (!createEmpty(_noShadowTable, sizeof(std::uint32_t), "No shadow table") || !createEmpty(_noShadowMaps, sizeof(ShadowMapConstants), "No shadow maps"))
+			return false;
 
 		if (_defaultSampler.isNull()) {
 			rhi::SamplerDesc desc;	// linear and repeated
@@ -720,9 +720,185 @@ namespace lattice::renderer {
 		return newest;
 	}
 
+	void Renderer::setShadowSettings(const ShadowSettings& settings) noexcept
+	{
+		LATTICE_ASSERT(std::has_single_bit(settings.poolSize) && settings.poolSize >= 1024 && settings.poolSize <= 16384, Renderer,
+			"ShadowSettings: poolSize must be a power of 2, from 1024 to 16384");
+		LATTICE_ASSERT(std::isfinite(settings.distance) && settings.distance > 0.0f, Renderer, "ShadowSettings: the distance must be finite and above 0");
+		LATTICE_ASSERT(settings.samples >= 1 && settings.samples <= 64, Renderer, "ShadowSettings: samples must be from 1 to 64");
+		_shadowSettings = settings;
+	}
+
+	bool Renderer::prepareShadows()
+	{
+		if (_shadowsFailed)
+			return false;
+		if (_shadowPages == nullptr)
+			_shadowPages = ShadowPages::create(_device);
+		if (_shadowPool == nullptr)
+			_shadowPool = ShadowPool::create(_device);
+		_shadowsFailed = _shadowPages == nullptr || _shadowPool == nullptr || _shadowPool->resize(_shadowSettings.poolSize) == 0;
+		if (_shadowsFailed)
+			LATTICE_LOG_ERROR(Renderer, "The shadows do not work: the scene is drawn without them");
+		return !_shadowsFailed;
+	}
+
+	void Renderer::collectShadowLights(std::uint32_t firstMap)
+	{
+		_shadowLights.clear();
+		_localMaps.clear();
+		_shadowOrder.clear();
+		std::uint32_t needed = 0;
+		for (std::uint32_t i = 0; i < _localLights.size(); ++i) {
+			if (!_localLights[i].castsShadows)
+				continue;
+			_shadowOrder.push_back(i);
+			needed += _localLights[i].isSpot ? 1 : kCubeFaces;
+		}
+		if (needed > kMaxLocalMaps) {
+			if (!_tooManyShadowsLogged)
+				LATTICE_LOG_WARN(Renderer, "The point and spot lights in view need {} shadow maps: only the strongest ones have shadows, up to {} maps", needed, kMaxLocalMaps);
+			_tooManyShadowsLogged = true;
+			// Stable: among equals, the first ones stay, and the shadows do not flicker.
+			std::stable_sort(_shadowOrder.begin(), _shadowOrder.end(), [this](std::uint32_t a, std::uint32_t b) { return _localLights[a].strength > _localLights[b].strength; });
+		}
+
+		for (const std::uint32_t index : _shadowOrder) {
+			LocalLight& light = _localLights[index];
+			ShadowLightConstants shadow;
+			shadow.position = light.reach.center;
+			shadow.range = light.reach.radius;
+			shadow.sourceRadius = light.constants.sourceRadius;
+			shadow.mapCount = light.isSpot ? 1 : kCubeFaces;
+			shadow.firstMap = static_cast<std::uint32_t>(_localMaps.size());
+			if (shadow.firstMap + shadow.mapCount > kMaxLocalMaps)
+				break;
+			if (light.isSpot) {
+				shadow.direction = light.direction;
+				shadow.cosOuter = light.cosOuter;
+				_localMaps.push_back(makeSpotMap(shadow.position, light.direction, std::atan2(light.sinOuter, light.cosOuter), shadow.range));
+			}
+			else {
+				const auto faces = makePointMaps(shadow.position, shadow.range);
+				_localMaps.insert(_localMaps.end(), faces.begin(), faces.end());
+			}
+			light.constants.firstShadowMap = firstMap + shadow.firstMap;
+			light.constants.shadowMapCount = shadow.mapCount;
+			_shadowLights.push_back(shadow);
+		}
+	}
+
+	namespace {
+		// How much a matrix can lengthen a vector, at most: exactly that for a rotation and a scale, a little more if the
+		// scales of the parents lean the object.
+		float largestScale(const math::Mat4& world) noexcept
+		{
+			const std::array<math::Vec3, 3> axes{ world[0].xyz(), world[1].xyz(), world[2].xyz() };
+			float largest = 0.0f;
+			for (const math::Vec3& axis : axes) {
+				float sum = 0.0f;
+				for (const math::Vec3& other : axes)
+					sum += std::abs(axis.dotProduct(other));
+				largest = std::max(largest, sum);
+			}
+			return std::sqrt(largest);
+		}
+	}
+
+	void Renderer::collectCasters(float alpha)
+	{
+		_casters.clear();
+		_casterBlocks.clear();
+		_shadowChanges->begin();
+		for (const auto& [node, object] : _objects) {
+			const Mesh* used = mesh(object->_mesh);
+			const scene::Transform* transform = node->transform();
+			// Without a material, the camera does not draw it either.
+			if (!object->_castsShadows || used == nullptr || transform == nullptr || material(object->_material) == nullptr)
+				continue;
+
+			// One or two blocks in most games.
+			auto block = std::find_if(_casterBlocks.begin(), _casterBlocks.end(), [&](const ShadowBlock& known) { return known.vertices == used->vertices; });
+			if (block == _casterBlocks.end())
+				block = _casterBlocks.insert(block, { used->vertices, used->indices, 0 });
+			++block->objectCount;
+
+			ShadowObjectConstants& caster = _casters.emplace_back();
+			caster.world = transform->renderMatrix(alpha);
+			// Not the one of _tree: it has a margin, and would touch pages for nothing.
+			const geometry::AABB box = used->bounds.transformed(caster.world);
+			caster.boxMin = box.min;
+			caster.boxMax = box.max;
+			caster.radius = used->radius * largestScale(caster.world);
+			caster.indexCount = used->indexCount;
+			caster.firstIndex = used->firstIndex;
+			caster.baseVertex = static_cast<std::int32_t>(used->firstVertex);
+			caster.block = static_cast<std::uint32_t>(block - _casterBlocks.begin());
+			_shadowChanges->add(object, object->_mesh, caster);
+		}
+	}
+
+	bool Renderer::updateShadows(rhi::CommandList& commandList, FrameConstants& frame, const math::Mat4& projection, float alpha, bool isTemporal)
+	{
+		_clipmaps.clear();
+		if (_draws.empty())
+			return false;
+		for (const Light* light : _directionalLights) {
+			if (!light->castsShadows())
+				continue;
+			_clipmaps.push_back(makeClipmap(light->direction(alpha), frame.eye, _tree.bounds(), _shadowSettings.distance));
+			_clipmaps.back().sourceSize = std::tan(light->sourceAngle() * 0.5f);
+		}
+		const bool hasLocal = std::any_of(_localLights.begin(), _localLights.end(), [](const LocalLight& light) { return light.castsShadows; });
+		if ((_clipmaps.empty() && !hasLocal) || !prepareShadows())
+			return false;
+		collectCasters(alpha);
+
+		frame.pixelSize = 2.0f / (projection[1][1] * static_cast<float>(_sceneHeight));
+		frame.shadowDistance = _shadowSettings.distance;
+		frame.shadowSamples = _shadowSettings.samples;
+		frame.shadowTurn = isTemporal ? static_cast<std::uint32_t>(_frameNumber % 64) : 0;
+		std::uint32_t mapCount = 0;
+		for (std::size_t i = 0; i < _directionalLights.size(); ++i) {
+			if (!_directionalLights[i]->castsShadows())
+				continue;
+			frame.directionalLights[i].firstShadowMap = mapCount;
+			frame.directionalLights[i].shadowMapCount = _clipmaps.front().levelCount;
+			mapCount += _clipmaps.front().levelCount;
+		}
+		collectShadowLights(mapCount);
+
+		ShadowView view;
+		view.depth = _sceneDepth;
+		view.width = _sceneWidth;
+		view.height = _sceneHeight;
+		view.viewProjection = frame.viewProjection;
+		view.pixelSize = frame.pixelSize;
+		view.eye = frame.eye;
+		view.distance = frame.shadowDistance;
+		view.poolSize = _shadowPool->resize(_shadowSettings.poolSize);	// the real one: it can be smaller
+		view.clipmaps = _clipmaps;
+		view.lights = _shadowLights;
+		view.localMaps = _localMaps;
+		view.changes = _shadowChanges->end();
+		view.keepsPages = !_shadowPool->hasLostPages() && _shadowSettings.cache;
+		commandList.barrier(_sceneDepth, rhi::ResourceState::DepthWrite, rhi::ResourceState::ShaderRead);
+		_shadowPages->update(commandList, view);
+		commandList.barrier(_sceneDepth, rhi::ResourceState::ShaderRead, rhi::ResourceState::DepthWrite);
+		_shadowPool->draw(commandList, *_shadowPages, _casters, _casterBlocks);
+		_shadowTable = _shadowPages->table();
+		_shadowTexture = _shadowPool->texture();
+		const ShadowUsage usage = _shadowPages->usage();
+		_stats.shadowPages = usage.pages;
+		_stats.shadowCoarser = usage.coarser;
+		return true;
+	}
+
 	void Renderer::render(rhi::CommandList& commandList, const RenderTargets& targets, float alpha, float deltaTime)
 	{
 		_stats = {};
+		_shadowTable = {};
+		_shadowTexture = {};
 		_stats.objects = static_cast<std::uint32_t>(_objects.size());
 		if (targets.width == 0 || targets.height == 0)
 			return;
@@ -753,7 +929,8 @@ namespace lattice::renderer {
 		++_frameNumber;
 		FrameConstants frame;
 		frame.exposure = exposure;
-		prepareObjects(frame, *camera, static_cast<float>(targets.width) / static_cast<float>(targets.height), alpha, jitter, isNext);
+		const float aspect = static_cast<float>(targets.width) / static_cast<float>(targets.height);
+		prepareObjects(frame, *camera, aspect, alpha, jitter, isNext);
 		_previousCamera = camera;
 		_previousVersion = camera->_historyVersion;
 		_previousViewProjection = frame.stillViewProjection;
@@ -762,13 +939,29 @@ namespace lattice::renderer {
 		commandList.clearDepth(_sceneDepth);
 		commandList.clearRenderTarget(_motionTexture, { 0.0f, 0.0f, 0.0f, 1.0f });
 		commandList.setRenderTarget(_motionTexture, _sceneDepth);
-		commandList.setViewport({ 0.0f, 0.0f, static_cast<float>(_sceneWidth), static_cast<float>(_sceneHeight) });
-		commandList.setScissor({ 0, 0, _sceneWidth, _sceneHeight });
+		const auto setSceneArea = [&] {
+			commandList.setViewport({ 0.0f, 0.0f, static_cast<float>(_sceneWidth), static_cast<float>(_sceneHeight) });
+			commandList.setScissor({ 0, 0, _sceneWidth, _sceneHeight });
+		};
+		setSceneArea();
 		if (!_draws.empty())
 			commandList.setConstants(kFrameSlot, frame);
 		drawMotion(commandList);
 
-		// 2. Their colours, which can be above 1.
+		// 2. The shadows they need.
+		const bool hasShadows = updateShadows(commandList, frame, camera->projectionMatrix(aspect), alpha, temporal);
+		if (hasShadows) {
+			setSceneArea();
+			commandList.setConstants(kFrameSlot, frame);
+		}
+		if (!_draws.empty()) {	// these resources exist once there is a surface
+			commandList.setTexture(kShadowPoolSlot, hasShadows ? _shadowTexture : _whiteTexture);
+			commandList.setBuffer(kShadowTableSlot, hasShadows ? _shadowTable : _noShadowTable);
+			commandList.setBuffer(kShadowMapsSlot, hasShadows ? _shadowPages->maps() : _noShadowMaps);
+			commandList.setBuffer(kShadowCountersSlot, hasShadows ? _shadowPages->counters() : _noShadowTable);
+		}
+
+		// 3. Their colours, which can be above 1.
 		commandList.clearRenderTarget(_sceneTexture, targets.clearColor);
 		commandList.setRenderTarget(_sceneTexture, _sceneDepth);
 		drawColors(commandList, mipBiasFor(scale));
@@ -777,15 +970,20 @@ namespace lattice::renderer {
 		commandList.barrier(_motionTexture, rhi::ResourceState::RenderTarget, rhi::ResourceState::ShaderRead);
 		commandList.barrier(_sceneDepth, rhi::ResourceState::DepthWrite, rhi::ResourceState::ShaderRead);
 
-		// 3. Their brightness, for the exposure of the next frames.
+		if (hasShadows) {
+			_shadowPages->finish(commandList);
+			_shadowPool->finish(commandList);
+		}
+
+		// 4. Their brightness, for the exposure of the next frames.
 		if (camera->exposureMode() == ExposureMode::Automatic)
 			measureScene(commandList, *camera);
 
-		// 4. The previous images.
+		// 5. The previous images.
 		if (temporal)
 			blendHistory(commandList, targets, jitter, exposure, hasHistory);
 
-		// 5. The tone mapping. It writes every pixel of the target: no need to clear it.
+		// 6. The tone mapping. It writes every pixel of the target: no need to clear it.
 		ToneMappingConstants toneMapping;
 		toneMapping.sharpness = temporal ? camera->sharpness() : 0.0f;
 		commandList.setRenderTarget(targets.color);
@@ -796,7 +994,7 @@ namespace lattice::renderer {
 		commandList.setTexture(0, temporal ? _history[_currentHistory] : _sceneTexture);
 		commandList.draw(3);
 
-		// 6. The depth, for what is drawn on top.
+		// 7. The depth, for what is drawn on top.
 		if (!targets.depth.isNull() && !_depthCopy.isNull()) {
 			DepthCopyConstants copy;
 			copy.ratio = math::Vec2(static_cast<float>(_sceneWidth) / static_cast<float>(targets.width),
@@ -867,6 +1065,7 @@ namespace lattice::renderer {
 			DirectionalLightConstants& constants = frame.directionalLights[frame.directionalLightCount++];
 			constants.toLight = -light->direction(alpha);
 			constants.illuminance = light->color() * (light->intensity() * frame.exposure);
+			constants.sourceSize = std::tan(light->sourceAngle() * 0.5f);
 		}
 	}
 
@@ -880,11 +1079,13 @@ namespace lattice::renderer {
 			LocalLight local;
 			const float candelas = candelasPerLumen(light->type());
 			local.strength = strength(*light) * candelas;
+			local.castsShadows = light->castsShadows();
 			local.reach = geometry::Sphere(transform->renderMatrix(alpha)[3].xyz(), light->range());
 			if (local.strength <= 0.0f || !touches(frustum, local.reach))
 				continue;
 
 			local.constants.position = local.reach.center;
+			local.constants.sourceRadius = light->sourceRadius();
 			local.constants.inverseSquareRange = 1.0f / (light->range() * light->range());
 			local.constants.intensity = light->color() * (light->intensity() * candelas * exposure);
 			if (light->type() == LightType::Spot) {
@@ -970,24 +1171,25 @@ namespace lattice::renderer {
 		}
 	}
 
+	void Renderer::drawMesh(rhi::CommandList& commandList, const Mesh& mesh, rhi::BufferHandle& bound)
+	{
+		if (mesh.vertices != bound) {
+			bound = mesh.vertices;
+			commandList.setVertexBuffer(mesh.vertices);
+			commandList.setIndexBuffer(mesh.indices);	// of the same block
+		}
+		commandList.drawIndexed(mesh.indexCount, mesh.firstIndex, static_cast<std::int32_t>(mesh.firstVertex));
+	}
+
 	void Renderer::drawMotion(rhi::CommandList& commandList)
 	{
 		if (_draws.empty())
 			return;
 		commandList.setPipeline(_motionPipeline);
-		MeshHandle boundMesh;
-		std::uint32_t indexCount = 0;
+		rhi::BufferHandle bound;
 		for (std::size_t i = 0; i < _draws.size(); ++i) {
-			const MeshRenderer& object = *_draws[i].object;
-			if (object._mesh != boundMesh) {
-				boundMesh = object._mesh;
-				const Mesh& used = *mesh(boundMesh);
-				commandList.setVertexBuffer(used.vertices);
-				commandList.setIndexBuffer(used.indices);
-				indexCount = used.indexCount;
-			}
 			commandList.setConstants(kObjectSlot, _objectConstants[i]);
-			commandList.drawIndexed(indexCount);
+			drawMesh(commandList, *mesh(_draws[i].object->_mesh), bound);
 		}
 	}
 
@@ -995,9 +1197,8 @@ namespace lattice::renderer {
 	{
 		rhi::PipelineHandle pipeline;
 		MaterialHandle boundMaterial;
-		MeshHandle boundMesh;
+		rhi::BufferHandle bound;
 		const ObjectLights* boundLights = nullptr;
-		std::uint32_t indexCount = 0;
 		for (std::size_t i = 0; i < _draws.size(); ++i) {
 			const Draw& draw = _draws[i];
 			// collectDraws checked that they exist. Only what changes is set again.
@@ -1012,14 +1213,6 @@ namespace lattice::renderer {
 				used.bind(commandList, _device, mipBias);
 				++_stats.materialChanges;
 			}
-			if (draw.object->_mesh != boundMesh) {
-				boundMesh = draw.object->_mesh;
-				const Mesh& used = *mesh(boundMesh);
-				commandList.setVertexBuffer(used.vertices);
-				commandList.setIndexBuffer(used.indices);
-				indexCount = used.indexCount;
-			}
-
 			const ObjectLights& lights = _objectLights[draw.lights];
 			if (boundLights == nullptr || lights.count != boundLights->count || lights.index != boundLights->index) {
 				commandList.setConstants(kLocalLightsSlot, lightsOf(lights));
@@ -1027,7 +1220,7 @@ namespace lattice::renderer {
 			}
 
 			commandList.setConstants(kObjectSlot, _objectConstants[i]);
-			commandList.drawIndexed(indexCount);
+			drawMesh(commandList, *mesh(draw.object->_mesh), bound);
 			++_stats.draws;
 		}
 	}

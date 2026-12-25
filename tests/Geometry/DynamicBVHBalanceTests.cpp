@@ -157,6 +157,21 @@ TEST(DynamicBVHBalance, StaysBalancedWhenRemovingEveryOther)
 	EXPECT_LE(tree.height(), maxHeight(512));
 }
 
+TEST(DynamicBVHBounds, HoldsEveryObject)
+{
+	DynamicBVH tree;
+	EXPECT_TRUE(tree.bounds().isEmpty());
+	const ProxyId first = tree.insert(unitBoxAt(Vec3(0)), 0);
+	const ProxyId second = tree.insert(unitBoxAt(Vec3(50, 0, 0)), 1);
+	EXPECT_TRUE(tree.bounds().contains(tree.fatAABB(first)));
+	EXPECT_TRUE(tree.bounds().contains(tree.fatAABB(second)));
+	tree.remove(second);
+	EXPECT_EQ(tree.bounds().min, tree.fatAABB(first).min);
+	EXPECT_EQ(tree.bounds().max, tree.fatAABB(first).max);
+	tree.remove(first);
+	EXPECT_TRUE(tree.bounds().isEmpty());
+}
+
 // =============================================================================================
 // areaRatio and the SAH sibling choice
 // =============================================================================================

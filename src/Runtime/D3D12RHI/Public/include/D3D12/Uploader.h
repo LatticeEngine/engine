@@ -32,10 +32,10 @@ namespace lattice::d3d12 {
 		Uploader(const Uploader&) = delete;
 		Uploader& operator=(const Uploader&) = delete;
 
-		/// Records the copy of size bytes of data to the start of buffer, which must be in a default
-		/// heap and in the COMMON state. data can be reused right after the call; buffer must live
+		/// Records the copy of size bytes of data into buffer, offset bytes from its start. It must be in a
+		/// default heap and in the COMMON state, and large enough. data can be reused right after the call; buffer must live
 		/// until the copy is done. false on failure, after logging why: nothing is recorded.
-		[[nodiscard]] bool upload(ID3D12Resource& buffer, const void* data, std::uint64_t size);
+		[[nodiscard]] bool upload(ID3D12Resource& buffer, const void* data, std::uint64_t size, std::uint64_t offset = 0);
 
 		/// Records the copy of levels into texture, one per mipmap it has, then its move to the state
 		/// shaders read. texture must be in a default heap and in the COPY_DEST state, with a format of

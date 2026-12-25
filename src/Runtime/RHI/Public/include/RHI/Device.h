@@ -71,6 +71,13 @@ namespace lattice::rhi {
 		/// section 6).
 		virtual void waitIdle() = 0;
 
+		/// The number of the frame being prepared: endFrame() and waitIdle() go to the next one. To use again a
+		/// part of a resource, keep this number when it stops being used: the GPU no longer reads it once
+		/// completedFrame() has reached it.
+		[[nodiscard]] virtual std::uint64_t currentFrame() const = 0;
+		/// The last frame the GPU has finished, on both queues; 0 before the first one.
+		[[nodiscard]] virtual std::uint64_t completedFrame() const = 0;
+
 		/// Creates a command list, closed. nullptr if it fails; the reason is in the log.
 		/// @param queue Where submit() will send it. A QueueType::Compute list accepts dispatches, copies
 		/// and barriers between the states that are not for drawing; anything else is logged and ignored.
@@ -81,6 +88,16 @@ namespace lattice::rhi {
 		/// Creates a buffer and copies desc.initialData into it, if any. A null handle if it fails;
 		/// the reason is in the log.
 		[[nodiscard]] virtual BufferHandle createBuffer(const BufferDesc& desc) = 0;
+		/// Writes a part of a buffer created with BufferUsage::Vertex or Index, at any time: no command list
+		/// is needed. data is copied at once, and can be reused right after the call. The GPU makes the copy before the
+		/// next list submitted: even one that is already recorded sees the new bytes.
+		///
+		/// No frame in flight may still read this part: see currentFrame(). A storage buffer is written with
+		/// CommandList::updateBuffer.
+		/// @param offset Where to write in the buffer, in bytes.
+		/// @param size How many bytes; 0 does nothing.
+		/// @return false if it fails; the reason is in the log, and nothing is written.
+		[[nodiscard]] virtual bool writeBuffer(BufferHandle buffer, std::uint64_t offset, const void* data, std::uint64_t size) = 0;
 		/// Destroys a buffer. The GPU may still read it in a frame in flight: it is released once
 		/// that frame is done (ADR-0016, section 3). A null handle is ignored.
 		virtual void destroy(BufferHandle buffer) = 0;

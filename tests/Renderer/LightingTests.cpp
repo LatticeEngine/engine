@@ -18,6 +18,7 @@
 #include <d3d12sdklayers.h>
 
 #include "D3D12/Device.h"
+#include "Geometry/AABB.h"
 #include "Logging/Logger.h"
 #include "Math/MathsGeneral.h"
 #include "Math/Matrix.h"
@@ -163,6 +164,7 @@ namespace {
 			list = device->createCommandList();
 			ASSERT_NE(list, nullptr);
 			renderer = std::make_unique<Renderer>(*device, lattice::renderer::RendererDesc{ Format::RGBA16Float, depthFormat() });
+			renderer->setShadowSettings({ .poolSize = 1024 });	// the CI draws on the CPU
 			scene = std::make_unique<Scene>();
 			scene->addSystem(*renderer);
 			// Missing in Release: the messages are then not checked.
@@ -311,6 +313,8 @@ namespace {
 				? Quat::fromAxisAngle(Vec3::UNIT_X, angle) : Quat::fromAxisAngle(axis.normalisedCopy(), angle));
 			Light& light = node.addComponent<Light>(type);
 			light.setIntensity(intensity);
+			light.setSourceRadius(0.0f);	// hard shadows, which can be compared with the exact ones
+			light.setSourceAngle(0.0f);
 			return light;
 		}
 
@@ -391,6 +395,7 @@ TEST(RendererLight, Defaults)
 	expectNear(light.color(), kWhite);
 	expectNear(light.direction(), Vec3::UNIT_Z);
 	EXPECT_NE(light.node().transform(), nullptr);	// added with it
+	EXPECT_NEAR(light.sourceAngle(), lattice::math::toRadians(0.53f), 1e-6f);	// the sun
 }
 
 TEST(RendererLight, ShinesAlongItsNode)
@@ -629,6 +634,7 @@ TEST(RendererLight, DefaultsOfABulbAndATorch)
 	const Light point(LightType::Point);
 	EXPECT_EQ(point.intensity(), 800.0f);	// lumens
 	EXPECT_EQ(point.range(), 10.0f);
+	EXPECT_EQ(point.sourceRadius(), 0.03f);
 	const Light spot(LightType::Spot);
 	EXPECT_EQ(spot.intensity(), 800.0f);
 	EXPECT_NEAR(spot.innerAngle(), lattice::math::toRadians(20.0f), 1e-6f);
@@ -982,5 +988,614 @@ TEST_F(D3D12Lighting, AnInterpolatedLightShinesFromBetweenItsSteps)
 		EXPECT_NEAR(halfway, middle().x, 0.002f);
 		scene->destroy(light.node());
 		update();
+	}
+}
+
+// --- The shadows of the directional lights (ADR-0024, step 4) ---
+
+namespace {
+	using lattice::geometry::AABB;
+
+	// Where the segment from start to end enters box, from 0 to 1; 2 if it does not.
+	float enters(const AABB& box, const Vec3& start, const Vec3& end)
+	{
+		const Vec3 along = end - start;
+		float enter = 0.0f;
+		float leave = 1.0f;
+		for (int axis = 0; axis < 3; ++axis) {
+			if (std::abs(along[axis]) < 1e-9f) {
+				if (start[axis] < box.min[axis] || start[axis] > box.max[axis])
+					return 2.0f;
+				continue;
+			}
+			const float a = (box.min[axis] - start[axis]) / along[axis];
+			const float b = (box.max[axis] - start[axis]) / along[axis];
+			enter = std::max(enter, std::min(a, b));
+			leave = std::min(leave, std::max(a, b));
+		}
+		return enter <= leave ? enter : 2.0f;
+	}
+
+	// A floor at the height 0 and a cube of 1 m on it, whose corners are at (0, 0, 0) and (1, 1, 1), under a sun. The
+	// camera looks straight down.
+	class D3D12SurfaceShadows : public D3D12Lighting {
+	protected:
+		void SetUp() override
+		{
+			D3D12Lighting::SetUp();
+			if (renderer == nullptr)
+				return;
+			camera = &makeCamera();
+			camera->node().transform()->setRotation(Quat::fromAxisAngle(Vec3::UNIT_X, kPi / 2.0f));
+			const MaterialHandle material = renderer->createStandardMaterial("White");
+			Node& floor = scene->createNode("floor");
+			floor.addComponent<Transform>();
+			floor.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(100.0f, 100.0f)), material);
+			Node& node = scene->createNode("cube");
+			node.addComponent<Transform>(Vec3(0.5f, 0.5f, 0.5f));
+			cube = &node.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makeCube()), material);
+		}
+
+		// The same image without the shadows of any light in lights, then with them.
+		void renderBoth(std::initializer_list<Light*> lights, std::uint32_t size)
+		{
+			update();
+			for (Light* light : lights)
+				light->setCastsShadows(false);
+			render(size, size);
+			without = image;
+			for (Light* light : lights)
+				light->setCastsShadows(true);
+			render(size, size);
+		}
+
+		// Each pixel is black if the cube is between it and the sun, and not changed otherwise. Those at the edge of
+		// something are left out. Returns how many are in the shadow.
+		int expectExactShadow(Light& light, const Vec3& eye, std::uint32_t size = 128)
+		{
+			camera->node().transform()->setPosition(eye);
+			renderBoth({ &light }, size);
+			// A point far enough along the way to the light.
+			const bool isSun = light.type() == LightType::Directional;
+			const auto lightFrom = [&](const Vec3& point) { return isSun ? point - light.direction() * 100.0f : light.node().transform()->worldPosition(); };
+			const AABB box(Vec3(0.0f, 0.0f, 0.0f), Vec3(1.0f, 1.0f, 1.0f));
+
+			// What is at a place of the image, in pixels: 0 the floor in the light, 1 in the shadow, 2 and 3 the same for the cube.
+			const auto look = [&](float x, float y) {
+				const float half = static_cast<float>(size) * 0.5f;
+				const Vec3 end = eye + Vec3((x - half) / half, -1.0f, (half - y) / half) * eye.y;	// on the floor
+				const float hit = enters(box, eye, end);
+				if (hit <= 1.0f) {
+					const Vec3 point = eye + (end - eye) * hit;
+					const bool isTop = point.y > 1.0f - 1e-4f;
+					const Vec3 normal = isTop ? Vec3(0.0f, 1.0f, 0.0f) : point.x < 1e-4f ? Vec3(-1.0f, 0.0f, 0.0f) : point.x > 1.0f - 1e-4f ? Vec3(1.0f, 0.0f, 0.0f)
+						: point.z < 1e-4f ? Vec3(0.0f, 0.0f, -1.0f) : Vec3(0.0f, 0.0f, 1.0f);
+					return normal.dotProduct(lightFrom(point) - point) > 0.0f ? 2 : 3;
+				}
+				const Vec3 above = end + Vec3(0.0f, 1e-5f, 0.0f);
+				return enters(box, above, lightFrom(above)) <= 1.0f ? 1 : 0;
+			};
+			int shadowed = 0;
+			int wrong = 0;
+			for (std::uint32_t y = 0; y < size; ++y) {
+				for (std::uint32_t x = 0; x < size; ++x) {
+					const float centerX = static_cast<float>(x) + 0.5f;
+					const float centerY = static_cast<float>(y) + 0.5f;
+					const int seen = look(centerX, centerY);
+					// A texel can be as large as a pixel, and a low sun stretches it on the floor.
+					const float half = static_cast<float>(size) * 0.5f;
+					const Vec3 onFloor = eye + Vec3((centerX - half) / half, -1.0f, (half - centerY) / half) * eye.y;
+					const float height = (lightFrom(onFloor) - onFloor).normalisedCopy().y;
+					if (height < 0.1f)
+						continue;
+					const float margin = 1.5f / height;
+					bool isEdge = false;
+					for (const float shiftX : { -margin, margin * -0.5f, 0.0f, margin * 0.5f, margin })
+						for (const float shiftY : { -margin, margin * -0.5f, 0.0f, margin * 0.5f, margin })
+							isEdge = isEdge || look(centerX + shiftX, centerY + shiftY) != seen;
+					if (isEdge)
+						continue;
+					const Vec3 expected = seen % 2 == 1 ? Vec3(0.0f, 0.0f, 0.0f) : pixelAt(without, x, y).xyz();
+					shadowed += seen == 1 ? 1 : 0;
+					if (at(x, y) != expected && ++wrong <= 5)
+						ADD_FAILURE() << x << ", " << y << ": " << at(x, y) << " and not " << expected << ", seen from " << eye;
+				}
+			}
+			EXPECT_EQ(wrong, 0);
+			return shadowed;
+		}
+
+		// The shadows change nothing. In a corner, a texel holds the depth of either surface: the rows from skipFirst to
+		// skipLast are not checked.
+		void expectNoShadow(Light& light, std::uint32_t skipFirst = 1, std::uint32_t skipLast = 0)
+		{
+			constexpr std::uint32_t size = 128;
+			renderBoth({ &light }, size);
+			int wrong = 0;
+			for (std::uint32_t y = 0; y < size; ++y)
+				for (std::uint32_t x = 0; x < size && (y < skipFirst || y > skipLast); ++x)
+					if (at(x, y) != pixelAt(without, x, y).xyz() && ++wrong <= 3)
+						ADD_FAILURE() << x << ", " << y << ": " << at(x, y) << " and not " << pixelAt(without, x, y).xyz();
+			EXPECT_EQ(wrong, 0);
+		}
+
+		Camera* camera = nullptr;
+		MeshRenderer* cube = nullptr;
+		ReadbackData without;
+	};
+}
+
+TEST_F(D3D12SurfaceShadows, ACubeCastsItsExactShadow)
+{
+	for (const Vec3& direction : { Vec3(1.0f, -1.0f, 0.3f), Vec3(-0.4f, -1.0f, -0.7f), Vec3(2.5f, -1.0f, 1.0f) }) {
+		Light& sun = makeLight(direction, 3.0f);
+		EXPECT_GT(expectExactShadow(sun, Vec3(0.5f, 4.0f, 0.5f)), 20);
+		expectExactShadow(sun, Vec3(3.0f, 20.0f, -2.0f));	// from far away, with a coarser map
+		sun.node().setActive(false);
+	}
+}
+
+TEST_F(D3D12SurfaceShadows, AShadowTouchesItsObject)
+{
+	// 20 cm above the foot of the cube: pixels of 3 mm. No line of light between the cube and its shadow.
+	Light& sun = makeLight(Vec3(1.0f, -1.0f, 0.3f), 3.0f);
+	EXPECT_GT(expectExactShadow(sun, Vec3(1.15f, 0.2f, 0.5f)), 5000);
+	EXPECT_GT(expectExactShadow(sun, Vec3(1.05f, 0.1f, 0.9f)), 5000);
+}
+
+TEST_F(D3D12SurfaceShadows, NoStripesOnALitSurface)
+{
+	cube->node().setActive(false);
+	for (const float degrees : { 0.0f, 20.0f, 45.0f, 70.0f, 85.0f, 89.0f }) {
+		const float angle = lattice::math::toRadians(degrees);
+		Light& sun = makeLight(Vec3(std::sin(angle) * 0.8f, -std::cos(angle), std::sin(angle) * 0.6f), 3.0f);
+		// Straight down, then towards the horizon: pixels of every size, over several maps.
+		camera->node().transform()->setPosition(Vec3(0.3f, 2.0f, 0.7f));
+		camera->node().transform()->setRotation(Quat::fromAxisAngle(Vec3::UNIT_X, kPi / 2.0f));
+		expectNoShadow(sun);
+		camera->node().transform()->setPosition(Vec3(0.3f, 0.5f, -40.0f));
+		camera->node().transform()->setRotation(Quat::fromAxisAngle(Vec3::UNIT_X, 0.4f));
+		expectNoShadow(sun);
+		sun.node().setActive(false);
+	}
+}
+
+TEST_F(D3D12SurfaceShadows, NoStripesFarFromTheOrigin)
+{
+	const Vec3 distant(3000.0f, 200.0f, -2000.0f);
+	cube->node().setActive(false);
+	Node& floor = scene->createNode("far floor");
+	floor.addComponent<Transform>(distant);
+	floor.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(50.0f, 50.0f)), renderer->createStandardMaterial());
+	camera->node().transform()->setPosition(distant + Vec3(0.0f, 2.0f, 0.0f));
+	for (const Vec3& direction : { Vec3(0.3f, -1.0f, 0.2f), Vec3(3.0f, -1.0f, 2.0f) }) {
+		Light& sun = makeLight(direction, 3.0f);
+		expectNoShadow(sun);
+		sun.node().setActive(false);
+	}
+}
+
+TEST_F(D3D12SurfaceShadows, OnlyTheLightOfTheSunIsRemoved)
+{
+	// The first sun has no shadows: the second one has its own maps.
+	Light& first = makeLight(Vec3(0.1f, -1.0f, 0.0f), 2.0f);
+	Light& second = makeLight(Vec3(1.0f, -1.0f, 0.0f), 3.0f);
+	renderer->setAmbientLight({ Vec3(0.5f, 0.5f, 0.5f), Vec3(0.0f, 0.0f, 0.0f) });
+	camera->node().transform()->setPosition(Vec3(1.5f, 4.0f, 0.5f));	// the middle of the image is in the shadow of the second
+	second.node().setActive(false);
+	first.setCastsShadows(false);
+	update();
+	render(64, 64);
+	const Vec3 alone = middle();
+	second.node().setActive(true);
+	update();
+	render(64, 64);
+	EXPECT_EQ(middle(), alone);
+	second.setCastsShadows(false);
+	render(64, 64);
+	EXPECT_GT(middle().x, alone.x + 0.3f);
+}
+
+TEST_F(D3D12SurfaceShadows, NoShadowBeyondTheDistance)
+{
+	Light& sun = makeLight(Vec3(1.0f, -1.0f, 0.3f), 3.0f);
+	camera->node().transform()->setPosition(Vec3(0.5f, 4.0f, 0.5f));
+	renderer->setShadowSettings({ .poolSize = 1024, .distance = 2.9f });	// the cube is 3 m away
+	expectNoShadow(sun);
+}
+
+TEST_F(D3D12SurfaceShadows, AnObjectWithoutShadowLetsTheLightThrough)
+{
+	Light& sun = makeLight(Vec3(1.0f, -1.0f, 0.0f), 3.0f);
+	cube->setCastsShadows(false);
+	camera->node().transform()->setPosition(Vec3(1.5f, 0.8f, 0.5f));	// only the floor in its shadow
+	renderBoth({ &sun }, 32);
+	EXPECT_EQ(middle(), pixelAt(without, 16, 16).xyz());
+	cube->setCastsShadows(true);
+	render(32, 32);
+	EXPECT_EQ(middle(), Vec3(0.0f, 0.0f, 0.0f));
+}
+
+// --- The shadows of the points and the spots (ADR-0024, step 5) ---
+
+TEST_F(D3D12SurfaceShadows, APointLightCastsTheExactShadow)
+{
+	// Beside the cube, above it, over a corner, and low: its faces meet in the image.
+	for (const Vec3& position : { Vec3(-1.0f, 2.0f, 0.4f), Vec3(0.4f, 2.5f, 0.6f), Vec3(1.8f, 1.7f, -0.8f), Vec3(2.0f, 0.6f, 2.1f) }) {
+		Light& light = makePoint(position, 500.0f);
+		EXPECT_GT(expectExactShadow(light, Vec3(0.5f, 4.0f, 0.5f)), 30) << position;
+		expectExactShadow(light, Vec3(1.3f, 0.4f, 1.2f));	// close to the foot of the cube
+		expectExactShadow(light, Vec3(3.0f, 15.0f, -2.0f));	// from far away
+		light.node().setActive(false);
+	}
+}
+
+TEST_F(D3D12SurfaceShadows, ASpotCastsTheExactShadow)
+{
+	for (const Vec3& position : { Vec3(-1.5f, 2.5f, 0.0f), Vec3(2.0f, 3.0f, 2.0f) }) {
+		Light& light = makeLight(LightType::Spot, position, Vec3(0.5f, 0.0f, 0.5f) - position, 500.0f);
+		light.setAngles(0.5f, 0.7f);
+		EXPECT_GT(expectExactShadow(light, Vec3(0.5f, 4.0f, 0.5f)), 50) << position;
+		expectExactShadow(light, Vec3(1.3f, 0.4f, 1.2f));
+		light.node().setActive(false);
+	}
+}
+
+TEST_F(D3D12SurfaceShadows, NoStripesNorSeamsUnderAPointLight)
+{
+	cube->node().setActive(false);
+	Node& wall = scene->createNode("wall");	// a wall as well: another angle
+	wall.addComponent<Transform>(Vec3(0.0f, 0.0f, 3.0f)).setRotation(Quat::fromAxisAngle(Vec3::UNIT_X, -kPi / 2.0f));
+	wall.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(20.0f, 20.0f)), renderer->createStandardMaterial());
+	for (const Vec3& position : { Vec3(0.0f, 1.0f, 0.0f), Vec3(0.3f, 0.1f, 1.2f), Vec3(-1.0f, 5.0f, 2.5f) }) {
+		Light& light = makePoint(position, 500.0f);
+		SCOPED_TRACE(position);
+		camera->node().transform()->setPosition(Vec3(0.2f, 3.0f, -0.4f));	// the floor alone, up to 40 cm from the wall
+		camera->node().transform()->setRotation(Quat::fromAxisAngle(Vec3::UNIT_X, kPi / 2.0f));
+		expectNoShadow(light);
+		camera->node().transform()->setPosition(Vec3(0.0f, 1.0f, -4.0f));	// the floor and the wall
+		camera->node().transform()->setRotation(Quat::fromAxisAngle(Vec3::UNIT_X, 0.2f));
+		expectNoShadow(light, 58, 62);
+		light.node().setActive(false);
+	}
+}
+
+TEST_F(D3D12SurfaceShadows, NoStripesUnderAPointLightFarFromTheOrigin)
+{
+	const Vec3 distant(3000.0f, 200.0f, -2000.0f);
+	cube->node().setActive(false);
+	Node& floor = scene->createNode("far floor");
+	floor.addComponent<Transform>(distant);
+	floor.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(50.0f, 50.0f)), renderer->createStandardMaterial());
+	camera->node().transform()->setPosition(distant + Vec3(0.0f, 2.0f, 0.0f));
+	expectNoShadow(makePoint(distant + Vec3(0.5f, 1.0f, 0.2f), 500.0f));
+}
+
+TEST_F(D3D12SurfaceShadows, ALightInsideAnObjectNeedsItToCastNone)
+{
+	Light& light = makePoint(Vec3(0.5f, 0.5f, 0.5f), 500.0f);	// in the middle of the cube
+	camera->node().transform()->setPosition(Vec3(2.5f, 1.0f, 0.5f));	// the floor beside it
+	renderBoth({ &light }, 32);
+	EXPECT_EQ(middle(), Vec3(0.0f, 0.0f, 0.0f));
+	cube->setCastsShadows(false);
+	render(32, 32);
+	EXPECT_GT(middle().x, 0.0f);
+	EXPECT_EQ(middle(), pixelAt(without, 16, 16).xyz());
+}
+
+TEST_F(D3D12SurfaceShadows, ManyKindsOfLightsKeepTheirOwnShadows)
+{
+	// Each one alone, then together: the images add up.
+	Light* const lights[]{ &makeLight(Vec3(1.0f, -1.0f, 0.3f), 2.0f), &makePoint(Vec3(-1.0f, 2.0f, 0.4f), 100.0f),
+		&makeLight(LightType::Spot, Vec3(2.0f, 3.0f, 2.0f), Vec3(-1.5f, -3.0f, -1.5f), 100.0f), &makePoint(Vec3(1.8f, 1.7f, -0.8f), 100.0f) };
+	camera->node().transform()->setPosition(Vec3(0.5f, 4.0f, 0.5f));
+	renderer->setShadowSettings({ .poolSize = 2048 });
+	std::vector<Vec3> sum(64 * 64, Vec3(0.0f, 0.0f, 0.0f));
+	for (Light* const alone : lights) {
+		for (Light* const light : lights)
+			light->node().setActive(light == alone);
+		update();
+		render(64, 64);
+		for (std::uint32_t i = 0; i < sum.size(); ++i)
+			sum[i] += at(i % 64, i / 64);
+	}
+	for (Light* const light : lights)
+		light->node().setActive(true);
+	update();
+	render(64, 64);
+	for (std::uint32_t i = 0; i < sum.size(); ++i)
+		ASSERT_NEAR(at(i % 64, i / 64).x, sum[i].x, 0.005f * sum[i].x + 1e-3f) << i % 64 << ", " << i / 64;
+}
+
+TEST_F(D3D12SurfaceShadows, TheWeakestLosesItsShadowWhenThereAreTooMany)
+{
+	// 85 lights take 510 maps of the 512. They reach neither the floor nor the cube.
+	Light& weak = makePoint(Vec3(-1.0f, 2.0f, 0.5f), 100.0f);
+	std::vector<Light*> strong;
+	for (int i = 0; i < 85; ++i) {
+		strong.push_back(&makePoint(Vec3(-7.0f + 0.2f * static_cast<float>(i), 2.0f, 8.0f), 500.0f));
+		strong.back()->setRange(1.5f);
+	}
+	camera->node().transform()->setPosition(Vec3(1.7f, 10.0f, 0.5f));	// the middle is in the shadow of the cube
+	renderBoth({ &weak }, 64);
+	expectErrors({ "need 516 shadow maps: only the strongest ones have shadows, up to 512 maps" });
+	EXPECT_EQ(middle(), pixelAt(without, 32, 32).xyz());
+	EXPECT_GT(middle().x, 0.0f);
+	strong.front()->node().setActive(false);
+	update();
+	render(64, 64);
+	EXPECT_EQ(middle(), Vec3(0.0f, 0.0f, 0.0f));
+}
+
+// --- Soft edges (ADR-0024, step 6) ---
+
+namespace {
+	// The part of a disc of radius 1 that is on the right of a line, at x from its centre.
+	float partBeyond(float x)
+	{
+		x = std::clamp(x, -1.0f, 1.0f);
+		return (std::acos(x) - x * std::sqrt(1.0f - x * x)) / kPi;
+	}
+
+	class D3D12SoftShadows : public D3D12SurfaceShadows {
+	protected:
+		// Replaces the cube by a plate at this height, over x > 0. The shadow of its edge is the line x = 0 for a light above it.
+		void makePlate(float height)
+		{
+			cube->node().transform()->setPosition(Vec3(5.0f, height + 0.005f, 0.0f));
+			cube->node().transform()->setScale(Vec3(10.0f, 0.01f, 10.0f));
+		}
+
+		// Between the floor and the plate, the light grows along x as it should over a penumbra of this radius, in metres.
+		void expectPenumbra(Light& light, float radius, float tolerance = 0.05f)
+		{
+			constexpr std::uint32_t kPixels = 128;
+			const float eye = radius * 1.6f;	// the image is twice as wide as this
+			camera->node().transform()->setPosition(Vec3(0.0f, eye, 0.0f));
+			renderBoth({ &light }, kPixels);
+			float worst = 0.0f;
+			for (std::uint32_t x = 0; x < kPixels; ++x) {
+				float sum = 0.0f;	// over the column: its pixels do not read the same places
+				float all = 0.0f;
+				for (std::uint32_t y = 0; y < kPixels; ++y) {
+					sum += at(x, y).x;
+					all += pixelAt(without, x, y).x;
+				}
+				const float place = (static_cast<float>(x) + 0.5f - 64.0f) / 64.0f * eye;
+				worst = std::max(worst, std::abs(sum / all - partBeyond(place / radius)));
+			}
+			RecordProperty("worst", std::to_string(worst));
+			EXPECT_LT(worst, tolerance) << "for a radius of " << radius;
+			EXPECT_EQ(at(127, 64), Vec3(0.0f, 0.0f, 0.0f));						// all of it hidden
+			EXPECT_EQ(at(0, 64), pixelAt(without, 0, 64).xyz());	// nothing hidden
+		}
+
+		// The mean of the 8 x 8 pixels around each place, divided by the one without shadows.
+		[[nodiscard]] std::vector<float> blocks() const
+		{
+			std::vector<float> means;
+			for (std::uint32_t by = 0; by < image.height / 8; ++by) {
+				for (std::uint32_t bx = 0; bx < image.width / 8; ++bx) {
+					float sum = 0.0f;
+					float all = 0.0f;
+					for (std::uint32_t i = 0; i < 64; ++i) {
+						sum += at(bx * 8 + i % 8, by * 8 + i / 8).x;
+						all += pixelAt(without, bx * 8 + i % 8, by * 8 + i / 8).x;
+					}
+					means.push_back(all > 0.0f ? sum / all : 1.0f);
+				}
+			}
+			return means;
+		}
+	};
+}
+
+TEST_F(D3D12SoftShadows, TheEdgeOfASunWidensWithTheHeight)
+{
+	Light& sun = makeLight(Vec3(0.0f, -1.0f, 0.0f), 3.0f);
+	for (const float degrees : { 0.53f, 4.0f }) {
+		sun.setSourceAngle(lattice::math::toRadians(degrees));
+		for (const float height : { 1.0f, 3.0f, 10.0f }) {
+			makePlate(height);
+			expectPenumbra(sun, height * std::tan(lattice::math::toRadians(degrees) / 2.0f));
+		}
+	}
+}
+
+TEST_F(D3D12SoftShadows, TheEdgeOfABulbWidensNearTheLight)
+{
+	Light& point = makePoint(Vec3(0.0f, 4.0f, 0.0f), 500.0f);
+	Light& spot = makeLight(LightType::Spot, Vec3(0.0f, 4.0f, 0.0f), Vec3(0.0f, -1.0f, 0.0f), 500.0f);
+	for (Light* const light : { &point, &spot }) {
+		point.node().setActive(light == &point);
+		spot.node().setActive(light == &spot);
+		for (const float radius : { 0.03f, 0.1f }) {
+			light->setSourceRadius(radius);
+			for (const float height : { 0.8f, 2.0f, 2.8f }) {
+				makePlate(height);
+				expectPenumbra(*light, radius * height / (4.0f - height));
+			}
+		}
+	}
+}
+
+TEST_F(D3D12SoftShadows, NoStripesOnALitSurface)
+{
+	cube->node().setActive(false);
+	for (const float degrees : { 0.0f, 45.0f, 70.0f, 85.0f }) {
+		SCOPED_TRACE(degrees);
+		const float angle = lattice::math::toRadians(degrees);
+		Light& sun = makeLight(Vec3(std::sin(angle) * 0.8f, -std::cos(angle), std::sin(angle) * 0.6f), 3.0f);
+		sun.setSourceAngle(lattice::math::toRadians(3.0f));
+		camera->node().transform()->setPosition(Vec3(0.3f, 2.0f, 0.7f));
+		camera->node().transform()->setRotation(Quat::fromAxisAngle(Vec3::UNIT_X, kPi / 2.0f));
+		expectNoShadow(sun);
+		camera->node().transform()->setPosition(Vec3(0.3f, 0.5f, -40.0f));
+		camera->node().transform()->setRotation(Quat::fromAxisAngle(Vec3::UNIT_X, 0.4f));
+		expectNoShadow(sun);
+		sun.node().setActive(false);
+	}
+	// The second one is low: its disc covers a long part of the floor.
+	for (const Vec3& position : { Vec3(0.0f, 1.0f, 0.0f), Vec3(0.3f, 0.2f, 1.2f), Vec3(-0.5f, 0.4f, 0.0f), Vec3(-1.0f, 5.0f, 2.5f) }) {
+		SCOPED_TRACE(position);
+		Light& light = makePoint(position, 500.0f);
+		light.setSourceRadius(0.1f);
+		camera->node().transform()->setPosition(Vec3(0.2f, 3.0f, -0.4f));
+		camera->node().transform()->setRotation(Quat::fromAxisAngle(Vec3::UNIT_X, kPi / 2.0f));
+		expectNoShadow(light);
+		light.node().setActive(false);
+	}
+}
+
+TEST_F(D3D12SoftShadows, NoStripesOnARoundObject)
+{
+	cube->node().setActive(false);
+	Node& ball = scene->createNode("ball");
+	ball.addComponent<Transform>(Vec3(0.0f, 1.0f, 0.0f));
+	ball.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makeSphere(0.5f, 64, 32)), renderer->createStandardMaterial());
+	camera->node().transform()->setPosition(Vec3(0.0f, 2.2f, 0.0f));
+	Light& sun = makeLight(Vec3(0.3f, -1.0f, 0.2f), 3.0f);
+	sun.setSourceAngle(lattice::math::toRadians(2.0f));
+	renderBoth({ &sun }, 128);
+	// The top of the ball, up to 45 degrees from the light: nothing is between them.
+	for (std::uint32_t y = 50; y < 78; ++y)
+		for (std::uint32_t x = 50; x < 78; ++x)
+			EXPECT_EQ(at(x, y), pixelAt(without, x, y).xyz()) << x << ", " << y;
+}
+
+TEST_F(D3D12SoftShadows, NoSeamBetweenTheFacesOfACube)
+{
+	// The edge of the plate crosses the line where two faces meet, at 45 degrees below the light. A spot aimed
+	// there has a single map: the image must be the same.
+	const Vec3 position(0.0f, 1.0f, 0.0f);
+	cube->node().transform()->setPosition(Vec3(0.75f, 0.5f, 0.25f));
+	cube->node().transform()->setScale(Vec3(0.6f, 0.01f, 0.5f));
+	camera->node().transform()->setPosition(Vec3(1.0f, 0.45f, 0.5f));
+	Light& point = makePoint(position, 500.0f);
+	point.setSourceRadius(0.05f);
+	renderBoth({ &point }, 128);
+	const std::vector<float> fromPoint = blocks();
+	point.node().setActive(false);
+	Light& spot = makeLight(LightType::Spot, position, Vec3(1.0f, -1.0f, 0.5f), 500.0f);
+	spot.setAngles(0.8f, 0.9f);
+	spot.setSourceRadius(0.05f);
+	renderBoth({ &spot }, 128);
+	const std::vector<float> fromSpot = blocks();
+	int soft = 0;
+	for (std::size_t i = 0; i < fromPoint.size(); ++i) {
+		EXPECT_NEAR(fromPoint[i], fromSpot[i], 0.08f) << i % 16 << ", " << i / 16;
+		soft += fromPoint[i] > 0.1f && fromPoint[i] < 0.9f ? 1 : 0;
+	}
+	EXPECT_GT(soft, 10);
+}
+
+TEST_F(D3D12SoftShadows, WithoutTemporalAntiAliasingTheGrainStaysStill)
+{
+	Light& sun = makeLight(Vec3(1.0f, -1.0f, 0.3f), 3.0f);
+	sun.setSourceAngle(lattice::math::toRadians(5.0f));
+	camera->node().transform()->setPosition(Vec3(1.5f, 2.0f, 0.5f));
+	update();
+	render(64, 64);
+	const ReadbackData first = image;
+	render(64, 64);
+	int soft = 0;
+	const float full = at(0, 0).x;
+	for (std::uint32_t i = 0; i < 64 * 64; ++i) {
+		ASSERT_EQ(at(i % 64, i / 64), pixelAt(first, i % 64, i / 64).xyz());
+		const float light = at(i % 64, i / 64).x;
+		soft += light > 0.1f * full && light < 0.9f * full ? 1 : 0;
+	}
+	EXPECT_GT(soft, 20);
+}
+
+TEST_F(D3D12SoftShadows, FromOneSampleToSixtyFour)
+{
+	Light& sun = makeLight(Vec3(0.0f, -1.0f, 0.0f), 3.0f);
+	sun.setSourceAngle(lattice::math::toRadians(4.0f));
+	for (const std::uint32_t samples : { 1u, 64u }) {
+		renderer->setShadowSettings({ .poolSize = 1024, .samples = samples });
+		makePlate(3.0f);
+		expectPenumbra(sun, 3.0f * std::tan(lattice::math::toRadians(2.0f)), samples == 1 ? 0.1f : 0.05f);	// one gives more grain
+	}
+}
+
+// --- The pages kept (section 7) ---
+
+TEST_F(D3D12SurfaceShadows, TheImagesAreTheSameWithAndWithoutTheCache)
+{
+	// Everything moves in its turn: the cube, the camera, a spot, the sun; and a light goes out.
+	Light& sun = makeLight(Vec3(1.0f, -1.0f, 0.3f), 3.0f);
+	Light& still = makePoint(Vec3(-1.5f, 2.0f, 0.5f), 200.0f);
+	Light& moving = makePoint(Vec3(2.0f, 1.5f, -1.0f), 200.0f);
+	Transform& cubePlace = *cube->node().transform();
+	Transform& eye = *camera->node().transform();
+	const auto play = [&](bool cache) {
+		renderer->setShadowSettings({ .poolSize = 4096, .cache = cache });
+		std::vector<ReadbackData> images;
+		sun.node().transform()->setRotation(Quat::fromEuler(1.0f, 0.3f, 0.0f));
+		still.setCastsShadows(true);
+		for (int i = 0; i < 14; ++i) {
+			const float t = static_cast<float>(i);
+			cubePlace.setPosition(Vec3(0.5f + 0.13f * std::min(t, 4.0f), 0.5f, 0.5f));
+			eye.setPosition(Vec3(0.5f + 0.4f * std::clamp(t - 3.0f, 0.0f, 4.0f), 4.0f, 0.5f));
+			moving.node().transform()->setPosition(Vec3(2.0f - 0.2f * std::clamp(t - 6.0f, 0.0f, 3.0f), 1.5f, -1.0f));
+			if (i == 10)
+				still.setCastsShadows(false);
+			if (i == 12)
+				sun.node().transform()->setRotation(Quat::fromEuler(1.1f, 0.3f, 0.0f));
+			update();
+			render(128, 128);
+			images.push_back(image);
+		}
+		return images;
+	};
+	const std::vector<ReadbackData> with = play(true);
+	const std::vector<ReadbackData> without8 = play(false);
+	for (std::size_t i = 0; i < with.size(); ++i) {
+		int different = 0;
+		for (std::uint32_t y = 0; y < 128; ++y)
+			for (std::uint32_t x = 0; x < 128; ++x)
+				different += pixelAt(with[i], x, y).xyz() != pixelAt(without8[i], x, y).xyz() ? 1 : 0;
+		EXPECT_EQ(different, 0) << "image " << i;
+	}
+}
+
+// --- When room runs out (section 5) ---
+
+TEST_F(D3D12SurfaceShadows, NoShadowIsMissingWithASmallPool)
+{
+	// Hard edges, then soft ones, under a sun and three lamps: 64 pages are not enough.
+	Light& sun = makeLight(Vec3(1.0f, -1.0f, 0.3f), 3.0f);
+	std::vector<Light*> lights{ &sun };
+	for (const Vec3& place : { Vec3(-1.5f, 2.0f, 0.5f), Vec3(2.0f, 1.5f, -1.0f), Vec3(0.5f, 2.5f, 2.5f) })
+		lights.push_back(&makePoint(place, 200.0f));
+	camera->node().transform()->setPosition(Vec3(0.5f, 4.0f, 0.5f));
+	constexpr std::uint32_t kPixels = 512;
+	for (const bool isSoft : { false, true }) {
+		for (Light* light : lights) {
+			light->setSourceRadius(isSoft ? 0.05f : 0.0f);
+			light->setSourceAngle(isSoft ? 0.03f : 0.0f);
+		}
+		renderer->setShadowSettings({ .poolSize = 4096, .samples = 64 });
+		update();
+		render(kPixels, kPixels);
+		const ReadbackData precise = image;
+		render(kPixels, kPixels);
+		EXPECT_EQ(renderer->stats().shadowCoarser, 0u);
+		renderer->setShadowSettings({ .poolSize = 1024, .samples = 64 });
+		render(kPixels, kPixels);
+		int different = 0;
+		for (std::uint32_t y = 0; y < kPixels; ++y) {
+			for (std::uint32_t x = 0; x < kPixels; ++x) {
+				const float wanted = pixelAt(precise, x, y).x;
+				different += std::abs(at(x, y).x - wanted) > 0.1f * wanted + 1e-3f ? 1 : 0;
+			}
+		}
+		RecordProperty(isSoft ? "soft" : "hard", different);
+		// Only the edges, a few texels wide. The shadow of one lamp alone covers more than that.
+		EXPECT_LT(different, static_cast<int>(kPixels * kPixels / 40)) << (isSoft ? "soft" : "hard");
+		render(kPixels, kPixels);
+		EXPECT_GE(renderer->stats().shadowCoarser, 1u);
+		EXPECT_LE(renderer->stats().shadowPages, 64u);
 	}
 }

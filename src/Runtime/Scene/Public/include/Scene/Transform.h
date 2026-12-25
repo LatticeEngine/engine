@@ -118,7 +118,13 @@ namespace lattice::scene {
 		// Before a fixed step: keeps the local values, for the interpolation.
 		void savePrevious() noexcept;
 		// Whether the local values to draw with are not the current ones.
-		[[nodiscard]] bool isBetweenSteps() const noexcept { return _interpolated && _hasPrevious; }
+		[[nodiscard]] bool isBetweenSteps() const noexcept
+		{
+			// Blending two equal rotations still rounds, not in the same way for each alpha: an object at rest must keep
+			// the same matrix, to the last bit.
+			return _interpolated && _hasPrevious
+				&& !(_previousPosition == _position && _previousRotation == _rotation && _previousScale == _scale);
+		}
 
 		// Sets the local values so that the world matrix becomes world (as close as a sheared
 		// matrix allows: the position is exact).
