@@ -116,12 +116,13 @@ namespace {
 			Logger::getInstance().setMinLevel(_previousLevel);
 		}
 
-		// A closed list with nothing in it. Its allocator is kept until the end of the test.
+		// A closed list with nothing in it. Its allocator is kept until the end of the test. One per
+		// execute(): D3D12 refuses to send a list again before the GPU is done with it.
 		ComPtr<ID3D12GraphicsCommandList> emptyList(D3D12_COMMAND_LIST_TYPE type)
 		{
 			ComPtr<ID3D12GraphicsCommandList> list;
-			EXPECT_TRUE(SUCCEEDED(device->nativeDevice().CreateCommandAllocator(type, IID_PPV_ARGS(&_allocator))));
-			EXPECT_TRUE(SUCCEEDED(device->nativeDevice().CreateCommandList(0, type, _allocator.Get(), nullptr, IID_PPV_ARGS(&list))));
+			EXPECT_TRUE(SUCCEEDED(device->nativeDevice().CreateCommandAllocator(type, IID_PPV_ARGS(&_allocators.emplace_back()))));
+			EXPECT_TRUE(SUCCEEDED(device->nativeDevice().CreateCommandList(0, type, _allocators.back().Get(), nullptr, IID_PPV_ARGS(&list))));
 			list->Close();
 			return list;
 		}
@@ -232,7 +233,7 @@ namespace {
 		ComPtr<ID3D12InfoQueue> _messages;
 		ComPtr<ID3D12Fence> _gate;
 		ComputePipelineHandle _accumulate;
-		ComPtr<ID3D12CommandAllocator> _allocator;
+		std::vector<ComPtr<ID3D12CommandAllocator>> _allocators;
 		Level _previousLevel = Level::Info;
 	};
 }
@@ -253,13 +254,14 @@ TEST_F(D3D12Queue, AListDoesNotEndTheFrame)
 	// What the frame destroyed must outlive all its lists, not only the first.
 	Queue queue;
 	ASSERT_TRUE(queue.create(device->nativeDevice(), D3D12_COMMAND_LIST_TYPE_COMPUTE, L"Test queue"));
-	const ComPtr<ID3D12GraphicsCommandList> list = emptyList(D3D12_COMMAND_LIST_TYPE_COMPUTE);
+	std::array<ComPtr<ID3D12GraphicsCommandList>, 3> lists;
+	for (ComPtr<ID3D12GraphicsCommandList>& list : lists)
+		list = emptyList(D3D12_COMMAND_LIST_TYPE_COMPUTE);
 
 	ASSERT_TRUE(queue.endFrame(1));
 	queue.waitForFrame(1);
-	EXPECT_EQ(queue.execute(*list.Get()), 1u);
-	EXPECT_EQ(queue.execute(*list.Get()), 2u);
-	EXPECT_EQ(queue.execute(*list.Get()), 3u);
+	for (std::uint64_t i = 0; i < lists.size(); ++i)
+		EXPECT_EQ(queue.execute(*lists[i].Get()), i + 1);
 	EXPECT_EQ(queue.completedFrame(), 1u);
 
 	ASSERT_TRUE(queue.endFrame(2));
