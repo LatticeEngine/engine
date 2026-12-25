@@ -113,7 +113,7 @@ namespace lattice::rhi {
 		}
 
 		/// Binding kinds a file may hold: the ones ShaderBindingKind defines.
-		constexpr std::uint8_t kBindingKindCount = static_cast<std::uint8_t>(ShaderBindingKind::Sampler) + 1;
+		constexpr std::uint8_t kBindingKindCount = static_cast<std::uint8_t>(ShaderBindingKind::StorageTexture) + 1;
 		/// The same for ShaderValueType.
 		constexpr std::uint8_t kValueTypeCount = static_cast<std::uint8_t>(ShaderValueType::Float4) + 1;
 
@@ -231,7 +231,9 @@ namespace lattice::rhi {
 		shader.stage = static_cast<ShaderStage>(stage);
 
 		// Bindings
-		std::array<std::uint32_t, kBindingKindCount> usedSlots{};	// per kind, bit N set once slot N is seen
+		// Per register letter, bit N set once slot N is seen. Not per kind: a texture and a buffer at t0
+		// want the same place.
+		std::array<std::uint32_t, 128> usedSlots{};
 		for (std::uint16_t i = 0; i < bindingCount; ++i) {
 			const std::uint8_t kindValue = reader.readU8();
 			const std::uint8_t slot = reader.readU8();
@@ -254,11 +256,12 @@ namespace lattice::rhi {
 					sourceName, i, letter, slot, letter, maxSlots(kind) - 1);
 				return std::nullopt;
 			}
-			if (usedSlots[kindValue] & (1u << slot)) {
+			std::uint32_t& usedOfLetter = usedSlots[static_cast<std::size_t>(letter)];
+			if (usedOfLetter & (1u << slot)) {
 				LATTICE_LOG_ERROR(Renderer, "Shader file {}: slot {}{} is listed twice", sourceName, letter, slot);
 				return std::nullopt;
 			}
-			usedSlots[kindValue] |= 1u << slot;
+			usedOfLetter |= 1u << slot;
 
 			ShaderBinding binding{kind, slot, size, std::move(name), {}};
 			if (!readMembers(reader, memberCount, binding, sourceName)) {

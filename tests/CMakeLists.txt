@@ -122,6 +122,7 @@ lattice_add_shaders(lattice_tests FILES
     Shaders/Sampling.vs.hlsl
     Shaders/Sampling.ps.hlsl
     Shaders/SamplingTwo.ps.hlsl
+    Shaders/Storage.cs.hlsl
 )
 
 # The surfaces of the material tests, and the ones of the engine (ADR-0021).

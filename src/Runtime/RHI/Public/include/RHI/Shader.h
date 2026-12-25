@@ -22,12 +22,17 @@ namespace lattice::rhi {
 		Compute = 2		///< outside the draw pipeline: Name.cs.hlsl
 	};
 
-	/// What kind of resource a shader reads through a binding (ADR-0018; ADR-0020, section 8). Each
-	/// kind has its own slots: b0, t0 and s0 are three different ones.
+	/// What kind of resource a shader uses through a binding (ADR-0018; ADR-0020, section 8; ADR-0022,
+	/// section 4). Its register letter says which slots it takes: b0, t0, s0 and u0 are four different
+	/// ones, but a Texture and a Buffer cannot both be at t0. The numbers are written in the .shader
+	/// files: a new kind goes at the end.
 	enum class ShaderBindingKind : std::uint8_t {
 		ConstantBuffer = 0,	///< a cbuffer at register bN, set with CommandList::setConstants
 		Texture = 1,		///< a Texture2D at register tN
-		Sampler = 2			///< a SamplerState at register sN
+		Sampler = 2,		///< a SamplerState at register sN
+		Buffer = 3,			///< a StructuredBuffer at register tN, read only
+		StorageBuffer = 4,	///< a RWStructuredBuffer at register uN, read and written
+		StorageTexture = 5	///< a RWTexture2D at register uN, written
 	};
 
 	/// The type of a member of a constant buffer (ADR-0021, section 6): those a material can set by
@@ -60,12 +65,12 @@ namespace lattice::rhi {
 		std::uint32_t offset{ 0 };	///< where it starts in the buffer, in bytes, as HLSL packs it
 	};
 
-	/// One resource a shader reads, found by reflection when the shader is built (ADR-0018,
+	/// One resource a shader uses, found by reflection when the shader is built (ADR-0018,
 	/// section 4).
 	struct ShaderBinding {
 		ShaderBindingKind kind{ ShaderBindingKind::ConstantBuffer };
 		std::uint8_t slot{ 0 };		///< the register number: 2 for register(b2)
-		std::uint32_t size{ 0 };	///< the bytes the shader reads, as HLSL packs its cbuffer; 0 for a texture or a sampler
+		std::uint32_t size{ 0 };	///< the bytes the shader reads, as HLSL packs its cbuffer; of one element for a Buffer or a StorageBuffer; 0 for a texture or a sampler
 		std::string name;			///< as written in the HLSL (ADR-0021, section 6)
 		std::vector<ShaderMember> members;	///< of a constant buffer, those the shader does not read included; empty for the others
 	};
@@ -74,7 +79,7 @@ namespace lattice::rhi {
 	struct ShaderBytecode {
 		ShaderStage stage{ShaderStage::Vertex};
 		std::vector<std::byte> code;	///< the bytecode, as the backend's API takes it
-		std::vector<ShaderBinding> bindings;	///< the resources it reads, in no particular order
+		std::vector<ShaderBinding> bindings;	///< the resources it uses, in no particular order
 	};
 
 	

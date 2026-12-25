@@ -204,6 +204,23 @@ TEST_F(LoadShader, TexturesAndSamplersAreBindings)
 	EXPECT_TRUE(errors.empty());
 }
 
+TEST_F(LoadShader, BuffersAndStorageAreBindingsOfAComputeShader)
+{
+	const std::optional shader = loadShader(Backend::D3D12, "Storage", ShaderStage::Compute);
+	ASSERT_TRUE(shader.has_value());
+	EXPECT_EQ(shader->stage, ShaderStage::Compute);
+	const auto count = [&](ShaderBindingKind kind, std::uint8_t slot, std::uint32_t size, std::string_view name) {
+		return std::count_if(shader->bindings.begin(), shader->bindings.end(), [&](const ShaderBinding& binding) {
+			return binding.kind == kind && binding.slot == slot && binding.size == size && binding.name == name && binding.members.empty();
+		});
+	};
+	EXPECT_EQ(shader->bindings.size(), 4u);
+	EXPECT_EQ(count(ShaderBindingKind::Buffer, 1, 32, "items"), 1);	// the bytes of one Item
+	EXPECT_EQ(count(ShaderBindingKind::StorageBuffer, 0, 4, "visible"), 1);
+	EXPECT_EQ(count(ShaderBindingKind::StorageTexture, 1, 0, "image"), 1);
+	EXPECT_TRUE(errors.empty());
+}
+
 TEST_F(LoadShader, NamesComeFromTheHlsl)
 {
 	const std::optional shader = loadShader(Backend::D3D12, "Textured", ShaderStage::Pixel);
