@@ -254,6 +254,7 @@ namespace {
 			Node& node = scene->createNode("camera");
 			node.addComponent<Transform>(Vec3(0.0f, 0.0f, -2.0f));
 			Camera& camera = node.addComponent<Camera>();
+			camera.setAntiAliasing(lattice::renderer::AntiAliasing::None);	// each image stands alone
 			camera.setPriority(priority);
 			camera.setExposure(5.0f);
 			camera.setExposureMode(ExposureMode::Automatic);
@@ -466,14 +467,16 @@ TEST_F(D3D12Exposure, ASmallLampChangesNothing)
 	EXPECT_NEAR(camera.currentExposure(), 4.125f, kTolerance);
 }
 
-TEST_F(D3D12ExposureWithoutDepth, EveryPixelCounts)
+// The Renderer has its own depth (ADR-0023, section 4).
+TEST_F(D3D12ExposureWithoutDepth, TheBackgroundStillDoesNotCount)
 {
 	Camera& camera = makeCamera();
 	const float gray = luminanceOf(9.125f) * camera.exposureFactor();	// the background is not multiplied by it
 	background = Vec4(gray, gray, gray, 1.0f);
+	makePanel(0.5f, 4.125f);
 	frame();
 	frame();
-	EXPECT_NEAR(camera.currentExposure(), 9.125f, kTolerance);
+	EXPECT_NEAR(camera.currentExposure(), 4.125f, kTolerance);
 }
 
 TEST_F(D3D12Exposure, AResetForgetsTheOldImages)

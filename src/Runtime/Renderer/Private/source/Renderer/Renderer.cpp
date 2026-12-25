@@ -29,6 +29,7 @@
 #include "Renderer/MeshRenderer.h"
 #include "Renderer/Surface.h"
 #include "Renderer/SurfaceConstants.h"
+#include "Renderer/Temporal.h"
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
@@ -48,6 +49,11 @@ namespace lattice::renderer {
 	namespace {
 		/// Of the scene before the tone mapping: colours above 1 (ADR-0021, section 9).
 		constexpr rhi::Format kSceneFormat = rhi::Format::RGBA16Float;
+
+		/// Of the depth of the scene, which belongs to the Renderer (ADR-0023, section 4).
+		constexpr rhi::Format kDepthFormat = rhi::Format::D32Float;
+		/// Of the motion of its pixels: fractions of the image, positive or negative.
+		constexpr rhi::Format kMotionFormat = rhi::Format::RG16Float;
 
 		/// How the pipelines read a Vertex, as VertexInput in Shaders/LatticeSurface.vs.hlsl.
 		constexpr std::array<rhi::VertexAttribute, 3> kVertexLayout{ {
@@ -164,13 +170,18 @@ namespace lattice::renderer {
 		_meshes.forEach([this](const Mesh& mesh) { releaseBuffers(mesh); });
 		for (const std::unique_ptr<Surface>& surface : _surfaces)
 			_device.destroy(surface->pipeline);
+		_device.destroy(_motionPipeline);
 		_device.destroy(_toneMapping);
+		_device.destroy(_depthCopy);
+		_device.destroy(_temporalPipeline);
 		_device.destroy(_histogramPipeline);
 		_device.destroy(_histogram);
 		for (const Measure& measure : _measures)
 			_device.destroy(measure.histogram);
-		_device.destroy(_sceneTexture);
-		_device.destroy(_whiteTexture);	// the sampler belongs to the device
+		destroyImages();
+		for (const rhi::TextureHandle history : _history)
+			_device.destroy(history);
+		_device.destroy(_whiteTexture);	// the samplers belong to the device
 	}
 
 	// ---- Meshes --------------------------------------------------------------------------------
@@ -306,7 +317,10 @@ namespace lattice::renderer {
 		desc.vertexAttributes = kVertexLayout;
 		desc.vertexStride = sizeof(Vertex);
 		desc.renderTargetFormat = kSceneFormat;
-		desc.depthFormat = _desc.depthFormat;
+		// The first pass wrote the depth: only what is seen is lit (ADR-0023, section 3).
+		desc.depthFormat = kDepthFormat;
+		desc.depthWrite = false;
+		desc.depthCompare = rhi::DepthCompare::Equal;
 		desc.name = shaderName;
 		surface->pipeline = _device.createPipeline(desc);
 		if (surface->pipeline.isNull())
@@ -358,6 +372,8 @@ namespace lattice::renderer {
 	{
 		std::erase(_cameras, &camera);
 		// Another camera could be created at the same address.
+		if (_previousCamera == &camera)
+			_previousCamera = nullptr;
 		std::erase_if(_measures, [&](const Measure& measure) {
 			if (measure.camera != &camera)
 				return false;
@@ -479,55 +495,146 @@ namespace lattice::renderer {
 		});
 	}
 
-	bool Renderer::createToneMapping()
+	bool Renderer::createPasses()
 	{
 		if (!_toneMapping.isNull())
 			return true;
-		if (_toneMappingFailed)
+		if (_passesFailed)
 			return false;
-		_toneMappingFailed = true;	// until the end of this function
+		_passesFailed = true;	// until the end of this function
 
-		const std::optional<rhi::ShaderBytecode> vertexShader = rhi::loadShader(_device.backend(), "LatticeFullScreen", rhi::ShaderStage::Vertex);
-		const std::optional<rhi::ShaderBytecode> pixelShader = rhi::loadShader(_device.backend(), "LatticeToneMapping", rhi::ShaderStage::Pixel);
-		if (vertexShader && pixelShader) {
+		const auto load = [this](std::string_view name, rhi::ShaderStage stage) { return rhi::loadShader(_device.backend(), name, stage); };
+		const std::optional<rhi::ShaderBytecode> motionVertex = load("LatticeMotion", rhi::ShaderStage::Vertex);
+		const std::optional<rhi::ShaderBytecode> motionPixel = load("LatticeMotion", rhi::ShaderStage::Pixel);
+		const std::optional<rhi::ShaderBytecode> fullScreen = load("LatticeFullScreen", rhi::ShaderStage::Vertex);
+		const std::optional<rhi::ShaderBytecode> toneMapping = load("LatticeToneMapping", rhi::ShaderStage::Pixel);
+		const std::optional<rhi::ShaderBytecode> depthCopy = load("LatticeDepthCopy", rhi::ShaderStage::Pixel);
+
+		if (motionVertex && motionPixel && _motionPipeline.isNull()) {
+			rhi::PipelineDesc desc;
+			desc.vertexShader = &*motionVertex;
+			desc.pixelShader = &*motionPixel;
+			// It only reads the position, the first one.
+			desc.vertexAttributes = std::span(kVertexLayout).first(1);
+			desc.vertexStride = sizeof(Vertex);
+			desc.renderTargetFormat = kMotionFormat;
+			desc.depthFormat = kDepthFormat;
+			desc.name = "Depth and motion";
+			_motionPipeline = _device.createPipeline(desc);
+		}
+		const bool hasDepth = _desc.depthFormat != rhi::Format::Unknown;
+		if (hasDepth && fullScreen && depthCopy) {
+			rhi::PipelineDesc desc;	// one triangle over the whole target, which only writes depth
+			desc.vertexShader = &*fullScreen;
+			desc.pixelShader = &*depthCopy;
+			desc.depthFormat = _desc.depthFormat;
+			desc.name = "Depth copy";
+			_depthCopy = _device.createPipeline(desc);
+		}
+		if (fullScreen && toneMapping && !_motionPipeline.isNull() && (!hasDepth || !_depthCopy.isNull())) {
 			rhi::PipelineDesc desc;	// neither vertices nor depth: one triangle over the whole target
-			desc.vertexShader = &*vertexShader;
-			desc.pixelShader = &*pixelShader;
+			desc.vertexShader = &*fullScreen;
+			desc.pixelShader = &*toneMapping;
 			desc.renderTargetFormat = _desc.targetFormat;
 			desc.name = "Tone mapping";
 			_toneMapping = _device.createPipeline(desc);
 		}
 		if (_toneMapping.isNull()) {
-			LATTICE_LOG_ERROR(Renderer, "The scene is not drawn: the tone mapping could not be created. Does the program call lattice_add_surfaces?");
+			LATTICE_LOG_ERROR(Renderer, "The scene is not drawn: the pipelines of the Renderer could not be created. Does the program call lattice_add_surfaces?");
 			return false;
 		}
-		_toneMappingFailed = false;
+		_passesFailed = false;
 		return true;
 	}
 
-	bool Renderer::prepareScene(const RenderTargets& targets)
+	bool Renderer::createTemporal()
 	{
-		if (!createToneMapping())
+		if (!_temporalPipeline.isNull())
+			return true;
+		if (_temporalFailed)
+			return false;
+
+		if (const std::optional<rhi::ShaderBytecode> shader = rhi::loadShader(_device.backend(), "LatticeTemporal", rhi::ShaderStage::Compute)) {
+			rhi::SamplerDesc sampler;
+			sampler.addressU = rhi::AddressMode::Clamp;
+			sampler.addressV = rhi::AddressMode::Clamp;
+			_historySampler = _device.createSampler(sampler);
+
+			rhi::ComputePipelineDesc pipeline;
+			pipeline.computeShader = &*shader;
+			pipeline.name = "Temporal anti-aliasing";
+			if (!_historySampler.isNull())
+				_temporalPipeline = _device.createComputePipeline(pipeline);
+		}
+		_temporalFailed = _temporalPipeline.isNull();
+		if (_temporalFailed)
+			LATTICE_LOG_ERROR(Renderer, "The temporal anti-aliasing does not work: the scene is drawn without it");
+		return !_temporalFailed;
+	}
+
+	void Renderer::destroyImages()
+	{
+		// Released once no frame uses them. A null handle is ignored.
+		_device.destroy(_sceneTexture);
+		_device.destroy(_motionTexture);
+		_device.destroy(_sceneDepth);
+	}
+
+	bool Renderer::prepareScene(const RenderTargets& targets, std::uint32_t width, std::uint32_t height, bool temporal)
+	{
+		if (!createPasses())
 			return false;
 
 		// Also when the last creation failed: tried again at another size only.
-		if (targets.width != _sceneWidth || targets.height != _sceneHeight) {
-			_device.destroy(_sceneTexture);	// released once no frame uses it
-			_sceneWidth = targets.width;
-			_sceneHeight = targets.height;
+		if (width != _sceneWidth || height != _sceneHeight) {
+			destroyImages();
+			_sceneWidth = width;
+			_sceneHeight = height;
 
 			rhi::TextureDesc desc;
+			desc.width = width;
+			desc.height = height;
 			desc.usage = rhi::TextureUsage::RenderTarget;
+			desc.format = kMotionFormat;
+			desc.name = "Motion";
+			_motionTexture = _device.createTexture(desc);
 			desc.format = kSceneFormat;
-			desc.width = targets.width;
-			desc.height = targets.height;
 			desc.clearColor = targets.clearColor;
 			desc.name = "Scene";
 			_sceneTexture = _device.createTexture(desc);
-			if (_sceneTexture.isNull())
-				LATTICE_LOG_ERROR(Renderer, "The scene is not drawn: its image of {} x {} could not be created", targets.width, targets.height);
+			desc.usage = rhi::TextureUsage::DepthTarget;
+			desc.format = kDepthFormat;
+			desc.name = "Scene depth";
+			_sceneDepth = _device.createTexture(desc);
+			if (_sceneTexture.isNull() || _motionTexture.isNull() || _sceneDepth.isNull())
+				LATTICE_LOG_ERROR(Renderer, "The scene is not drawn: its images of {} x {} could not be created", width, height);
 		}
-		return !_sceneTexture.isNull();
+
+		// Without anti-aliasing, their memory is given back.
+		const std::uint32_t historyWidth = temporal ? targets.width : 0;
+		const std::uint32_t historyHeight = temporal ? targets.height : 0;
+		if (historyWidth != _historyWidth || historyHeight != _historyHeight) {
+			_historyWidth = historyWidth;
+			_historyHeight = historyHeight;
+			_historyFilled = false;
+			for (rhi::TextureHandle& history : _history) {
+				_device.destroy(history);
+				history = {};
+				if (!temporal)
+					continue;
+				rhi::TextureDesc desc;
+				desc.usage = rhi::TextureUsage::Storage;
+				desc.format = kSceneFormat;
+				desc.width = historyWidth;
+				desc.height = historyHeight;
+				desc.name = "History";
+				history = _device.createTexture(desc);
+			}
+			if (temporal && (_history[0].isNull() || _history[1].isNull()))
+				LATTICE_LOG_ERROR(Renderer, "The scene is not drawn: the images of its anti-aliasing, of {} x {}, could not be created", historyWidth, historyHeight);
+		}
+		return !_sceneTexture.isNull() && !_motionTexture.isNull() && !_sceneDepth.isNull()
+			&& (!temporal || (!_history[0].isNull() && !_history[1].isNull()));
 	}
 
 	bool Renderer::createHistogram()
@@ -557,30 +664,25 @@ namespace lattice::renderer {
 		return !_histogramFailed;
 	}
 
-	void Renderer::measureScene(rhi::CommandList& commandList, const RenderTargets& targets, const Camera& camera)
+	void Renderer::measureScene(rhi::CommandList& commandList, const Camera& camera)
 	{
 		if (!createHistogram())
 			return;
 
-		const bool hasDepth = !targets.depth.isNull();
 		HistogramConstants constants;
-		constants.width = targets.width;
-		constants.height = targets.height;
+		constants.width = _sceneWidth;
+		constants.height = _sceneHeight;
 		constants.exposure = camera.exposureFactor();
-		constants.hasDepth = hasDepth ? 1 : 0;
+		constants.hasDepth = 1;
 
 		constexpr Histogram kEmpty{};
 		commandList.updateBuffer(_histogram, 0, kEmpty.data(), sizeof(kEmpty));
-		if (hasDepth)
-			commandList.barrier(targets.depth, rhi::ResourceState::DepthWrite, rhi::ResourceState::ShaderRead);
 		commandList.setComputePipeline(_histogramPipeline);
 		commandList.setConstants(0, constants);
 		commandList.setTexture(0, _sceneTexture);
-		commandList.setTexture(1, hasDepth ? targets.depth : _sceneTexture);	// the slot needs one, even if it is not read
+		commandList.setTexture(1, _sceneDepth);
 		commandList.setStorageBuffer(0, _histogram);
-		commandList.dispatch((targets.width + 7) / 8, (targets.height + 7) / 8);	// groups of 8 x 8 pixels
-		if (hasDepth)
-			commandList.barrier(targets.depth, rhi::ResourceState::ShaderRead, rhi::ResourceState::DepthWrite);
+		commandList.dispatch((_sceneWidth + 7) / 8, (_sceneHeight + 7) / 8);	// groups of 8 x 8 pixels
 		commandList.barrier(_histogram, rhi::ResourceState::ShaderWrite, rhi::ResourceState::CopySource);
 
 		// At most one per frame in flight, and the one being recorded: more means lists that were never
@@ -629,34 +731,116 @@ namespace lattice::renderer {
 			commandList.clearDepth(targets.depth);
 
 		Camera* camera = findCamera();
-		if (camera == nullptr || camera->node().transform() == nullptr || !prepareScene(targets)) {
+		const bool hasCamera = camera != nullptr && camera->node().transform() != nullptr;
+		const bool temporal = hasCamera && camera->antiAliasing() == AntiAliasing::Temporal && createTemporal();
+		const float scale = temporal ? camera->renderScale() : 1.0f;
+		if (!hasCamera || !prepareScene(targets, scaledSize(targets.width, scale), scaledSize(targets.height, scale), temporal)) {
 			commandList.clearRenderTarget(targets.color, targets.clearColor);
+			_previousCamera = nullptr;
 			return;
 		}
 
 		// Before anything uses the exposure: it is the same for the whole frame.
 		camera->adaptExposure(takeMeasure(*camera), deltaTime);
+		const float exposure = camera->exposureFactor();
 
-		// 1. The scene, in colours that can be above 1.
-		const float width = static_cast<float>(targets.width);
-		const float height = static_cast<float>(targets.height);
+		// Whether the previous image shows the same thing, a moment before.
+		const bool isNext = _previousCamera == camera && _previousVersion == camera->_historyVersion;
+		const bool hasHistory = temporal && isNext && _historyFilled;
+		_jitterIndex = hasHistory ? (_jitterIndex + 1) % jitterCount(scale) : 0;
+		const math::Vec2 jitter = temporal ? jitterAt(_jitterIndex) : math::Vec2(0.0f, 0.0f);
+
+		++_frameNumber;
+		FrameConstants frame;
+		frame.exposure = exposure;
+		prepareObjects(frame, *camera, static_cast<float>(targets.width) / static_cast<float>(targets.height), alpha, jitter, isNext);
+		_previousCamera = camera;
+		_previousVersion = camera->_historyVersion;
+		_previousViewProjection = frame.stillViewProjection;
+
+		// 1. The depth and the motion of the objects.
+		commandList.clearDepth(_sceneDepth);
+		commandList.clearRenderTarget(_motionTexture, { 0.0f, 0.0f, 0.0f, 1.0f });
+		commandList.setRenderTarget(_motionTexture, _sceneDepth);
+		commandList.setViewport({ 0.0f, 0.0f, static_cast<float>(_sceneWidth), static_cast<float>(_sceneHeight) });
+		commandList.setScissor({ 0, 0, _sceneWidth, _sceneHeight });
+		if (!_draws.empty())
+			commandList.setConstants(kFrameSlot, frame);
+		drawMotion(commandList);
+
+		// 2. Their colours, which can be above 1.
 		commandList.clearRenderTarget(_sceneTexture, targets.clearColor);
-		commandList.setRenderTarget(_sceneTexture, targets.depth);
-		commandList.setViewport({ 0.0f, 0.0f, width, height });
-		commandList.setScissor({ 0, 0, targets.width, targets.height });
-		drawObjects(commandList, *camera, width / height, alpha);
+		commandList.setRenderTarget(_sceneTexture, _sceneDepth);
+		drawColors(commandList, mipBiasFor(scale));
 
-		// 2. Its brightness, for the exposure of the next frames.
 		commandList.barrier(_sceneTexture, rhi::ResourceState::RenderTarget, rhi::ResourceState::ShaderRead);
-		if (camera->exposureMode() == ExposureMode::Automatic)
-			measureScene(commandList, targets, *camera);
+		commandList.barrier(_motionTexture, rhi::ResourceState::RenderTarget, rhi::ResourceState::ShaderRead);
+		commandList.barrier(_sceneDepth, rhi::ResourceState::DepthWrite, rhi::ResourceState::ShaderRead);
 
-		// 3. The tone mapping. It writes every pixel of the target: no need to clear it.
+		// 3. Their brightness, for the exposure of the next frames.
+		if (camera->exposureMode() == ExposureMode::Automatic)
+			measureScene(commandList, *camera);
+
+		// 4. The previous images.
+		if (temporal)
+			blendHistory(commandList, targets, jitter, exposure, hasHistory);
+
+		// 5. The tone mapping. It writes every pixel of the target: no need to clear it.
+		ToneMappingConstants toneMapping;
+		toneMapping.sharpness = temporal ? camera->sharpness() : 0.0f;
 		commandList.setRenderTarget(targets.color);
+		commandList.setViewport({ 0.0f, 0.0f, static_cast<float>(targets.width), static_cast<float>(targets.height) });
+		commandList.setScissor({ 0, 0, targets.width, targets.height });
 		commandList.setPipeline(_toneMapping);
-		commandList.setTexture(0, _sceneTexture);
+		commandList.setConstants(0, toneMapping);
+		commandList.setTexture(0, temporal ? _history[_currentHistory] : _sceneTexture);
 		commandList.draw(3);
+
+		// 6. The depth, for what is drawn on top.
+		if (!targets.depth.isNull() && !_depthCopy.isNull()) {
+			DepthCopyConstants copy;
+			copy.ratio = math::Vec2(static_cast<float>(_sceneWidth) / static_cast<float>(targets.width),
+				static_cast<float>(_sceneHeight) / static_cast<float>(targets.height));
+			commandList.setRenderTarget({}, targets.depth);
+			commandList.setPipeline(_depthCopy);
+			commandList.setConstants(0, copy);
+			commandList.setTexture(0, _sceneDepth);
+			commandList.draw(3);
+		}
+
 		commandList.barrier(_sceneTexture, rhi::ResourceState::ShaderRead, rhi::ResourceState::RenderTarget);
+		commandList.barrier(_motionTexture, rhi::ResourceState::ShaderRead, rhi::ResourceState::RenderTarget);
+		commandList.barrier(_sceneDepth, rhi::ResourceState::ShaderRead, rhi::ResourceState::DepthWrite);
+	}
+
+	void Renderer::blendHistory(rhi::CommandList& commandList, const RenderTargets& targets, const math::Vec2& jitter, float exposure, bool hasHistory)
+	{
+		const rhi::TextureHandle previous = _history[_currentHistory];
+		_currentHistory = 1 - _currentHistory;
+		const rhi::TextureHandle current = _history[_currentHistory];
+
+		TemporalConstants constants;
+		constants.sceneWidth = _sceneWidth;
+		constants.sceneHeight = _sceneHeight;
+		constants.windowWidth = targets.width;
+		constants.windowHeight = targets.height;
+		constants.jitter = jitter;
+		constants.exposureRatio = hasHistory ? exposure / _historyExposure : 1.0f;
+		constants.hasHistory = hasHistory ? 1 : 0;
+
+		commandList.barrier(current, rhi::ResourceState::ShaderRead, rhi::ResourceState::ShaderWrite);
+		commandList.setComputePipeline(_temporalPipeline);
+		commandList.setConstants(0, constants);
+		commandList.setTexture(0, _sceneTexture);
+		commandList.setTexture(1, _sceneDepth);
+		commandList.setTexture(2, _motionTexture);
+		commandList.setTexture(3, previous);
+		commandList.setSampler(0, _historySampler);
+		commandList.setStorageTexture(0, current);
+		commandList.dispatch((targets.width + 7) / 8, (targets.height + 7) / 8);	// groups of 8 x 8 pixels
+		commandList.barrier(current, rhi::ResourceState::ShaderWrite, rhi::ResourceState::ShaderRead);
+		_historyFilled = true;
+		_historyExposure = exposure;
 	}
 
 	void Renderer::fillLights(FrameConstants& frame, float alpha)
@@ -759,27 +943,63 @@ namespace lattice::renderer {
 		return constants;
 	}
 
-	void Renderer::drawObjects(rhi::CommandList& commandList, const Camera& camera, float aspect, float alpha)
+	void Renderer::prepareObjects(FrameConstants& frame, const Camera& camera, float aspect, float alpha, const math::Vec2& jitter, bool isNext)
 	{
-		FrameConstants frame;
-		frame.viewProjection = camera.projectionMatrix(aspect) * camera.viewMatrix(alpha);
+		frame.stillViewProjection = camera.projectionMatrix(aspect) * camera.viewMatrix(alpha);
+		frame.previousViewProjection = isNext ? _previousViewProjection : frame.stillViewProjection;
+		// The screen goes from -1 to 1, y up. Added after the projection: every depth moves by the same amount.
+		frame.viewProjection = math::Mat4::translation(math::Vec3(2.0f * jitter.x / static_cast<float>(_sceneWidth),
+			-2.0f * jitter.y / static_cast<float>(_sceneHeight), 0.0f)) * frame.stillViewProjection;
 		frame.eye = camera.node().transform()->renderMatrix(alpha)[3].xyz();
-		frame.exposure = camera.exposureFactor();
 		fillLights(frame, alpha);
-		const geometry::Frustum frustum = geometry::Frustum::fromMatrix(frame.viewProjection);
+		const geometry::Frustum frustum = geometry::Frustum::fromMatrix(frame.stillViewProjection);
 		collectLocalLights(frustum, frame.exposure, alpha);
 		collectDraws(frustum, frame.eye);
+
+		_objectConstants.clear();
+		for (const Draw& draw : _draws) {
+			MeshRenderer& drawn = *draw.object;
+			ObjectConstants object;
+			object.world = drawn.node().transform()->renderMatrix(alpha);
+			object.normalMatrix = normalMatrix(object.world);
+			// Not in the previous image: it counts as still.
+			object.previousWorld = isNext && drawn._drawnFrame + 1 == _frameNumber ? drawn._drawnWorld : object.world;
+			drawn._drawnWorld = object.world;
+			drawn._drawnFrame = _frameNumber;
+			_objectConstants.push_back(object);
+		}
+	}
+
+	void Renderer::drawMotion(rhi::CommandList& commandList)
+	{
 		if (_draws.empty())
 			return;
+		commandList.setPipeline(_motionPipeline);
+		MeshHandle boundMesh;
+		std::uint32_t indexCount = 0;
+		for (std::size_t i = 0; i < _draws.size(); ++i) {
+			const MeshRenderer& object = *_draws[i].object;
+			if (object._mesh != boundMesh) {
+				boundMesh = object._mesh;
+				const Mesh& used = *mesh(boundMesh);
+				commandList.setVertexBuffer(used.vertices);
+				commandList.setIndexBuffer(used.indices);
+				indexCount = used.indexCount;
+			}
+			commandList.setConstants(kObjectSlot, _objectConstants[i]);
+			commandList.drawIndexed(indexCount);
+		}
+	}
 
-		commandList.setConstants(kFrameSlot, frame);
-
+	void Renderer::drawColors(rhi::CommandList& commandList, float mipBias)
+	{
 		rhi::PipelineHandle pipeline;
 		MaterialHandle boundMaterial;
 		MeshHandle boundMesh;
 		const ObjectLights* boundLights = nullptr;
 		std::uint32_t indexCount = 0;
-		for (const Draw& draw : _draws) {
+		for (std::size_t i = 0; i < _draws.size(); ++i) {
+			const Draw& draw = _draws[i];
 			// collectDraws checked that they exist. Only what changes is set again.
 			if (draw.object->_material != boundMaterial) {
 				boundMaterial = draw.object->_material;
@@ -789,7 +1009,7 @@ namespace lattice::renderer {
 					commandList.setPipeline(pipeline);
 					++_stats.pipelineChanges;
 				}
-				used.bind(commandList);
+				used.bind(commandList, _device, mipBias);
 				++_stats.materialChanges;
 			}
 			if (draw.object->_mesh != boundMesh) {
@@ -806,10 +1026,7 @@ namespace lattice::renderer {
 				boundLights = &lights;
 			}
 
-			ObjectConstants object;
-			object.world = draw.object->node().transform()->renderMatrix(alpha);
-			object.normalMatrix = normalMatrix(object.world);
-			commandList.setConstants(kObjectSlot, object);
+			commandList.setConstants(kObjectSlot, _objectConstants[i]);
 			commandList.drawIndexed(indexCount);
 			++_stats.draws;
 		}

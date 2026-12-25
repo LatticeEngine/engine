@@ -36,19 +36,26 @@ namespace lattice::rhi {
 		bool perInstance{ false };
 	};
 
+	/// Which pixels the depth test keeps.
+	enum class DepthCompare : std::uint8_t {
+		Greater = 0,	///< the ones closer than what is already drawn: with reversed-Z, a greater depth is closer
+		Equal = 1		///< the ones at exactly the same depth: to draw again what a first pass has kept (ADR-0023, section 3)
+	};
+
 	/// Everything needed to create a pipeline. The blend state is fixed for now (no
 	/// blending); it will join the desc when it is needed.
 	struct PipelineDesc {
 		const ShaderBytecode* vertexShader{nullptr};		///< from loadShader(); must be a vertex shader
-		const ShaderBytecode* pixelShader{nullptr};			///< from loadShader(); must be a pixel shader
+		const ShaderBytecode* pixelShader{nullptr};			///< from loadShader(); must be a pixel shader. Optional without a colour target: only the depth is then written
 		std::span<const VertexAttribute> vertexAttributes;	///< the fields of a vertex, in the shader's order
 		std::uint32_t vertexStride{0};						///< size of one vertex in bytes (Vulkan needs it in the pipeline)
 		std::uint32_t instanceStride{ 0 };					///< the same for one instance; must not be 0 if an attribute is perInstance, ignored if none is
 		PrimitiveTopology topology{PrimitiveTopology::TriangleList};
-		Format renderTargetFormat{Format::Unknown};			///< the format drawn into: SwapChain::format() for the back buffer
+		Format renderTargetFormat{Format::Unknown};			///< the format drawn into: SwapChain::format() for the back buffer. Unknown: no colour target, for a pass that only writes depth, and depthFormat is then needed (ADR-0023, section 8)
 		Format depthFormat{ Format::Unknown };				///< of the depth target drawn with; Unknown: drawn without one, and depthTest and depthWrite are ignored
-		bool depthTest{ true };								///< hide the pixels behind what is already drawn; a greater depth is closer (ADR-0019, section 4)
+		bool depthTest{ true };								///< hide the pixels depthCompare does not keep: by default, the ones behind what is already drawn (ADR-0019, section 4)
 		bool depthWrite{ true };							///< record the depth of the pixels drawn, to hide what comes behind them; needs depthTest
+		DepthCompare depthCompare{ DepthCompare::Greater };	///< what the depth test keeps; ignored without it
 		CullMode cullMode{ CullMode::Back };					///< the side of the triangles that is not drawn
 		std::string_view name;								///< shown by PIX and RenderDoc (ADR-0016, section 7); optional
 	};

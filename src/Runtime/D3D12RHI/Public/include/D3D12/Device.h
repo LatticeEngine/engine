@@ -152,6 +152,7 @@ namespace lattice::d3d12 {
 
 		/// Translates desc for D3D12, unless a sampler of the same description exists already.
 		[[nodiscard]] rhi::SamplerHandle createSampler(const rhi::SamplerDesc& desc) override;
+		[[nodiscard]] const rhi::SamplerDesc* samplerDesc(rhi::SamplerHandle handle) const override;
 		/// The sampler of handle, or nullptr if the handle is null.
 		[[nodiscard]] Sampler* sampler(rhi::SamplerHandle handle);
 

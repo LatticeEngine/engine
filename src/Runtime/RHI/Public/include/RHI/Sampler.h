@@ -9,6 +9,8 @@
 namespace lattice::rhi {
 	/// The largest SamplerDesc::maxAnisotropy: the limit of Direct3D 12.
 	inline constexpr std::uint32_t kMaxAnisotropy = 16;
+	/// The largest SamplerDesc::mipBias, on both sides of 0: what every Vulkan device accepts.
+	inline constexpr float kMaxMipBias = 2.0f;
 
 	/// How a value is made from the closest ones.
 	enum class Filter : std::uint8_t {
@@ -32,6 +34,10 @@ namespace lattice::rhi {
 		/// From 1 (off) to kMaxAnisotropy: how many samples keep a surface seen at a grazing angle
 		/// sharp, such as a floor. Above 1, both filters must be Linear.
 		std::uint32_t maxAnisotropy{ 1 };
+		/// Added to the level the GPU picks, from -kMaxMipBias to kMaxMipBias: -1 reads a level twice as
+		/// large, sharper, and 1 a level twice as small. For an image drawn small, then enlarged
+		/// (ADR-0023, section 7).
+		float mipBias{ 0.0f };
 
 		/// The same in every field.
 		[[nodiscard]] constexpr bool operator==(const SamplerDesc&) const noexcept = default;

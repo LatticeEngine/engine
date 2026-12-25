@@ -7,6 +7,8 @@
 
 #include "Logging/Logger.h"
 #include "RHI/CommandList.h"
+#include "RHI/Device.h"
+#include "RHI/Sampler.h"
 #include "Renderer/Surface.h"
 #include "Renderer/SurfaceConstants.h"
 
@@ -150,5 +152,21 @@ namespace lattice::renderer {
 			commandList.setTexture(_surface->textures[i].slot, _textures[i]);
 		for (std::size_t i = 0; i < _samplers.size(); ++i)
 			commandList.setSampler(_surface->samplers[i].slot, _samplers[i]);
+	}
+
+	void Material::bind(rhi::CommandList& commandList, rhi::Device& device, float mipBias) const
+	{
+		bind(commandList);
+		if (mipBias == 0.0f)
+			return;
+		for (std::size_t i = 0; i < _samplers.size(); ++i) {
+			const rhi::SamplerDesc* own = device.samplerDesc(_samplers[i]);
+			if (own == nullptr)
+				continue;
+			// A copy: createSampler can move the original.
+			rhi::SamplerDesc desc = *own;
+			desc.mipBias = std::clamp(desc.mipBias + mipBias, -rhi::kMaxMipBias, rhi::kMaxMipBias);
+			commandList.setSampler(_surface->samplers[i].slot, device.createSampler(desc));	// created once
+		}
 	}
 }

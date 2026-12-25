@@ -392,6 +392,21 @@ TEST_F(D3D12TextureBinding, TheMipmapFollowsTheSizeOnScreen)
 	for (std::uint32_t level = 0; level < 4; ++level)
 		EXPECT_EQ(at(data, level * kSize + 1, 1), colors[level]) << level;
 	EXPECT_EQ(at(data, 257, 1), kWhite);
+
+	// The bias of the sampler adds to it (ADR-0023, section 7).
+	SamplerDesc desc = *device->samplerDesc(sharp);
+	for (const int bias : { -1, 1 }) {
+		desc.mipBias = static_cast<float>(bias);
+		const SamplerHandle biased = device->createSampler(desc);
+		const ReadbackData moved = frame([&] {
+			list->setPipeline(one);
+			list->setTexture(0, image);
+			list->setSampler(0, biased);
+			setArea(0, kSize >> 1);
+			list->draw(6);
+		});
+		EXPECT_EQ(at(moved, 1, 1), colors[static_cast<std::size_t>(1 + bias)]) << bias;
+	}
 }
 
 // --- Slots and bindings ---

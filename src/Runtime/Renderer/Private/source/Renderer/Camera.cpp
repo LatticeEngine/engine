@@ -96,6 +96,18 @@ namespace lattice::renderer {
 		_adaptAtOnce = false;
 	}
 
+	void Camera::setRenderScale(float scale) noexcept
+	{
+		LATTICE_ASSERT(scale >= 0.5f && scale <= 1.0f, Renderer, "Camera: the render scale must be from 0.5 to 1");
+		_renderScale = scale;
+	}
+
+	void Camera::setSharpness(float sharpness) noexcept
+	{
+		LATTICE_ASSERT(sharpness >= 0.0f && sharpness <= 1.0f, Renderer, "Camera: the sharpness must be from 0 to 1");
+		_sharpness = sharpness;
+	}
+
 	math::Mat4 Camera::viewMatrix(float alpha) const
 	{
 		const scene::Transform* transform = node().transform();

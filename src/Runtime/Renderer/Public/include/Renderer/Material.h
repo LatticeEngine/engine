@@ -16,6 +16,7 @@
 
 namespace lattice::rhi {
 	class CommandList;
+	class Device;
 }
 
 namespace lattice::renderer {
@@ -74,6 +75,9 @@ namespace lattice::renderer {
 		/// Sets the values, the textures and the samplers for the following draws of commandList, whose
 		/// pipeline must be pipeline(). The values are copied: they can change right after.
 		void bind(rhi::CommandList& commandList) const;
+		/// The same, with mipBias added to the one of its samplers: for a scene drawn smaller than the window
+		/// (ADR-0023, section 7). Other samplers of device are used; the ones of the material do not change.
+		void bind(rhi::CommandList& commandList, rhi::Device& device, float mipBias) const;
 		/// The bytes of the cbuffer Material, as the shader reads them.
 		[[nodiscard]] std::span<const std::byte> values() const noexcept { return _values; }
 

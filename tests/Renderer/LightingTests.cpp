@@ -223,6 +223,7 @@ namespace {
 			Node& node = scene->createNode("camera");
 			node.addComponent<Transform>(position);
 			Camera& camera = node.addComponent<Camera>();
+			camera.setAntiAliasing(lattice::renderer::AntiAliasing::None);	// each image stands alone
 			camera.setFieldOfView(kPi / 2.0f);
 			camera.setExposure(-std::log2(1.2f));	// light is multiplied by 1
 			return camera;

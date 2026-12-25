@@ -28,7 +28,7 @@ namespace lattice::renderer {
 
 	/// cbuffer LatticeFrame: set once per frame. The light is already multiplied by the exposure.
 	struct FrameConstants {
-		math::Mat4 viewProjection;
+		math::Mat4 viewProjection;						///< with the jitter of the temporal anti-aliasing
 		math::Vec3 eye{ 0.0f, 0.0f, 0.0f };				///< the position of the camera
 		float exposure{ 1.0f };							///< Camera::exposureFactor()
 		math::Vec3 ambientSky{ 0.0f, 0.0f, 0.0f };		///< AmbientLight::sky, times the exposure
@@ -36,12 +36,15 @@ namespace lattice::renderer {
 		math::Vec3 ambientGround{ 0.0f, 0.0f, 0.0f };	///< AmbientLight::ground, times the exposure
 		float padding{ 0.0f };
 		DirectionalLightConstants directionalLights[Light::kMaxDirectional]{};
+		math::Mat4 stillViewProjection;					///< without the jitter (ADR-0023)
+		math::Mat4 previousViewProjection;				///< the one of the previous image, without its jitter
 	};
 
 	/// cbuffer LatticeObject: set once per object.
 	struct ObjectConstants {
 		math::Mat4 world;
 		math::Mat4 normalMatrix;	///< the inverse transpose of world, up to a factor, for the normals
+		math::Mat4 previousWorld;	///< world in the previous image
 	};
 
 	/// LatticeLocalLight: a point light, or a spot.
@@ -61,5 +64,5 @@ namespace lattice::renderer {
 		std::uint32_t padding[3]{};	///< a cbuffer is a multiple of 16 bytes
 	};
 	static_assert(sizeof(LocalLightsConstants) == 400);
-	static_assert(sizeof(FrameConstants) == 240 && sizeof(ObjectConstants) == 128);
+	static_assert(sizeof(FrameConstants) == 368 && sizeof(ObjectConstants) == 192);
 }

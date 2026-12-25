@@ -39,17 +39,18 @@ namespace lattice::renderer {
 	struct FrameConstants;
 	struct LocalLight;
 	struct LocalLightsConstants;
+	struct ObjectConstants;
 
 	/// The formats of the images the Renderer draws into.
 	struct RendererDesc {
 		rhi::Format targetFormat{ rhi::Format::RGBA8UnormSrgb };	///< SwapChain::format() for a window
-		rhi::Format depthFormat{ rhi::Format::D32Float };			///< of the depth target; Unknown: drawn without one
+		rhi::Format depthFormat{ rhi::Format::D32Float };			///< of the depth target; Unknown: there is none, and nothing can be drawn on top with the depth of the scene
 	};
 
 	/// The images render() fills.
 	struct RenderTargets {
 		rhi::TextureHandle color;	///< of format RendererDesc::targetFormat, in the RenderTarget state
-		rhi::TextureHandle depth;	///< of format RendererDesc::depthFormat; null if it is Unknown
+		rhi::TextureHandle depth;	///< of format RendererDesc::depthFormat, in the DepthWrite state; null if it is Unknown
 		std::uint32_t width{ 0 };	///< of both, in pixels
 		std::uint32_t height{ 0 };	///< of both, in pixels
 		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };	///< the background, linear
@@ -141,6 +142,10 @@ namespace lattice::renderer {
 		/// drawn into sceneTexture(), where its colours can be above 1; the tone mapping then brings
 		/// them back between 0 and 1. The background goes through it too, but not through the exposure.
 		///
+		/// The camera chooses the anti-aliasing (ADR-0023). With the temporal one, an image depends on the ones
+		/// before, and the scene can be smaller than targets. The depth of the scene is copied into
+		/// targets.depth.
+		///
 		/// Without a camera, targets are only cleared, and the background is shown as it is.
 		///
 		/// Changes the render target, the viewport and the scissor of commandList: set them again to
@@ -152,8 +157,12 @@ namespace lattice::renderer {
 		/// @param deltaTime Time::deltaTime, for the automatic exposure: 0 only applies a first measure.
 		void render(rhi::CommandList& commandList, const RenderTargets& targets, float alpha = 1.0f, float deltaTime = 0.0f);
 		/// The last scene drawn, before the tone mapping: an RGBA16Float render target, in the
-		/// RenderTarget state, of the size of the targets. Null before the first frame with a camera.
+		/// RenderTarget state, before the temporal anti-aliasing too. It has the size of the targets times
+		/// Camera::renderScale. Null before the first frame with a camera.
 		[[nodiscard]] rhi::TextureHandle sceneTexture() const noexcept { return _sceneTexture; }
+		/// Where each pixel of the last scene was in the previous image, minus where it is, in fractions of the
+		/// image: an RG16Float render target of the size of sceneTexture(), in the RenderTarget state.
+		[[nodiscard]] rhi::TextureHandle motionTexture() const noexcept { return _motionTexture; }
 		/// The camera used by render(): the one with the highest priority, or nullptr.
 		[[nodiscard]] const Camera* activeCamera() const noexcept;
 		/// What the last render() did.
@@ -179,26 +188,38 @@ namespace lattice::renderer {
 		// error.
 		void reportMissing(MeshRenderer& object);
 
-		// Gives _sceneTexture the size of targets. false if it, or the pipeline of the tone mapping,
-		// cannot be created: the reason is logged once, not at each frame.
-		bool prepareScene(const RenderTargets& targets);
-		bool createToneMapping();
+		// Gives the images of the scene their size, and the history the one of targets if temporal. false if one
+		// of them, or a pipeline, cannot be created: the reason is logged once, not at each frame.
+		bool prepareScene(const RenderTargets& targets, std::uint32_t width, std::uint32_t height, bool temporal);
+		void destroyImages();
+		// The pipelines of the depth and motion pass, of the tone mapping and of the copy of the depth.
+		bool createPasses();
+		// Creates the pipeline of blendHistory(), once. false if it failed, which is logged the first time.
+		bool createTemporal();
 
 		// activeCamera(), which can be changed.
 		Camera* findCamera() const noexcept;
 		// Creates what measureScene() needs, once. false if it failed, which is logged the first time.
 		bool createHistogram();
-		// Counts the pixels of _sceneTexture, in the ShaderRead state, by brightness. The CPU reads the result
+		// Counts the pixels of _sceneTexture, in the ShaderRead state as its depth, by brightness. The CPU reads the result
 		// a few frames later.
-		void measureScene(rhi::CommandList& commandList, const RenderTargets& targets, const Camera& camera);
+		void measureScene(rhi::CommandList& commandList, const Camera& camera);
 		// The newest brightness measured for camera, in EV100, if one arrived since the last call. The
 		// images of other cameras, or older than its last resetExposure(), are forgotten.
 		std::optional<float> takeMeasure(const Camera& camera);
 
 		// The ambient light, and the strongest directional ones.
 		void fillLights(FrameConstants& frame, float alpha);
-		// The objects camera sees, into the target that is set.
-		void drawObjects(rhi::CommandList& commandList, const Camera& camera, float aspect, float alpha);
+		// What the draws of the frame need: the constants, the lights and the objects camera sees. jitter is in
+		// pixels of the scene. isNext: the previous image is the one before, from the same camera.
+		void prepareObjects(FrameConstants& frame, const Camera& camera, float aspect, float alpha, const math::Vec2& jitter, bool isNext);
+		// The objects of the frame, into the target that is set: first their depth and their motion, then their
+		// colours where the depth is the same.
+		void drawMotion(rhi::CommandList& commandList);
+		void drawColors(rhi::CommandList& commandList, float mipBias);
+		// Blends the scene with the history, into the other history texture, which becomes the current one. The
+		// images of the scene are in the ShaderRead state.
+		void blendHistory(rhi::CommandList& commandList, const RenderTargets& targets, const math::Vec2& jitter, float exposure, bool hasHistory);
 
 		// An object of the frame, and what it is sorted by.
 		struct Draw {
@@ -248,16 +269,39 @@ namespace lattice::renderer {
 		AmbientLight _ambientLight;
 		std::unordered_multimap<const scene::Node*, MeshRenderer*> _objects;	// enabled; found by node when one moves
 		geometry::DynamicBVH _tree;			// their boxes in the world; the user data is the MeshRenderer*
-		std::vector<Draw> _draws;			// kept to avoid an allocation per frame
+		std::vector<Draw> _draws;			// kept to avoid an allocation per frame, like the next one
+		std::vector<ObjectConstants> _objectConstants;	// one per element of _draws, in the same order
 		std::vector<LocalLight> _localLights;	// of the frame, like the next one
 		std::vector<ObjectLights> _objectLights;
 		RenderStats _stats;
 
+		rhi::PipelineHandle _motionPipeline;
 		rhi::PipelineHandle _toneMapping;
-		bool _toneMappingFailed = false;	// not tried again
+		rhi::PipelineHandle _depthCopy;		// null without a depth format
+		bool _passesFailed = false;			// not tried again
 		rhi::TextureHandle _sceneTexture;	// null as well if its creation failed at this size
+		rhi::TextureHandle _motionTexture;	// these two have the size of _sceneTexture
+		rhi::TextureHandle _sceneDepth;
 		std::uint32_t _sceneWidth = 0;
 		std::uint32_t _sceneHeight = 0;
+
+		// The temporal anti-aliasing (ADR-0023).
+		rhi::ComputePipelineHandle _temporalPipeline;
+		rhi::SamplerHandle _historySampler;
+		bool _temporalFailed = false;		// not tried again
+		std::array<rhi::TextureHandle, 2> _history;	// one is read while the other is written; null without anti-aliasing
+		std::uint32_t _historyWidth = 0;
+		std::uint32_t _historyHeight = 0;
+		std::uint32_t _currentHistory = 0;	// the last one written
+		bool _historyFilled = false;		// _currentHistory holds the previous image
+		float _historyExposure = 1.0f;		// the exposure it was drawn with
+		std::uint32_t _jitterIndex = 0;
+
+		// The previous image, for the motion.
+		const Camera* _previousCamera = nullptr;	// only compared; null: there is none
+		std::uint32_t _previousVersion = 0;			// Camera::_historyVersion
+		math::Mat4 _previousViewProjection;			// without the jitter
+		std::uint64_t _frameNumber = 0;				// of the images with a camera, from 1
 
 		// The histogram of an image, on its way to the CPU.
 		struct Measure {

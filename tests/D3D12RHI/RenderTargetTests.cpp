@@ -228,13 +228,14 @@ TEST(RHIFormat, BytesPerPixel)
 	EXPECT_EQ(lattice::rhi::bytesPerPixel(Format::RGB32Float), 12u);
 	EXPECT_EQ(lattice::rhi::bytesPerPixel(Format::RGBA32Float), 16u);
 	EXPECT_EQ(lattice::rhi::bytesPerPixel(Format::D32Float), 4u);
+	EXPECT_EQ(lattice::rhi::bytesPerPixel(Format::RG16Float), 4u);
 }
 
 // --- Creation ---
 
 TEST_F(D3D12RenderTarget, HasAViewToDrawAndOneToRead)
 {
-	for (const Format format : { Format::RGBA16Float, Format::RGBA8Unorm, Format::RGBA8UnormSrgb }) {
+	for (const Format format : { Format::RGBA16Float, Format::RG16Float, Format::RGBA8Unorm, Format::RGBA8UnormSrgb }) {
 		const TextureHandle handle = device->createTexture(targetDesc(format));
 		ASSERT_FALSE(handle.isNull());
 		const lattice::d3d12::Texture* texture = device->texture(handle);
@@ -251,6 +252,31 @@ TEST_F(D3D12RenderTarget, RefusesAFormatThatCannotBeDrawn)
 	expectRefused(targetDesc(Format::D32Float), "format of a render target");
 	expectRefused(targetDesc(Format::Unknown), "format of a render target");
 	expectRefused(targetDesc(Format::RGB32Float), "format of a render target");
+}
+
+// ADR-0023: how far each pixel moved, negative numbers included.
+TEST_F(D3D12RenderTarget, TwoHalfFloatsAreDrawnAndReadBack)
+{
+	const TextureHandle texture = device->createTexture(targetDesc(Format::RG16Float));
+	const PipelineHandle pipeline = fullScreen("Bright", Format::RG16Float);
+	ASSERT_FALSE(texture.isNull());
+	ASSERT_FALSE(pipeline.isNull());
+	beginFrame();
+	target(texture);
+	list->setPipeline(pipeline);
+	list->draw(3);
+	const std::optional<ReadbackData> data = finishAndRead(texture);
+	ASSERT_TRUE(data.has_value());
+	EXPECT_EQ(data->format, Format::RG16Float);
+	ASSERT_EQ(data->pixels.size(), 20u * 10u * 4u);
+	const auto value = [&](std::size_t x, std::size_t y, std::size_t channel) {
+		std::uint16_t half;
+		std::memcpy(&half, data->pixels.data() + (y * 20 + x) * 4 + channel * 2, sizeof(half));
+		return fromHalf(half);
+	};
+	EXPECT_EQ(value(2, 3, 0), 4.0f);
+	EXPECT_EQ(value(17, 9, 0), 0.25f);
+	EXPECT_EQ(value(2, 3, 1), -1.0f);
 }
 
 TEST_F(D3D12RenderTarget, RefusesLevels)

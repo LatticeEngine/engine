@@ -21,6 +21,12 @@ namespace lattice::renderer {
 		Automatic = 1	///< the brightness of the image, as the eye gets used to it
 	};
 
+	/// How the edges of the objects are smoothed (ADR-0023).
+	enum class AntiAliasing : std::uint8_t {
+		None = 0,		///< not at all: each image stands alone
+		Temporal = 1	///< each image is blended with the previous ones, which also hides the grain of effects made with few samples
+	};
+
 	/// Shows the scene from its node, looking along the +Z axis of the node, +Y up (ADR-0007). The
 	/// scale of the node is ignored.
 	///
@@ -79,6 +85,29 @@ namespace lattice::renderer {
 		/// The EV100 used to draw: exposure(), or the automatic one.
 		[[nodiscard]] float currentExposure() const noexcept;
 
+		/// Temporal by default.
+		[[nodiscard]] AntiAliasing antiAliasing() const noexcept { return _antiAliasing; }
+		/// Takes effect at the next frame drawn. With None, the render scale and the sharpness are not used:
+		/// the same scene always gives the same image.
+		void setAntiAliasing(AntiAliasing mode) noexcept { _antiAliasing = mode; }
+
+		/// The size the scene is drawn at, compared to the one of the window, on each side. 1 by default.
+		[[nodiscard]] float renderScale() const noexcept { return _renderScale; }
+		/// Below 1, the scene has fewer pixels to light, and the temporal anti-aliasing finds the details again
+		/// from the previous images: 0.67 is less than half of the pixels, and 0.5 a quarter.
+		/// @pre `0.5 <= scale <= 1`.
+		void setRenderScale(float scale) noexcept;
+
+		/// Makes up for the slight blur of the temporal anti-aliasing. 0.3 by default.
+		[[nodiscard]] float sharpness() const noexcept { return _sharpness; }
+		/// 0 leaves the image as it is.
+		/// @pre `0 <= sharpness <= 1`.
+		void setSharpness(float sharpness) noexcept;
+
+		/// The next image is not blended with the previous ones. Call it when the camera jumps to another place,
+		/// with resetExposure() if the light is not the same there.
+		void resetHistory() noexcept { ++_historyVersion; }
+
 		/// The camera with the highest one is used; 0 by default.
 		[[nodiscard]] int priority() const noexcept { return _priority; }
 		/// Takes effect at the next frame drawn.
@@ -128,6 +157,10 @@ namespace lattice::renderer {
 		std::optional<float> _adapted;		// the automatic exposure; empty before the first measure
 		bool _adaptAtOnce = true;			// the next measure is applied without moving slowly
 		std::uint32_t _exposureVersion = 0;	// changed by resetExposure(): the Renderer ignores older images
+		AntiAliasing _antiAliasing = AntiAliasing::Temporal;
+		float _renderScale = 1.0f;
+		float _sharpness = 0.3f;
+		std::uint32_t _historyVersion = 0;	// changed by resetHistory(): the Renderer then forgets the previous images
 		int _priority = 0;
 		Renderer* _renderer = nullptr;	// the one that knows it; null while disabled
 	};

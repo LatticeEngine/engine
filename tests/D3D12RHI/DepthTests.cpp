@@ -313,6 +313,7 @@ TEST(RHIPipelineDesc, TestsAndWritesDepthAndCullsBackFacesByDefault)
 	EXPECT_TRUE(desc.depthTest);
 	EXPECT_TRUE(desc.depthWrite);
 	EXPECT_EQ(desc.cullMode, CullMode::Back);
+	EXPECT_EQ(desc.depthCompare, lattice::rhi::DepthCompare::Greater);
 }
 
 // ---- Creating a pipeline ------------------------------------------------------------------------
@@ -410,6 +411,72 @@ TEST_F(D3D12Depth, WithoutTheWriteNothingIsHiddenLater)
 	desc.depthWrite = false;
 	const PipelineHandle noWrite = device->createPipeline(desc);
 	EXPECT_EQ(pixels([&] { drawSquare(noWrite, kNear); }, [&] { drawSquare(pipeline, kFar); }), wholeSquare());
+}
+
+// ---- Depth first, then the colours (ADR-0023) ----------------------------------------------------
+
+TEST_F(D3D12Depth, EqualOnlyKeepsTheSameDepth)
+{
+	const PipelineHandle pipeline = device->createPipeline(depthDesc());
+	PipelineDesc desc = depthDesc();
+	desc.depthWrite = false;
+	desc.depthCompare = lattice::rhi::DepthCompare::Equal;
+	const PipelineHandle again = device->createPipeline(desc);
+	EXPECT_EQ(pixels([&] { drawSquare(pipeline, kNear); }, [&] { drawSquare(again, kNear); }), wholeSquare());
+	EXPECT_EQ(pixels([&] { drawSquare(pipeline, kNear); }, [&] { drawSquare(again, kFar); }), 0u);	// behind
+	EXPECT_EQ(pixels([&] { drawSquare(pipeline, kFar); }, [&] { drawSquare(again, kNear); }), 0u);	// in front
+	EXPECT_EQ(pixels(again, kNear), 0u);
+	EXPECT_TRUE(errors.empty());
+}
+
+TEST_F(D3D12Depth, APassCanOnlyWriteDepth)
+{
+	PipelineDesc desc = depthDesc();
+	desc.renderTargetFormat = Format::Unknown;
+	const PipelineHandle withPixelShader = device->createPipeline(desc);
+	desc.pixelShader = nullptr;
+	const PipelineHandle depthOnly = device->createPipeline(desc);
+	const PipelineHandle pipeline = device->createPipeline(depthDesc());
+	ASSERT_FALSE(withPixelShader.isNull());
+	ASSERT_FALSE(depthOnly.isNull());
+	for (const PipelineHandle first : { withPixelShader, depthOnly }) {
+		const auto writeDepth = [&] {
+			list->setRenderTarget({}, depth);
+			drawSquare(first, kNear);
+			list->setRenderTarget(swapChain->currentBackBuffer(), depth);
+		};
+		EXPECT_EQ(pixels(writeDepth, [&] { drawSquare(pipeline, kFar); }), 0u);	// hidden by it
+	}
+	EXPECT_TRUE(errors.empty());
+}
+
+TEST_F(D3D12Depth, APipelineThatOnlyWritesDepthNeedsTheSameTarget)
+{
+	PipelineDesc desc = depthDesc();
+	desc.renderTargetFormat = Format::Unknown;
+	desc.pixelShader = nullptr;
+	const PipelineHandle depthOnly = device->createPipeline(desc);
+	const PipelineHandle pipeline = device->createPipeline(depthDesc());
+	EXPECT_EQ(pixels(depthOnly, kNear), 0u);	// a colour target is set
+	EXPECT_TRUE(logged("another renderTargetFormat"));
+	errors.clear();
+	frame([&](TextureHandle) {
+		list->setRenderTarget({}, depth);
+		setUpDraw();
+		drawSquare(pipeline, kNear);
+	});
+	EXPECT_TRUE(logged("no render target is set"));
+	errors.clear();
+	frame([&](TextureHandle) { list->setRenderTarget({}, {}); });
+	EXPECT_TRUE(logged("Render target is a null"));
+}
+
+TEST_F(D3D12Depth, APipelineWithNeitherColourNorDepthIsAnError)
+{
+	PipelineDesc desc = flatDesc();
+	desc.renderTargetFormat = Format::Unknown;
+	EXPECT_TRUE(device->createPipeline(desc).isNull());
+	EXPECT_TRUE(logged("draws into nothing"));
 }
 
 TEST_F(D3D12Depth, WithoutTheWriteTheTestStillHides)

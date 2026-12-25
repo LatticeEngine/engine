@@ -176,6 +176,10 @@ namespace {
 			desc.width = 8;
 			desc.height = 8;
 			const TextureHandle target = device->createTexture(desc);
+			desc.usage = lattice::rhi::TextureUsage::DepthTarget;
+			desc.format = Format::D32Float;
+			const TextureHandle depth = device->createTexture(desc);
+			const lattice::rhi::PipelineHandle depthFirst = depthPipeline();
 			const Mesh mesh = *renderer->mesh(renderer->createMesh(lattice::renderer::makePlane(2.0f, 2.0f)));
 
 			// The plane faces up (+y): this turns it to face -z, the top of its image upwards.
@@ -191,16 +195,21 @@ namespace {
 			device->beginFrame();
 			list->begin();
 			list->clearRenderTarget(target, desc.clearColor);
-			list->setRenderTarget(target);
+			list->clearDepth(depth);
+			list->setRenderTarget({}, depth);
 			list->setViewport({ 0.0f, 0.0f, 8.0f, 8.0f });
 			list->setScissor({ 0, 0, 8, 8 });
-			list->setPipeline(material.pipeline());
-			list->setConstants(lattice::renderer::kFrameSlot, frame);
-			list->setConstants(lattice::renderer::kObjectSlot, object);
-			list->setConstants(lattice::renderer::kLocalLightsSlot, lattice::renderer::LocalLightsConstants{});	// none
-			material.bind(*list);
 			list->setVertexBuffer(mesh.vertices);
 			list->setIndexBuffer(mesh.indices);
+			list->setConstants(lattice::renderer::kFrameSlot, frame);
+			list->setConstants(lattice::renderer::kObjectSlot, object);
+			// A surface is only drawn where the first pass has put its depth (ADR-0023, section 3).
+			list->setPipeline(depthFirst);
+			list->drawIndexed(mesh.indexCount);
+			list->setRenderTarget(target, depth);
+			list->setPipeline(material.pipeline());
+			list->setConstants(lattice::renderer::kLocalLightsSlot, lattice::renderer::LocalLightsConstants{});	// none
+			material.bind(*list);
 			list->drawIndexed(mesh.indexCount);
 			list->barrier(target, ResourceState::RenderTarget, ResourceState::CopySource);
 			const ReadbackHandle readback = list->readTexture(target);
@@ -209,7 +218,24 @@ namespace {
 			device->endFrame();
 			device->waitIdle();
 			device->destroy(target);
+			device->destroy(depth);
+			device->destroy(depthFirst);
 			return readback.isNull() ? std::nullopt : device->takeReadback(readback);
+		}
+
+		// The first pass over the objects, without the motion.
+		lattice::rhi::PipelineHandle depthPipeline()
+		{
+			const auto vertexShader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, "LatticeMotion", lattice::rhi::ShaderStage::Vertex);
+			if (!vertexShader)
+				return {};
+			const lattice::rhi::VertexAttribute position{ "POSITION", Format::RGB32Float, 0 };
+			lattice::rhi::PipelineDesc desc;
+			desc.vertexShader = &*vertexShader;
+			desc.vertexAttributes = { &position, 1 };
+			desc.vertexStride = sizeof(lattice::renderer::Vertex);
+			desc.depthFormat = Format::D32Float;
+			return device->createPipeline(desc);
 		}
 
 		static void expectColor(const Vec4& pixel, const Vec3& color, float epsilon = 0.01f)

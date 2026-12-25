@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -76,12 +77,12 @@ namespace {
 			return sampler != nullptr ? sampler->native : D3D12_SAMPLER_DESC{};
 		}
 
-		void expectRefused(const SamplerDesc& desc)
+		void expectRefused(const SamplerDesc& desc, std::string_view what = "maxAnisotropy")
 		{
 			EXPECT_TRUE(device->createSampler(desc).isNull());
 			Logger::getInstance().flush();
 			ASSERT_EQ(errors.size(), 1u);
-			EXPECT_NE(errors[0].find("maxAnisotropy"), std::string::npos) << errors[0];
+			EXPECT_NE(errors[0].find(what), std::string::npos) << errors[0];
 			errors.clear();
 		}
 
@@ -144,12 +145,13 @@ TEST_F(D3D12Sampler, TheSameDescriptionGivesTheSameHandle)
 
 TEST_F(D3D12Sampler, EachFieldMakesAnotherSampler)
 {
-	std::vector<SamplerDesc> descs(6);
+	std::vector<SamplerDesc> descs(7);
 	descs[1].filter = Filter::Nearest;
 	descs[2].mipFilter = Filter::Nearest;
 	descs[3].addressU = AddressMode::Clamp;
 	descs[4].addressV = AddressMode::Clamp;
 	descs[5].maxAnisotropy = 4;
+	descs[6].mipBias = -0.5f;
 	std::vector<SamplerHandle> handles;
 	for (const SamplerDesc& desc : descs)
 		handles.push_back(device->createSampler(desc));
@@ -171,6 +173,31 @@ TEST_F(D3D12Sampler, RefusesAnInvalidAnisotropy)
 	desc.filter = Filter::Linear;
 	desc.mipFilter = Filter::Nearest;
 	expectRefused(desc);
+}
+
+TEST_F(D3D12Sampler, TheMipBias)
+{
+	EXPECT_EQ(native({}).MipLODBias, 0.0f);
+	SamplerDesc desc;
+	for (const float bias : { -2.0f, -0.25f, 2.0f }) {
+		desc.mipBias = bias;
+		EXPECT_EQ(native(desc).MipLODBias, bias);
+	}
+	for (const float bias : { -2.1f, 2.1f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN() }) {
+		desc.mipBias = bias;
+		expectRefused(desc, "mipBias");
+	}
+}
+
+TEST_F(D3D12Sampler, ItsDescriptionCanBeReadBack)
+{
+	SamplerDesc desc;
+	desc.addressU = AddressMode::Mirror;
+	desc.mipBias = -1.0f;
+	const SamplerHandle handle = device->createSampler(desc);
+	ASSERT_NE(device->samplerDesc(handle), nullptr);
+	EXPECT_EQ(*device->samplerDesc(handle), desc);
+	EXPECT_EQ(device->samplerDesc({}), nullptr);
 }
 
 TEST_F(D3D12Sampler, ANullHandleHasNoSampler)

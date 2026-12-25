@@ -7,6 +7,7 @@
 #include <tuple>
 
 #include "Geometry/DynamicBVH.h"
+#include "Math/Matrix.h"
 #include "Renderer/Material.h"
 #include "Renderer/Mesh.h"
 #include "Scene/Component.h"
@@ -61,13 +62,15 @@ namespace lattice::renderer {
 		/// @}
 
 	private:
-		friend class Renderer;	// sets _proxy, _missingLogged and _draw
+		friend class Renderer;	// sets everything below _renderer
 
 		MeshHandle _mesh;
 		MaterialHandle _material;
 		Renderer* _renderer = nullptr;	// the one that knows it; null while disabled
 		geometry::DynamicBVH::ProxyId _proxy = geometry::DynamicBVH::NULL_PROXY;	// its box in the tree of _renderer; none without a mesh
 		std::uint32_t _draw = 0;	// its place in the draws of the last frame that drew it
+		math::Mat4 _drawnWorld;				// its world matrix in that frame
+		std::uint64_t _drawnFrame = 0;		// the number of that frame; 0: never drawn
 		bool _missingLogged = false;	// its mesh or its material no longer exists, and the log says so
 	};
 }

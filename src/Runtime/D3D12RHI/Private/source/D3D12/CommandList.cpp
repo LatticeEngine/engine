@@ -294,13 +294,15 @@ namespace lattice::d3d12 {
 		if (!isGraphics("setRenderTarget"))
 			return;
 
+		// A null target is allowed with a depth: the draws then only write depth.
+		const bool depthOnly = target.isNull() && !depth.isNull();
 		const Texture* resource = _device->texture(target);
-		if (resource == nullptr)
+		if (resource == nullptr && !depthOnly)
 		{
 			LATTICE_LOG_ERROR(Renderer, "Render target is a null or destroyed texture (slot {}, generation {})", target.index, target.generation);
 			return;
 		}
-		if (resource->rtv.ptr == 0)
+		if (resource != nullptr && resource->rtv.ptr == 0)
 		{
 			LATTICE_LOG_ERROR(Renderer, "Render target is a texture that is not a render target (slot {})", target.index);
 			return;
@@ -318,8 +320,8 @@ namespace lattice::d3d12 {
 			}
 		}
 
-		_list->OMSetRenderTargets(1, &resource->rtv, FALSE, depthResource ? &depthResource->dsv : nullptr);
-		_targetFormat = resource->format;
+		_list->OMSetRenderTargets(resource ? 1 : 0, resource ? &resource->rtv : nullptr, FALSE, depthResource ? &depthResource->dsv : nullptr);
+		_targetFormat = resource ? resource->format : rhi::Format::Unknown;
 		_depthFormat = depthResource ? depthResource->format : rhi::Format::Unknown;
 	}
 
@@ -993,9 +995,9 @@ namespace lattice::d3d12 {
 			return {};
 		}
 		if (texture->format != rhi::Format::RGBA8Unorm && texture->format != rhi::Format::RGBA8UnormSrgb && texture->format != rhi::Format::RGBA16Float
-			&& texture->format != rhi::Format::R32Float && texture->format != rhi::Format::R32Uint)
+			&& texture->format != rhi::Format::RG16Float && texture->format != rhi::Format::R32Float && texture->format != rhi::Format::R32Uint)
 		{
-			LATTICE_LOG_ERROR(Renderer, "Read of a texture whose format is not RGBA8, RGBA16Float, R32Float or R32Uint (slot {})", handle.index);
+			LATTICE_LOG_ERROR(Renderer, "Read of a texture whose format is not RGBA8, RGBA16Float, RG16Float, R32Float or R32Uint (slot {})", handle.index);
 			return {};
 		}
 
