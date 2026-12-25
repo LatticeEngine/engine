@@ -1,12 +1,13 @@
 #pragma once
 
 /// @file
-/// The Direct3D 12 device: adapter, device, graphics queue and fence (ADR-0016, step 2).
+/// The Direct3D 12 device: adapter, device and queues (ADR-0016, step 2; ADR-0022, section 7).
 
 #include <string>
 #include <string_view>
 #include <memory>
 #include <cstdint>
+#include <initializer_list>
 #include <array>
 #include <map>
 #include <optional>
@@ -25,6 +26,7 @@
 #include "D3D12/ConstantAllocator.h"
 #include "D3D12/DescriptorHeaps.h"
 #include "D3D12/Pipeline.h"
+#include "D3D12/Queue.h"
 #include "D3D12/Readback.h"
 #include "D3D12/Sampler.h"
 #include "D3D12/Texture.h"
@@ -46,7 +48,7 @@ namespace lattice::d3d12 {
 		/// count: it has its own heap.
 		static constexpr std::uint32_t kMaxRenderTargets = 64;
 
-		/// Creates and initializes the device: debug layer, adapter, device, queue, fence,
+		/// Creates and initializes the device: debug layer, adapter, device, queues,
 		/// descriptor heaps. nullptr if one of these steps fails; the reason is in the log.
 		[[nodiscard]] static std::unique_ptr<Device> create();
 		/// Waits for the GPU to finish its work, then releases everything.
@@ -58,7 +60,7 @@ namespace lattice::d3d12 {
 		[[nodiscard]] std::string_view adapterName() const noexcept override;
 		/// A flip-model swap chain on the window, presented by the direct queue. nullptr on failure.
 		[[nodiscard]] std::unique_ptr<rhi::SwapChain> createSwapChain(platform::Window& window) override;
-		/// Sends the copies that wait, signals the fence on the queue and waits until the GPU reaches it.
+		/// Sends the copies that wait, marks the end of a frame on both queues and waits until the GPU reaches it.
 		void waitIdle() override;
 
 		// The textures of the backend, found by their handle. Not part of rhi::Device: only the
@@ -76,14 +78,21 @@ namespace lattice::d3d12 {
 		[[nodiscard]] ID3D12Device& nativeDevice() const noexcept;
 
 		/// A d3d12::CommandList with one allocator per frame in flight.
-		[[nodiscard]] std::unique_ptr<rhi::CommandList> createCommandList() override;
-		/// Waits for the fence value noted at the end of the last frame of this slot.
+		[[nodiscard]] std::unique_ptr<rhi::CommandList> createCommandList(rhi::QueueType queue) override;
+		using rhi::Device::createCommandList;
+		/// Waits for the fence value noted at the end of the last frame of this slot, on both queues.
 		void beginFrame() override;
-		/// Sends the copies that wait, then executes list on the direct queue, and notes when its readbacks will be done. list must be
-		/// a d3d12::CommandList.
-		void submit(rhi::CommandList& list) override;
-		/// Sends the copies that wait, signals the fence on the queue, notes the value for this slot, moves to the next slot.
+		/// Sends the copies that wait, then executes list on its queue, and notes when its readbacks will be
+		/// done. The copies are always for the graphics queue: the other one waits for them. list must be a
+		/// d3d12::CommandList. A point of after that no submit() gave is logged and ignored.
+		rhi::SyncPoint submit(rhi::CommandList& list, std::initializer_list<rhi::SyncPoint> after) override;
+		using rhi::Device::submit;
+		/// Sends the copies that wait, marks the end of the frame on both queues, notes the value for this
+		/// slot, moves to the next slot.
 		void endFrame() override;
+
+		/// One of the two queues.
+		[[nodiscard]] Queue& queue(rhi::QueueType type) noexcept;
 
 		/// The slot of the current frame, from 0 to rhi::kFramesInFlight - 1. The command list
 		/// records into the allocator of this slot.
@@ -97,6 +106,11 @@ namespace lattice::d3d12 {
 		/// The descriptor heaps, for the command list to build the tables of a draw (ADR-0020,
 		/// section 7). beginFrame() starts the texture tables of the frame again.
 		[[nodiscard]] DescriptorHeaps& descriptors() noexcept;
+
+		/// How the GPU reads the numbers of an indirect dispatch, and of an indirect draw, for
+		/// CommandList (ADR-0022, section 6).
+		[[nodiscard]] ID3D12CommandSignature& dispatchSignature() const noexcept;
+		[[nodiscard]] ID3D12CommandSignature& drawIndexedSignature() const noexcept;
 
 		/// A buffer in video memory. The copy of desc.initialData is recorded by the uploader, and
 		/// sent before the next work of the GPU: the buffer can be drawn at once (ADR-0020, section
@@ -163,10 +177,10 @@ namespace lattice::d3d12 {
 		bool enableDebugLayer();	// debug builds only; must come before createDevice()
 		bool pickAdapter();			// fills _factory, _adapter and _adapterName
 		bool createDevice();
-		bool createQueue();			// the direct (graphics) queue
-		bool createFence();			// the fence and the event to wait on it
+		bool createQueue();			// the direct (graphics) queue and its fences
 		bool createTargetHeaps();	// the heaps of the render target and depth views, all of them free
-		// One of them: count views of a type, whose addresses go to free.
+		bool createCommandSignatures();	// of the indirect draws and dispatches
+		// A heap of createTargetHeaps(): count views of a type, whose addresses go to free.
 		bool createTargetHeap(D3D12_DESCRIPTOR_HEAP_TYPE type, std::uint32_t count, Microsoft::WRL::ComPtr<ID3D12DescriptorHeap>& heap, std::vector<D3D12_CPU_DESCRIPTOR_HANDLE>& free);
 
 		// Releases the pending buffers, pipelines and textures whose fence value the GPU has reached. After a
@@ -213,18 +227,25 @@ namespace lattice::d3d12 {
 		// the fence reaches it, and its copy must not come later.
 		void flushUploads();
 
-		// Blocks until _fence reaches value: at once if the GPU is already there.
+		// Blocks until both queues have finished the frame value: at once if the GPU is already there.
 		void waitForFence(std::uint64_t value);
+		// The last frame both queues have finished: what it used can be released.
+		[[nodiscard]] std::uint64_t completedFrame() const;
+		// Marks the end of the next frame, _fenceValue + 1, on both queues. False if one of them failed: the
+		// frame would never end.
+		bool signalFrame();
 
 		// Declared in creation order: members are destroyed in reverse, so the fence and the
 		// queue go before the device that created them.
 		Microsoft::WRL::ComPtr<IDXGIFactory6> _factory;
 		Microsoft::WRL::ComPtr<IDXGIAdapter1> _adapter;
 		Microsoft::WRL::ComPtr<ID3D12Device> _device;
-		Microsoft::WRL::ComPtr<ID3D12CommandQueue> _queue;
-		Microsoft::WRL::ComPtr<ID3D12Fence> _fence;
-		std::uint64_t _fenceValue{ 0 };		// last value signalled on _queue
-		HANDLE _fenceEvent{ nullptr };		// set by the fence when it reaches a value
+		Queue _graphics;
+		Queue _compute;
+		std::uint64_t _lastUpload{ 0 };		// the last list of the uploader, on _graphics; 0: none
+		// The last value given to Queue::endFrame(). Not the number of a list, which Queue::execute()
+		// gives: what is destroyed now waits for _fenceValue + 1, after all the lists of the frame.
+		std::uint64_t _fenceValue{ 0 };
 		std::string _adapterName;
 		// The fence value signalled at the end of the last frame that used each slot; 0: nothing
 		// to wait for.
@@ -237,6 +258,9 @@ namespace lattice::d3d12 {
 		std::vector<Pending<rhi::ComputePipelineTag>> _pendingComputePipelines;
 		std::vector<Pending<rhi::TextureTag>> _pendingTextures;
 		std::vector<Pending<rhi::ReadbackTag>> _pendingReadbacks;
+
+		Microsoft::WRL::ComPtr<ID3D12CommandSignature> _dispatchSignature;
+		Microsoft::WRL::ComPtr<ID3D12CommandSignature> _drawIndexedSignature;
 
 		// The views of the depth targets: kMaxDepthTargets places, and the ones no texture uses.
 		// createTexture() takes one, removeTexture() gives it back.

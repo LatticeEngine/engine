@@ -4,6 +4,7 @@
 /// Device: the GPU the engine draws with, behind one interface for every backend (ADR-0016).
 
 #include <cstdint>
+#include <initializer_list>
 #include <string_view>
 #include <memory>
 #include <optional>
@@ -26,6 +27,19 @@ namespace lattice::rhi {
 	/// runs frame N (ADR-0016, section 3). Everything that changes every frame exists this many
 	/// times.
 	inline constexpr std::uint32_t kFramesInFlight = 2;
+
+	/// A queue of the GPU: lists of the same queue run one after the other, in the order of submit()
+	/// (ADR-0022, section 7).
+	enum class QueueType : std::uint8_t {
+		Graphics = 0,	///< accepts everything
+		Compute = 1		///< dispatches, copies and barriers, while the other one draws
+	};
+
+	/// The end of a command list on the GPU, given by Device::submit().
+	struct SyncPoint {
+		QueueType queue{ QueueType::Graphics };	///< the queue the list was sent to
+		std::uint64_t value{ 0 };				///< its number on this queue, from 1; 0: nothing to wait for
+	};
 
 	class SwapChain;
 
@@ -52,13 +66,17 @@ namespace lattice::rhi {
 		/// fails; the reason is in the log. A file that destroys the result includes RHI/SwapChain.h.
 		[[nodiscard]] virtual std::unique_ptr<SwapChain> createSwapChain(platform::Window& window) = 0;
 
-		/// Blocks until the GPU has finished all the work sent to it. Call it before destroying or
+		/// Blocks until the GPU has finished all the work sent to both queues. Call it before destroying or
 		/// resizing a swap chain: its images may still be in use by a pending present (ADR-0016,
 		/// section 6).
 		virtual void waitIdle() = 0;
 
 		/// Creates a command list, closed. nullptr if it fails; the reason is in the log.
-		[[nodiscard]] virtual std::unique_ptr<CommandList> createCommandList() = 0;
+		/// @param queue Where submit() will send it. A QueueType::Compute list accepts dispatches, copies
+		/// and barriers between the states that are not for drawing; anything else is logged and ignored.
+		[[nodiscard]] virtual std::unique_ptr<CommandList> createCommandList(QueueType queue) = 0;
+		/// The same for the graphics queue.
+		[[nodiscard]] std::unique_ptr<CommandList> createCommandList() { return createCommandList(QueueType::Graphics); }
 
 		/// Creates a buffer and copies desc.initialData into it, if any. A null handle if it fails;
 		/// the reason is in the log.
@@ -108,9 +126,20 @@ namespace lattice::rhi {
 		/// Starts a frame: waits until the GPU has finished the frame that used the same slot,
 		/// kFramesInFlight frames ago, so that its per-frame objects can be reused.
 		virtual void beginFrame() = 0;
-		/// Sends a closed command list to the GPU. It runs after the lists submitted before it.
-		virtual void submit(CommandList& list) = 0;
-		/// Ends the frame: marks on the GPU queue where it ends, then moves to the next slot.
+		/// Sends a closed command list to the GPU, on the queue it was created for. It runs after the
+		/// lists submitted before it on this queue. Nothing orders it with the ones of the other queue, but
+		/// after (ADR-0022, section 7).
+		///
+		/// A texture goes from one queue to the other in the Common state: the first list puts it there
+		/// at its end, the second takes it from there. It can also stay in ShaderRead, without any
+		/// barrier in the compute list, if both only read it. A buffer needs no such barrier.
+		/// @param after The lists that must be done before this one starts. The GPU waits, not the CPU.
+		/// @return Where the list ends. It can be ignored.
+		virtual SyncPoint submit(CommandList& list, std::initializer_list<SyncPoint> after) = 0;
+		/// The same, waiting for nothing.
+		SyncPoint submit(CommandList& list) { return submit(list, {}); }
+		/// Ends the frame: marks on both queues where it ends, then moves to the next slot. It is over
+		/// when both have reached this place.
 		virtual void endFrame() = 0;
 	protected:
 		/// Only backends construct a device.

@@ -26,11 +26,14 @@ namespace lattice::rhi {
 		Front = 2	///< skip the ones seen from the front
 	};
 
-	/// One field of a vertex, as the vertex shader reads it.
+	/// One field of a vertex, or of an instance, as the vertex shader reads it.
 	struct VertexAttribute {
 		std::string_view semantic;			///< the HLSL semantic of the shader's input: "POSITION", "COLOR"
 		Format format{Format::Unknown};		///< its type: RGB32Float for a float3
 		std::uint32_t offset{0};			///< in bytes from the start of the vertex: offsetof(Vertex, field)
+		/// Read from the instance buffer (CommandList::setInstanceBuffer), once per instance, and not from
+		/// the vertex buffer. offset is then from the start of the instance (ADR-0022, section 6).
+		bool perInstance{ false };
 	};
 
 	/// Everything needed to create a pipeline. The blend state is fixed for now (no
@@ -40,6 +43,7 @@ namespace lattice::rhi {
 		const ShaderBytecode* pixelShader{nullptr};			///< from loadShader(); must be a pixel shader
 		std::span<const VertexAttribute> vertexAttributes;	///< the fields of a vertex, in the shader's order
 		std::uint32_t vertexStride{0};						///< size of one vertex in bytes (Vulkan needs it in the pipeline)
+		std::uint32_t instanceStride{ 0 };					///< the same for one instance; must not be 0 if an attribute is perInstance, ignored if none is
 		PrimitiveTopology topology{PrimitiveTopology::TriangleList};
 		Format renderTargetFormat{Format::Unknown};			///< the format drawn into: SwapChain::format() for the back buffer
 		Format depthFormat{ Format::Unknown };				///< of the depth target drawn with; Unknown: drawn without one, and depthTest and depthWrite are ignored

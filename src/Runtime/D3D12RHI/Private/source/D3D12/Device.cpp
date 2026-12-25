@@ -178,40 +178,10 @@ namespace lattice::d3d12 {
 		return true;
 	}
 
-	bool Device::createQueue() 
+	bool Device::createQueue()
 	{
-		D3D12_COMMAND_QUEUE_DESC desc{};
-		desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-
-		const HRESULT hr = _device->CreateCommandQueue(&desc, IID_PPV_ARGS(&_queue));
-		if (FAILED(hr))
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create the D3D12 graphics queue (HRESULT 0x{:08X})", static_cast<unsigned long>(hr));
-			return false;
-		}
-
-		_queue->SetName(L"Lattice graphics queue");
-		return true;
-	}
-
-	bool Device::createFence()
-	{
-		const HRESULT hr = _device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&_fence));
-		if (FAILED(hr))
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create the D3D12 fence (HRESULT 0x{:08X})", static_cast<unsigned long>(hr));
-			return false;
-		}
-
-		_fence->SetName(L"Lattice fence");
-		_fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-		if (!_fenceEvent)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create the fence event (Windows error {})", GetLastError());
-			return false;
-		}
-
-		return true;
+		return _graphics.create(*_device.Get(), D3D12_COMMAND_LIST_TYPE_DIRECT, L"Lattice graphics queue")
+			&& _compute.create(*_device.Get(), D3D12_COMMAND_LIST_TYPE_COMPUTE, L"Lattice compute queue");
 	}
 
 	bool Device::createTargetHeaps()
@@ -244,22 +214,69 @@ namespace lattice::d3d12 {
 		return true;
 	}
 
+	bool Device::createCommandSignatures()
+	{
+		// The structs of the RHI must be the ones D3D12 reads.
+		static_assert(sizeof(rhi::DispatchArguments) == sizeof(D3D12_DISPATCH_ARGUMENTS));
+		static_assert(sizeof(rhi::DrawIndexedArguments) == sizeof(D3D12_DRAW_INDEXED_ARGUMENTS));
+		static_assert(offsetof(rhi::DrawIndexedArguments, instanceCount) == offsetof(D3D12_DRAW_INDEXED_ARGUMENTS, InstanceCount));
+		static_assert(offsetof(rhi::DrawIndexedArguments, firstIndex) == offsetof(D3D12_DRAW_INDEXED_ARGUMENTS, StartIndexLocation));
+		static_assert(offsetof(rhi::DrawIndexedArguments, baseVertex) == offsetof(D3D12_DRAW_INDEXED_ARGUMENTS, BaseVertexLocation));
+		static_assert(offsetof(rhi::DrawIndexedArguments, firstInstance) == offsetof(D3D12_DRAW_INDEXED_ARGUMENTS, StartInstanceLocation));
+
+		const auto create = [&](D3D12_INDIRECT_ARGUMENT_TYPE type, UINT stride, Microsoft::WRL::ComPtr<ID3D12CommandSignature>& signature) {
+			D3D12_INDIRECT_ARGUMENT_DESC argument{};
+			argument.Type = type;
+			D3D12_COMMAND_SIGNATURE_DESC desc{};
+			desc.ByteStride = stride;
+			desc.NumArgumentDescs = 1;
+			desc.pArgumentDescs = &argument;
+			// No root signature: the buffer changes no binding.
+			const HRESULT hr = _device->CreateCommandSignature(&desc, nullptr, IID_PPV_ARGS(&signature));
+			if (FAILED(hr))
+				LATTICE_LOG_ERROR(Renderer, "Could not create a command signature (HRESULT 0x{:08X})", static_cast<unsigned long>(hr));
+			return SUCCEEDED(hr);
+		};
+		return create(D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH, sizeof(rhi::DispatchArguments), _dispatchSignature)
+			&& create(D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED, sizeof(rhi::DrawIndexedArguments), _drawIndexedSignature);
+	}
+
+	ID3D12CommandSignature& Device::dispatchSignature() const noexcept
+	{
+		return *_dispatchSignature.Get();
+	}
+
+	ID3D12CommandSignature& Device::drawIndexedSignature() const noexcept
+	{
+		return *_drawIndexedSignature.Get();
+	}
+
 	void Device::waitIdle()
 	{
-		if (!_queue || !_fence || !_fenceEvent)
+		// Called by the destructor, even when create() stopped before the queues.
+		if (!_graphics.isCreated() || !_compute.isCreated())
 			return;
 
 		flushUploads();
-		++_fenceValue;
-		const HRESULT hr = _queue->Signal(_fence.Get(), _fenceValue);
-		if (FAILED(hr))
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not signal the fence, the GPU is not waited for (HRESULT 0x{:08X})", static_cast<unsigned long>(hr));
+		if (!signalFrame())
 			return;
-		}
 
 		waitForFence(_fenceValue);
 		releaseCompleted();	// the GPU is idle: everything pending goes
+	}
+
+	bool Device::signalFrame()
+	{
+		++_fenceValue;
+		// Both, even if the first fails.
+		const bool graphics = _graphics.endFrame(_fenceValue);
+		const bool compute = _compute.endFrame(_fenceValue);
+		return graphics && compute;
+	}
+
+	std::uint64_t Device::completedFrame() const
+	{
+		return std::min(_graphics.completedFrame(), _compute.completedFrame());
 	}
 
 	void Device::flushUploads()
@@ -269,30 +286,19 @@ namespace lattice::d3d12 {
 			return;
 
 		// A call of its own: buffers go back to the COMMON state at the end of it.
-		_queue->ExecuteCommandLists(1, &list);
+		_lastUpload = _graphics.execute(*list);
 		_uploader->retire(_fenceValue + 1);
 	}
 
 	void Device::waitForFence(std::uint64_t value)
 	{
-		if (_fence->GetCompletedValue() < value)
-		{
-			// If the event cannot be armed, it never fires: waiting on it would block forever.
-			const HRESULT waited = _fence->SetEventOnCompletion(value, _fenceEvent);
-			if (FAILED(waited))
-			{
-				LATTICE_LOG_ERROR(Renderer, "Could not wait for the fence, the GPU is not waited for (HRESULT 0x{:08X})", static_cast<unsigned long>(waited));
-				return;
-			}
-			WaitForSingleObject(_fenceEvent, INFINITE);
-		}
+		_graphics.waitForFrame(value);
+		_compute.waitForFrame(value);
 	}
 
 	Device::~Device()
 	{
 		waitIdle();
-		if (_fenceEvent)
-			CloseHandle(_fenceEvent);
 	}
 
 	std::unique_ptr<Device> Device::create()
@@ -302,7 +308,7 @@ namespace lattice::d3d12 {
 
 		// The steps in order. The first failure stops everything: the half-built device is
 		// destroyed with the unique_ptr, and the destructor copes with missing members.
-		if (!device->enableDebugLayer() || !device->pickAdapter() || !device->createDevice() || !device->createQueue() || !device->createFence() || !device->createTargetHeaps())
+		if (!device->enableDebugLayer() || !device->pickAdapter() || !device->createDevice() || !device->createQueue() || !device->createTargetHeaps() || !device->createCommandSignatures())
 		{
 			return nullptr;
 		}
@@ -326,7 +332,7 @@ namespace lattice::d3d12 {
 
 	std::unique_ptr<rhi::SwapChain> Device::createSwapChain(platform::Window& window)
 	{
-		return SwapChain::create(*this, *_factory.Get(), *_queue.Get(), static_cast<HWND>(window.nativeHandle().hwnd), window.width(), window.height());
+		return SwapChain::create(*this, *_factory.Get(), _graphics.native(), static_cast<HWND>(window.nativeHandle().hwnd), window.width(), window.height());
 	}
 
 	rhi::TextureHandle Device::addTexture(Texture texture)
@@ -367,9 +373,14 @@ namespace lattice::d3d12 {
 		return *_device.Get();
 	}
 
-	std::unique_ptr<rhi::CommandList> Device::createCommandList()
+	std::unique_ptr<rhi::CommandList> Device::createCommandList(rhi::QueueType queue)
 	{
-		return CommandList::create(*this);
+		return CommandList::create(*this, queue);
+	}
+
+	Queue& Device::queue(rhi::QueueType type) noexcept
+	{
+		return type == rhi::QueueType::Compute ? _compute : _graphics;
 	}
 
 	void Device::beginFrame()
@@ -380,32 +391,47 @@ namespace lattice::d3d12 {
 		_descriptors->beginFrame(_frameIndex);
 	}
 
-	void Device::submit(rhi::CommandList& list)
+	rhi::SyncPoint Device::submit(rhi::CommandList& list, std::initializer_list<rhi::SyncPoint> after)
 	{
 		flushUploads();	// first: list may draw what they fill
 
 		// This device created list: it is a d3d12::CommandList.
 		const CommandList& d3dList = static_cast<CommandList&>(list);
-		ID3D12CommandList* lists[] = { &d3dList.native() };
-		_queue->ExecuteCommandLists(1, lists);
+		const rhi::QueueType type = d3dList.queue();
+		Queue& target = queue(type);
 
-		// Its copies are done at the next signal, the first to follow this work.
+		// The resources created so far are filled by the graphics queue.
+		if (type == rhi::QueueType::Compute)
+			target.waitForList(_graphics, _lastUpload);
+		for (const rhi::SyncPoint& point : after)
+		{
+			if (point.value > queue(point.queue).lastList())
+			{
+				// Waiting for it would stop the queue for ever.
+				LATTICE_LOG_ERROR(Renderer, "A command list cannot wait for list {} of the {} queue: only {} were submitted", point.value,
+					point.queue == rhi::QueueType::Compute ? "compute" : "graphics", queue(point.queue).lastList());
+				continue;
+			}
+			// The lists of the same queue already run in order.
+			if (point.queue != type)
+				target.waitForList(queue(point.queue), point.value);
+		}
+
+		const std::uint64_t value = target.execute(d3dList.native());
+
+		// Its copies are done at the end of the frame, the first to follow this work.
 		for (const rhi::ReadbackHandle handle : d3dList.readbacks())
 		{
 			if (Readback* readback = _readbacks.get(handle))
 				readback->fenceValue = _fenceValue + 1;
 		}
+		return { type, value };
 	}
 
 	void Device::endFrame()
 	{
 		flushUploads();	// nothing left, unless resources were created since submit()
-		++_fenceValue;
-		const HRESULT hr = _queue->Signal(_fence.Get(), _fenceValue);
-		if (FAILED(hr))
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not signal the end of the frame (HRESULT 0x{:08X})", static_cast<unsigned long>(hr));
-		}
+		(void)signalFrame();	// a failure is logged: see below
 		_frameFenceValues[_frameIndex] = _fenceValue;
 		_frameIndex = (_frameIndex + 1) % rhi::kFramesInFlight;
 
@@ -544,7 +570,7 @@ namespace lattice::d3d12 {
 	void Device::releaseCompleted()
 	{
 		// Read once: the GPU keeps moving, everything is checked against the same point.
-		const std::uint64_t completed = _fence->GetCompletedValue();
+		const std::uint64_t completed = completedFrame();
 		releaseCompleted(_pendingPipelines, _pipelines, completed);
 		releaseCompleted(_pendingComputePipelines, _computePipelines, completed);
 		releaseCompleted(_pendingReadbacks, _readbacks, completed);
@@ -717,6 +743,18 @@ namespace lattice::d3d12 {
 			element.Format = toDxgi(attribute.format);
 			element.AlignedByteOffset = attribute.offset;
 			element.InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
+			if (attribute.perInstance)
+			{
+				if (desc.instanceStride == 0)
+				{
+					LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": {} is read once per instance, and instanceStride is 0", desc.name, attribute.semantic);
+					return {};
+				}
+				element.InputSlot = 1;				// the buffer of setInstanceBuffer
+				element.InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;
+				element.InstanceDataStepRate = 1;	// another element for each instance
+				pipeline.instanceStride = desc.instanceStride;
+			}
 			elements.push_back(element);
 		}
 
@@ -1143,7 +1181,7 @@ namespace lattice::d3d12 {
 		}
 
 		// Not submitted yet, or the GPU has not reached it: not an error, the caller asks again.
-		if (readback->fenceValue == 0 || _fence->GetCompletedValue() < readback->fenceValue)
+		if (readback->fenceValue == 0 || completedFrame() < readback->fenceValue)
 			return std::nullopt;
 
 		// Unknown: the bytes of a buffer, in one row.
