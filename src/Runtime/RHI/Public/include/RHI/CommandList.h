@@ -17,7 +17,7 @@ namespace lattice::rhi {
 		Present = 0,		///< shown on screen, or ready to be: a back buffer outside the frame
 		RenderTarget = 1,	///< drawn into
 		Common = 2,			///< no particular use
-		DepthWrite = 3,		///< a depth target being drawn with; it is created in this state and stays in it
+		DepthWrite = 3,		///< a depth target being drawn with; it is created in this state, and leaves it only to be read by the shaders (ADR-0022)
 		CopySource = 4,		///< being copied from, by readTexture or readBuffer
 		ShaderRead = 5,		///< read by the shaders of any stage: a TextureUsage::RenderTarget once drawn (ADR-0021)
 		ShaderWrite = 6		///< read and written by compute shaders, through a u register (ADR-0022, section 5)
@@ -66,7 +66,8 @@ namespace lattice::rhi {
 		/// Stops recording. The list can then be submitted to the device.
 		virtual void end() = 0;
 
-		/// Records that texture moves from state before to state after.
+		/// Records that texture moves from state before to state after. From ShaderWrite to ShaderWrite, the
+		/// next dispatch waits for what the previous one wrote.
 		virtual void barrier(TextureHandle texture, ResourceState before, ResourceState after) = 0;
 		/// The same for a buffer created with BufferUsage::Storage. It is in the Common state at the start of
 		/// each command list, and its first use in the list needs no barrier: only two different uses
@@ -116,8 +117,9 @@ namespace lattice::rhi {
 		}
 		/// The following draws and dispatches read texture at texture slot slot (the HLSL Texture2D at
 		/// register(t<slot>)). Created with TextureUsage::Sampled, it needs no barrier; with
-		/// TextureUsage::RenderTarget, it must be in the ShaderRead state. The binding stays across
-		/// setPipeline. Slots go from 0 to kMaxTextureSlots - 1 (ADR-0020, section 3).
+		/// any other usage, it must be in the ShaderRead state. The binding stays across
+		/// setPipeline. A depth target gives its depth in the red channel: from 0, the farthest, to 1
+		/// (ADR-0019, section 4). Slots go from 0 to kMaxTextureSlots - 1 (ADR-0020, section 3).
 		virtual void setTexture(std::uint32_t slot, TextureHandle texture) = 0;
 		/// The following draws and dispatches read buffer, created with BufferUsage::Storage, at slot slot
 		/// (the HLSL StructuredBuffer at register(t<slot>)). The textures share these slots: a buffer
@@ -145,6 +147,13 @@ namespace lattice::rhi {
 		/// @param firstIndex Where to start in the index buffer, in indices.
 		/// @param baseVertex Added to each index read: several meshes can share one vertex buffer.
 		virtual void drawIndexed(std::uint32_t indexCount, std::uint32_t firstIndex = 0, std::int32_t baseVertex = 0) = 0;
+		/// The following dispatches write a level of texture, created with TextureUsage::Storage, at storage
+		/// slot slot (the HLSL RWTexture2D at register(u<slot>)). It must be in the ShaderWrite state. The
+		/// storage buffers share these slots. The type in the HLSL must match the format: float4 for
+		/// RGBA8Unorm and RGBA16Float, float for R32Float, uint for R32Uint. The shader can read the last
+		/// two where it writes them, not the others (ADR-0022, section 3).
+		/// @param level Which mipmap to write; 0 is the full image.
+		virtual void setStorageTexture(std::uint32_t slot, TextureHandle texture, std::uint32_t level = 0) = 0;
 
 		// Compute: set the compute pipeline and what it reads and writes, then dispatch. The slots
 		// are the ones of the draws: a cbuffer or a texture set for one is there for the other
@@ -160,8 +169,9 @@ namespace lattice::rhi {
 
 		/// Records a copy of texture for the CPU, which gets it with Device::takeReadback once the
 		/// GPU has made it (ADR-0020, section 5). The pixels are those left by the commands recorded
-		/// before. The format of texture must be one of those with 4 x 8 bits, or RGBA16Float. A back
-		/// buffer or a render target must be in the CopySource state; a sampled texture needs no barrier.
+		/// before. The format of texture must be one of those with 4 x 8 bits, RGBA16Float, R32Float or
+		/// R32Uint. A back buffer, a render target or a storage texture must be in the CopySource state; a
+		/// sampled texture needs no barrier.
 		/// @param level Which of its mipmaps to copy; 0 is the full image.
 		/// @return A null handle if it fails; the reason is in the log.
 		[[nodiscard]] virtual ReadbackHandle readTexture(TextureHandle texture, std::uint32_t level = 0) = 0;

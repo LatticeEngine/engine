@@ -343,10 +343,18 @@ namespace lattice::d3d12 {
 			_freeDsvs.push_back(removed->dsv);
 		if (removed != nullptr && removed->rtv.ptr != 0 && removed->ownedByDevice)
 			_freeRtvs.push_back(removed->rtv);
-		if (removed != nullptr && removed->srv.ptr != 0)
-			_descriptors->removeView(removed->srv);
+		if (removed != nullptr)
+			removeShaderViews(*removed);
 
 		_textures.remove(handle);
+	}
+
+	void Device::removeShaderViews(const Texture& texture)
+	{
+		if (texture.srv.ptr != 0)
+			_descriptors->removeView(texture.srv);
+		for (const D3D12_CPU_DESCRIPTOR_HANDLE view : texture.uavs)
+			_descriptors->removeView(view);
 	}
 
 	Texture* Device::texture(rhi::TextureHandle handle)
@@ -770,6 +778,7 @@ namespace lattice::d3d12 {
 		case rhi::TextureUsage::DepthTarget:	return createDepthTarget(desc);
 		case rhi::TextureUsage::Sampled:		return createSampledTexture(desc);
 		case rhi::TextureUsage::RenderTarget:	return createRenderTarget(desc);
+		case rhi::TextureUsage::Storage:		return createStorageTexture(desc);
 		}
 		LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": unknown usage {}", desc.name, static_cast<int>(desc.usage));
 		return {};
@@ -876,7 +885,9 @@ namespace lattice::d3d12 {
 		resourceDesc.Height = desc.height;
 		resourceDesc.DepthOrArraySize = 1;
 		resourceDesc.MipLevels = 1;
-		resourceDesc.Format = toDxgi(desc.format);
+		// 32 bits without a type: D3D12 refuses to let shaders read a D32_FLOAT texture. Each view says
+		// what the bits are, a depth to draw with it, a float to read it.
+		resourceDesc.Format = DXGI_FORMAT_R32_TYPELESS;
 		resourceDesc.SampleDesc.Count = 1;
 		resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 		resourceDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
@@ -884,7 +895,7 @@ namespace lattice::d3d12 {
 		// The value clears will use, known in advance: faster clears. 0 is the farthest depth with
 		// reversed-Z (ADR-0019, section 4).
 		D3D12_CLEAR_VALUE clearValue{};
-		clearValue.Format = resourceDesc.Format;
+		clearValue.Format = toDxgi(desc.format);
 		clearValue.DepthStencil.Depth = 0.0f;
 
 		Texture texture;
@@ -898,9 +909,19 @@ namespace lattice::d3d12 {
 		if (!desc.name.empty())
 			texture.resource->SetName(toWide(desc.name).c_str());
 
+		texture.srv = _descriptors->addView(*texture.resource.Get(), DXGI_FORMAT_R32_FLOAT);
+		if (texture.srv.ptr == 0)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the {} views of textures and buffers are all in use", desc.name, DescriptorHeaps::kMaxViews);
+			return {};
+		}
+
+		D3D12_DEPTH_STENCIL_VIEW_DESC viewDesc{};
+		viewDesc.Format = toDxgi(desc.format);
+		viewDesc.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
 		texture.dsv = _freeDsvs.back();
 		_freeDsvs.pop_back();
-		_device->CreateDepthStencilView(texture.resource.Get(), nullptr, texture.dsv);
+		_device->CreateDepthStencilView(texture.resource.Get(), &viewDesc, texture.dsv);
 		texture.format = desc.format;
 		texture.ownedByDevice = true;
 		return addTexture(std::move(texture));
@@ -970,6 +991,76 @@ namespace lattice::d3d12 {
 		texture.rtv = _freeRtvs.back();
 		_freeRtvs.pop_back();
 		_device->CreateRenderTargetView(texture.resource.Get(), nullptr, texture.rtv);
+		texture.format = desc.format;
+		texture.ownedByDevice = true;
+		return addTexture(std::move(texture));
+	}
+
+	rhi::TextureHandle Device::createStorageTexture(const rhi::TextureDesc& desc)
+	{
+		// Not RGBA8UnormSrgb: D3D12 cannot write it from a compute shader.
+		if (desc.format != rhi::Format::RGBA8Unorm && desc.format != rhi::Format::RGBA16Float && desc.format != rhi::Format::R32Float && desc.format != rhi::Format::R32Uint)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a storage texture must be RGBA8Unorm, RGBA16Float, R32Float or R32Uint", desc.name);
+			return {};
+		}
+
+		if (!desc.levels.empty())
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": a storage texture takes no levels but a levelCount, compute shaders write it", desc.name);
+			return {};
+		}
+
+		const std::uint32_t maxLevels = rhi::maxTextureLevels(desc.width, desc.height);
+		if (desc.levelCount == 0 || desc.levelCount > maxLevels)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": its levelCount is {}, {}x{} pixels take from 1 to {}", desc.name, desc.levelCount, desc.width, desc.height, maxLevels);
+			return {};
+		}
+
+		D3D12_HEAP_PROPERTIES heap{};
+		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+
+		D3D12_RESOURCE_DESC resourceDesc{};
+		resourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+		resourceDesc.Width = desc.width;
+		resourceDesc.Height = desc.height;
+		resourceDesc.DepthOrArraySize = 1;
+		resourceDesc.MipLevels = static_cast<UINT16>(desc.levelCount);
+		resourceDesc.Format = toDxgi(desc.format);
+		resourceDesc.SampleDesc.Count = 1;
+		resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+		resourceDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+
+		// No clear value: only for the textures drawn into.
+		Texture texture;
+		const HRESULT hr = _device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &resourceDesc, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&texture.resource));
+		if (FAILED(hr))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\" of {}x{} (HRESULT 0x{:08X})", desc.name, desc.width, desc.height, static_cast<unsigned long>(hr));
+			return {};
+		}
+
+		if (!desc.name.empty())
+			texture.resource->SetName(toWide(desc.name).c_str());
+
+		// One view to read every level, one to write each level.
+		texture.srv = _descriptors->addView(*texture.resource.Get());
+		bool hasViews = texture.srv.ptr != 0;
+		for (std::uint32_t level = 0; hasViews && level < desc.levelCount; ++level)
+		{
+			const D3D12_CPU_DESCRIPTOR_HANDLE view = _descriptors->addStorageTextureView(*texture.resource.Get(), level);
+			hasViews = view.ptr != 0;
+			if (hasViews)
+				texture.uavs.push_back(view);
+		}
+		if (!hasViews)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the {} views of textures and buffers are all in use", desc.name, DescriptorHeaps::kMaxViews);
+			removeShaderViews(texture);	// the ones already taken
+			return {};
+		}
+
 		texture.format = desc.format;
 		texture.ownedByDevice = true;
 		return addTexture(std::move(texture));

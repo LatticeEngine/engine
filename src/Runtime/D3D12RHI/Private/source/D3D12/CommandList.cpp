@@ -121,6 +121,7 @@ namespace lattice::d3d12 {
 		_buffers = {};
 		_samplers = {};
 		_storageBuffers = {};
+		_storageTextures = {};
 		_draws = {};
 		_dispatches = { .isCompute = true };
 		_drawState.Reset();
@@ -156,13 +157,7 @@ namespace lattice::d3d12 {
 			return;
 		}
 
-		D3D12_RESOURCE_BARRIER barrier{};
-		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-		barrier.Transition.pResource = resource->resource.Get();
-		barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-		barrier.Transition.StateBefore = toD3D12(before);
-		barrier.Transition.StateAfter = toD3D12(after);
-		_list->ResourceBarrier(1, &barrier);
+		barrier(resource->resource.Get(), before, after);
 	}
 
 	void CommandList::barrier(rhi::BufferHandle handle, rhi::ResourceState before, rhi::ResourceState after)
@@ -179,17 +174,22 @@ namespace lattice::d3d12 {
 			return;
 		}
 
+		barrier(buffer->resource.Get(), before, after);
+	}
+
+	void CommandList::barrier(ID3D12Resource* resource, rhi::ResourceState before, rhi::ResourceState after)
+	{
 		D3D12_RESOURCE_BARRIER barrier{};
 		if (before == rhi::ResourceState::ShaderWrite && after == rhi::ResourceState::ShaderWrite)
 		{
 			// Same state: only waits until the writes are done. A transition to the same state is an error.
 			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-			barrier.UAV.pResource = buffer->resource.Get();
+			barrier.UAV.pResource = resource;
 		}
 		else
 		{
 			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-			barrier.Transition.pResource = buffer->resource.Get();
+			barrier.Transition.pResource = resource;
 			barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 			barrier.Transition.StateBefore = toD3D12(before);
 			barrier.Transition.StateAfter = toD3D12(after);
@@ -343,7 +343,7 @@ namespace lattice::d3d12 {
 		const Texture* texture = _device->texture(handle);
 		if (texture == nullptr || texture->srv.ptr == 0)
 		{
-			LATTICE_LOG_ERROR(Renderer, "Set at slot t{} of a texture that is {}", slot, texture == nullptr ? "null or destroyed" : "a depth target or a back buffer, which shaders cannot read");
+			LATTICE_LOG_ERROR(Renderer, "Set at slot t{} of a texture that is {}", slot, texture == nullptr ? "null or destroyed" : "a back buffer, which shaders cannot read");
 			return;
 		}
 
@@ -394,6 +394,34 @@ namespace lattice::d3d12 {
 		if (_storageBuffers[slot] == handle)
 			return;
 		_storageBuffers[slot] = handle;
+		_storageTextures[slot] = {};
+		_dispatches.storageChanged = true;
+	}
+
+	void CommandList::setStorageTexture(std::uint32_t slot, rhi::TextureHandle handle, std::uint32_t level)
+	{
+		if (slot >= rhi::kMaxStorageSlots)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Set of a texture at slot u{}: the last slot is u{}", slot, rhi::kMaxStorageSlots - 1);
+			return;
+		}
+		const Texture* texture = _device->texture(handle);
+		if (texture == nullptr || texture->uavs.empty())
+		{
+			LATTICE_LOG_ERROR(Renderer, "Set at slot u{} of a texture that is {}", slot, texture == nullptr ? "null or destroyed" : "not a storage texture");
+			return;
+		}
+		if (level >= texture->uavs.size())
+		{
+			LATTICE_LOG_ERROR(Renderer, "Set at slot u{} of level {} of a texture that has {}", slot, level, texture->uavs.size());
+			return;
+		}
+
+		const StorageTexture storage{ handle, level };
+		if (_storageTextures[slot] == storage)
+			return;
+		_storageTextures[slot] = storage;
+		_storageBuffers[slot] = {};
 		_dispatches.storageChanged = true;
 	}
 
@@ -517,7 +545,7 @@ namespace lattice::d3d12 {
 			stage.texturesChanged = true;
 		if (bindings.samplersRead != stage.bindings.samplersRead)
 			stage.samplersChanged = true;
-		if (bindings.storageBuffersUsed != stage.bindings.storageBuffersUsed)
+		if (bindings.storageBuffersUsed != stage.bindings.storageBuffersUsed || bindings.storageTexturesUsed != stage.bindings.storageTexturesUsed)
 			stage.storageChanged = true;
 
 		stage.bindings = bindings;
@@ -583,10 +611,15 @@ namespace lattice::d3d12 {
 			|| !hasBuffers(bindings.storageBuffersUsed, 'u', "setStorageBuffer", _storageBuffers, bindings.storageStrides))
 			return false;
 
-		if (bindings.storageTexturesUsed != 0)
+		for (std::uint32_t left = bindings.storageTexturesUsed; left != 0; left &= left - 1)
 		{
-			LATTICE_LOG_ERROR(Renderer, "{} skipped: the pipeline writes a texture at u{}, which the engine cannot set yet (ADR-0022, step 3)", what, std::countr_zero(bindings.storageTexturesUsed));
-			return false;
+			const int slot = std::countr_zero(left);
+			const rhi::TextureHandle texture = _storageTextures[slot].texture;
+			if (_device->texture(texture) == nullptr)
+			{
+				LATTICE_LOG_ERROR(Renderer, "{} skipped: the pipeline uses u{}, and {}", what, slot, texture.isNull() ? "its texture was not set with setStorageTexture" : "its texture is destroyed");
+				return false;
+			}
 		}
 
 		for (std::uint32_t left = bindings.samplersRead; left != 0; left &= left - 1)
@@ -652,6 +685,12 @@ namespace lattice::d3d12 {
 			{
 				const int slot = std::countr_zero(left);
 				views[slot] = _device->buffer(_storageBuffers[slot])->uav;
+			}
+			for (std::uint32_t left = bindings.storageTexturesUsed; left != 0; left &= left - 1)
+			{
+				const int slot = std::countr_zero(left);
+				const StorageTexture& storage = _storageTextures[slot];
+				views[slot] = _device->texture(storage.texture)->uavs[storage.level];
 			}
 
 			const std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> table = _device->descriptors().storageTable(std::span(views).first(bindings.storageSlots));
@@ -768,9 +807,10 @@ namespace lattice::d3d12 {
 			LATTICE_LOG_ERROR(Renderer, "Read of a null or destroyed texture (slot {}, generation {})", handle.index, handle.generation);
 			return {};
 		}
-		if (texture->format != rhi::Format::RGBA8Unorm && texture->format != rhi::Format::RGBA8UnormSrgb && texture->format != rhi::Format::RGBA16Float)
+		if (texture->format != rhi::Format::RGBA8Unorm && texture->format != rhi::Format::RGBA8UnormSrgb && texture->format != rhi::Format::RGBA16Float
+			&& texture->format != rhi::Format::R32Float && texture->format != rhi::Format::R32Uint)
 		{
-			LATTICE_LOG_ERROR(Renderer, "Read of a texture whose format is neither RGBA8 nor RGBA16Float (slot {})", handle.index);
+			LATTICE_LOG_ERROR(Renderer, "Read of a texture whose format is not RGBA8, RGBA16Float, R32Float or R32Uint (slot {})", handle.index);
 			return {};
 		}
 
@@ -803,8 +843,8 @@ namespace lattice::d3d12 {
 		destination.PlacedFootprint = footprint;
 
 		// A sampled texture is always in the state shaders need: it leaves it for the time of the copy.
-		// The state of a render target changes: the caller puts it in CopySource.
-		const bool isSampled = texture->srv.ptr != 0 && texture->rtv.ptr == 0;
+		// The state of a render target or of a storage texture changes: the caller puts it in CopySource.
+		const bool isSampled = texture->srv.ptr != 0 && texture->rtv.ptr == 0 && texture->uavs.empty();
 		D3D12_RESOURCE_BARRIER barrier{};
 		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
 		barrier.Transition.pResource = texture->resource.Get();
