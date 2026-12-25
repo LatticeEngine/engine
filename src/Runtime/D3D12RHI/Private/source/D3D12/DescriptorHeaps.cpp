@@ -33,17 +33,18 @@ namespace lattice::d3d12 {
 		heaps->_viewSize = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		heaps->_samplerSize = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
 
-		heaps->_views = createHeap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kMaxTextures + 1, false, L"Lattice texture views");
-		heaps->_tables = createHeap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTablePlacesPerFrame * rhi::kFramesInFlight, true, L"Lattice texture tables");
+		heaps->_views = createHeap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kMaxViews + 2, false, L"Lattice views");
+		heaps->_tables = createHeap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, kTablePlacesPerFrame * rhi::kFramesInFlight, true, L"Lattice view tables");
 		heaps->_samplers = createHeap(device, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, kSamplerPlaces, true, L"Lattice sampler tables");
 		if (!heaps->_views || !heaps->_tables || !heaps->_samplers)
 			return nullptr;
 
-		// Every place starts free, but the last one.
-		heaps->_freeViews.reserve(kMaxTextures);
-		for (std::uint32_t place = 0; place < kMaxTextures; ++place)
+		// Every place starts free, but the last two.
+		heaps->_freeViews.reserve(kMaxViews);
+		for (std::uint32_t place = 0; place < kMaxViews; ++place)
 			heaps->_freeViews.push_back(cpuAt(*heaps->_views.Get(), place, heaps->_viewSize));
-		heaps->_nullView = cpuAt(*heaps->_views.Get(), kMaxTextures, heaps->_viewSize);
+		heaps->_nullView = cpuAt(*heaps->_views.Get(), kMaxViews, heaps->_viewSize);
+		heaps->_nullStorageView = cpuAt(*heaps->_views.Get(), kMaxViews + 1, heaps->_viewSize);
 
 		// A view of no texture still needs a format and a dimension.
 		D3D12_SHADER_RESOURCE_VIEW_DESC nullDesc{};
@@ -52,17 +53,60 @@ namespace lattice::d3d12 {
 		nullDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
 		nullDesc.Texture2D.MipLevels = 1;
 		device.CreateShaderResourceView(nullptr, &nullDesc, heaps->_nullView);
+
+		D3D12_UNORDERED_ACCESS_VIEW_DESC nullStorageDesc{};
+		nullStorageDesc.Format = DXGI_FORMAT_R32_UINT;
+		nullStorageDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+		device.CreateUnorderedAccessView(nullptr, nullptr, &nullStorageDesc, heaps->_nullStorageView);
 		return heaps;
+	}
+
+	D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeaps::takeView()
+	{
+		if (_freeViews.empty())
+			return {};
+		const D3D12_CPU_DESCRIPTOR_HANDLE view = _freeViews.back();
+		_freeViews.pop_back();
+		return view;
 	}
 
 	D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeaps::addView(ID3D12Resource& texture)
 	{
-		if (_freeViews.empty())
-			return {};
+		const D3D12_CPU_DESCRIPTOR_HANDLE view = takeView();
+		if (view.ptr != 0)
+			_device->CreateShaderResourceView(&texture, nullptr, view);	// nullptr: all of it, in its format
+		return view;
+	}
 
-		const D3D12_CPU_DESCRIPTOR_HANDLE view = _freeViews.back();
-		_freeViews.pop_back();
-		_device->CreateShaderResourceView(&texture, nullptr, view);	// nullptr: all of it, in its format
+	D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeaps::addBufferView(ID3D12Resource& buffer, std::uint32_t count, std::uint32_t stride)
+	{
+		const D3D12_CPU_DESCRIPTOR_HANDLE view = takeView();
+		if (view.ptr == 0)
+			return view;
+
+		// Unlike a texture, a buffer does not know what it holds. Unknown: a struct has no format.
+		D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
+		desc.Format = DXGI_FORMAT_UNKNOWN;
+		desc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+		desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+		desc.Buffer.NumElements = count;
+		desc.Buffer.StructureByteStride = stride;
+		_device->CreateShaderResourceView(&buffer, &desc, view);
+		return view;
+	}
+
+	D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeaps::addStorageView(ID3D12Resource& buffer, std::uint32_t count, std::uint32_t stride)
+	{
+		const D3D12_CPU_DESCRIPTOR_HANDLE view = takeView();
+		if (view.ptr == 0)
+			return view;
+
+		D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
+		desc.Format = DXGI_FORMAT_UNKNOWN;
+		desc.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+		desc.Buffer.NumElements = count;
+		desc.Buffer.StructureByteStride = stride;
+		_device->CreateUnorderedAccessView(&buffer, nullptr, &desc, view);	// nullptr: no counter
 		return view;
 	}
 
@@ -79,10 +123,20 @@ namespace lattice::d3d12 {
 
 	std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> DescriptorHeaps::textureTable(std::span<const D3D12_CPU_DESCRIPTOR_HANDLE> views)
 	{
+		return table(views, _nullView);
+	}
+
+	std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> DescriptorHeaps::storageTable(std::span<const D3D12_CPU_DESCRIPTOR_HANDLE> views)
+	{
+		return table(views, _nullStorageView);
+	}
+
+	std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> DescriptorHeaps::table(std::span<const D3D12_CPU_DESCRIPTOR_HANDLE> views, D3D12_CPU_DESCRIPTOR_HANDLE nullView)
+	{
 		const std::uint32_t count = static_cast<std::uint32_t>(views.size());
 		if (count > kTablePlacesPerFrame - _frameUsed)
 		{
-			LATTICE_LOG_ERROR(Renderer, "No place left for the textures of a draw: a frame has {} in all", kTablePlacesPerFrame);
+			LATTICE_LOG_ERROR(Renderer, "No place left for the textures and buffers of a draw or a dispatch: a frame has {} in all", kTablePlacesPerFrame);
 			return std::nullopt;
 		}
 
@@ -90,7 +144,7 @@ namespace lattice::d3d12 {
 		_frameUsed += count;
 		for (std::uint32_t i = 0; i < count; ++i)
 		{
-			const D3D12_CPU_DESCRIPTOR_HANDLE source = views[i].ptr != 0 ? views[i] : _nullView;
+			const D3D12_CPU_DESCRIPTOR_HANDLE source = views[i].ptr != 0 ? views[i] : nullView;
 			_device->CopyDescriptorsSimple(1, cpuAt(*_tables.Get(), first + i, _viewSize), source, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 		}
 		return gpuAt(*_tables.Get(), first, _viewSize);

@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file
-/// Readback: a copy of a texture on its way to the CPU, kept in the device's pool and found by its
+/// Readback: a copy of a texture or of a buffer on its way to the CPU, kept in the device's pool and found by its
 /// rhi::ReadbackHandle (ADR-0020, section 5).
 
 #include <cstdint>
@@ -12,7 +12,8 @@
 #include "RHI/Format.h"
 
 namespace lattice::d3d12 {
-	/// The buffer the GPU copies the pixels into, and what is needed to read them there.
+	/// The buffer the GPU copies the pixels into, and what is needed to read them there. The bytes of a
+	/// buffer are one row, of format Unknown.
 	struct Readback {
 		Microsoft::WRL::ComPtr<ID3D12Resource> resource;	///< a buffer in a readback heap: the GPU writes it, the CPU reads it
 		rhi::Format format{ rhi::Format::Unknown };			///< of one pixel

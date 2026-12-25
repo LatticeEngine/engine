@@ -18,8 +18,9 @@ namespace lattice::rhi {
 		RenderTarget = 1,	///< drawn into
 		Common = 2,			///< no particular use
 		DepthWrite = 3,		///< a depth target being drawn with; it is created in this state and stays in it
-		CopySource = 4,		///< being copied from: a back buffer or a render target that readTexture reads
-		ShaderRead = 5		///< read by the shaders: a TextureUsage::RenderTarget once drawn (ADR-0021)
+		CopySource = 4,		///< being copied from, by readTexture or readBuffer
+		ShaderRead = 5,		///< read by the shaders of any stage: a TextureUsage::RenderTarget once drawn (ADR-0021)
+		ShaderWrite = 6		///< read and written by compute shaders, through a u register (ADR-0022, section 5)
 	};
 
 	/// How clip space maps to the pixels of the render target: x, y in [-1, 1] become the
@@ -33,6 +34,10 @@ namespace lattice::rhi {
 		float minDepth{0.0f};
 		float maxDepth{1.0f};
 	};
+
+	/// The most groups a dispatch may run in each direction: the limit of D3D12, which every GPU that runs
+	/// Vulkan or OpenGL compute shaders reaches too.
+	inline constexpr std::uint32_t kMaxDispatchGroups = 65535;
 
 	/// A rectangle of pixels, from the top-left corner.
 	struct Rect {
@@ -63,6 +68,11 @@ namespace lattice::rhi {
 
 		/// Records that texture moves from state before to state after.
 		virtual void barrier(TextureHandle texture, ResourceState before, ResourceState after) = 0;
+		/// The same for a buffer created with BufferUsage::Storage. It is in the Common state at the start of
+		/// each command list, and its first use in the list needs no barrier: only two different uses
+		/// in the same list do. From ShaderWrite to ShaderWrite, the next dispatch waits for what the
+		/// previous one wrote (ADR-0022, section 5).
+		virtual void barrier(BufferHandle buffer, ResourceState before, ResourceState after) = 0;
 		/// Records the clearing of target to color: x, y, z, w are red, green, blue, alpha, each
 		/// from 0 to 1. target must be in the RenderTarget state.
 		virtual void clearRenderTarget(TextureHandle target, const math::Vec4& color) = 0;
@@ -92,8 +102,8 @@ namespace lattice::rhi {
 		/// (ADR-0019, section 1).
 		virtual void setIndexBuffer(BufferHandle buffer) = 0;
 		/// Copies size bytes from data at once, and binds them to constant buffer slot slot (the
-		/// HLSL cbuffer at register(b<slot>)) for the following draws (ADR-0018, section 2). data
-		/// can be reused right after the call. The binding stays across setPipeline. Slots go from
+		/// HLSL cbuffer at register(b<slot>)) for the following draws and dispatches (ADR-0018, section
+		/// 2). data can be reused right after the call. The binding stays across setPipeline. Slots go from
 		/// 0 to kMaxConstantBufferSlots - 1; a constant buffer is at most 64 KiB.
 		virtual void setConstants(std::uint32_t slot, const void* data, std::uint32_t size) = 0;
 		/// setConstants(slot, &value, sizeof(T)): value's layout must match the HLSL cbuffer,
@@ -104,12 +114,22 @@ namespace lattice::rhi {
 			static_assert(std::is_trivially_copyable_v<T>, "constants are copied as bytes");
 			setConstants(slot, &value, static_cast<std::uint32_t>(sizeof(T)));
 		}
-		/// The following draws read texture at texture slot slot (the HLSL Texture2D at
+		/// The following draws and dispatches read texture at texture slot slot (the HLSL Texture2D at
 		/// register(t<slot>)). Created with TextureUsage::Sampled, it needs no barrier; with
 		/// TextureUsage::RenderTarget, it must be in the ShaderRead state. The binding stays across
 		/// setPipeline. Slots go from 0 to kMaxTextureSlots - 1 (ADR-0020, section 3).
 		virtual void setTexture(std::uint32_t slot, TextureHandle texture) = 0;
-		/// The following draws read their textures through sampler at sampler slot slot (the HLSL
+		/// The following draws and dispatches read buffer, created with BufferUsage::Storage, at slot slot
+		/// (the HLSL StructuredBuffer at register(t<slot>)). The textures share these slots: a buffer
+		/// takes the place of the texture that was there. Its stride must be the size of the struct in
+		/// the shader. The binding stays across setPipeline (ADR-0022, section 2).
+		virtual void setBuffer(std::uint32_t slot, BufferHandle buffer) = 0;
+		/// The following dispatches read and write buffer, created with BufferUsage::Storage, at storage
+		/// slot slot (the HLSL RWStructuredBuffer at register(u<slot>)). Slots go from 0 to
+		/// kMaxStorageSlots - 1. The rest is as for setBuffer. Before anything else uses what a dispatch
+		/// wrote, even another dispatch, put a barrier from ShaderWrite.
+		virtual void setStorageBuffer(std::uint32_t slot, BufferHandle buffer) = 0;
+		/// The following draws and dispatches read their textures through sampler at sampler slot slot (the HLSL
 		/// SamplerState at register(s<slot>)). The binding stays across setPipeline. Slots go from 0
 		/// to kMaxSamplerSlots - 1. The shader picks which sampler reads which texture.
 		virtual void setSampler(std::uint32_t slot, SamplerHandle sampler) = 0;
@@ -125,6 +145,19 @@ namespace lattice::rhi {
 		/// @param firstIndex Where to start in the index buffer, in indices.
 		/// @param baseVertex Added to each index read: several meshes can share one vertex buffer.
 		virtual void drawIndexed(std::uint32_t indexCount, std::uint32_t firstIndex = 0, std::int32_t baseVertex = 0) = 0;
+
+		// Compute: set the compute pipeline and what it reads and writes, then dispatch. The slots
+		// are the ones of the draws: a cbuffer or a texture set for one is there for the other
+		// (ADR-0022, section 4).
+
+		/// The following dispatches run the shader of pipeline. The pipeline of the draws does not change.
+		virtual void setComputePipeline(ComputePipelineHandle pipeline) = 0;
+		/// Runs x * y * z groups of threads; the numthreads of the shader says how many threads a group
+		/// has. For 1000 numbers and numthreads(64, 1, 1), x is 16: rounded up. 0 runs nothing; the
+		/// most is kMaxDispatchGroups for each. If the shader uses a slot that nothing set, it logs an
+		/// error and runs nothing.
+		virtual void dispatch(std::uint32_t x, std::uint32_t y = 1, std::uint32_t z = 1) = 0;
+
 		/// Records a copy of texture for the CPU, which gets it with Device::takeReadback once the
 		/// GPU has made it (ADR-0020, section 5). The pixels are those left by the commands recorded
 		/// before. The format of texture must be one of those with 4 x 8 bits, or RGBA16Float. A back
@@ -132,6 +165,20 @@ namespace lattice::rhi {
 		/// @param level Which of its mipmaps to copy; 0 is the full image.
 		/// @return A null handle if it fails; the reason is in the log.
 		[[nodiscard]] virtual ReadbackHandle readTexture(TextureHandle texture, std::uint32_t level = 0) = 0;
+
+		/// Writes a part of buffer, created with BufferUsage::Storage. data is copied at once, and can be
+		/// reused right after the call; the commands recorded after see the new bytes. buffer must be in
+		/// the Common state, and is left in it: several updates can follow each other (ADR-0022, section 2).
+		/// @param offset Where to write in the buffer, in bytes.
+		/// @param size How many bytes; offset + size must be inside the buffer, or nothing is written.
+		virtual void updateBuffer(BufferHandle buffer, std::uint32_t offset, const void* data, std::uint32_t size) = 0;
+		/// Records a copy of a part of buffer for the CPU, which gets it with Device::takeReadback, like
+		/// readTexture. buffer, created with BufferUsage::Storage, must be in the CopySource state, or not
+		/// used yet in this list: it is then in CopySource (ADR-0022, section 2).
+		/// @param offset Where to read in the buffer, in bytes.
+		/// @param size How many bytes; offset + size must be inside the buffer.
+		/// @return A null handle if it fails; the reason is in the log.
+		[[nodiscard]] virtual ReadbackHandle readBuffer(BufferHandle buffer, std::uint32_t offset, std::uint32_t size) = 0;
 	protected:
 		/// Only backends construct a command list.
 		CommandList() = default;

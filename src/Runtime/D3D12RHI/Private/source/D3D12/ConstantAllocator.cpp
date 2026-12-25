@@ -48,6 +48,8 @@ namespace lattice::d3d12 {
 			page.cpu + _offset,
 			page.gpu + _offset,
 			aligned,
+			page.resource.Get(),
+			_offset,
 		};
 		_offset += aligned;
 		return allocation;

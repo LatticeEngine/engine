@@ -105,7 +105,7 @@ namespace {
 TEST_F(D3D12DescriptorHeaps, EachViewHasItsPlaceUntilTheHeapIsFull)
 {
 	std::vector<SIZE_T> places;
-	for (std::uint32_t i = 0; i < DescriptorHeaps::kMaxTextures; ++i)
+	for (std::uint32_t i = 0; i < DescriptorHeaps::kMaxViews; ++i)
 		places.push_back(heaps->addView(*texture.Get()).ptr);
 	EXPECT_EQ(heaps->addView(*texture.Get()).ptr, 0u);
 
@@ -117,7 +117,7 @@ TEST_F(D3D12DescriptorHeaps, EachViewHasItsPlaceUntilTheHeapIsFull)
 TEST_F(D3D12DescriptorHeaps, AViewGivenBackIsUsedAgain)
 {
 	D3D12_CPU_DESCRIPTOR_HANDLE last{};
-	for (std::uint32_t i = 0; i < DescriptorHeaps::kMaxTextures; ++i)
+	for (std::uint32_t i = 0; i < DescriptorHeaps::kMaxViews; ++i)
 		last = heaps->addView(*texture.Get());
 	heaps->removeView(last);
 	EXPECT_EQ(heaps->addView(*texture.Get()).ptr, last.ptr);

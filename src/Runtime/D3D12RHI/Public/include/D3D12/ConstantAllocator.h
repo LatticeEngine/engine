@@ -39,6 +39,8 @@ namespace lattice::d3d12 {
 			std::byte* cpu{nullptr};				///< where to write, kAlignment-aligned
 			D3D12_GPU_VIRTUAL_ADDRESS gpu{0};		///< what a root CBV takes
 			std::uint32_t size{0};					///< the size asked for, rounded up to kAlignment
+			ID3D12Resource* resource{nullptr};		///< the page it is in: a copy command takes a resource...
+			std::uint64_t offset{0};				///< ...and where the memory starts in it
 		};
 
 		/// Keeps the device to create pages with; creates no page yet. device must outlive the

@@ -1,7 +1,8 @@
 #pragma once
 
 /// @file
-/// DescriptorHeaps: the heaps shaders find their textures and samplers in (ADR-0020, section 7).
+/// DescriptorHeaps: the heaps shaders find their textures, buffers and samplers in (ADR-0020, section
+/// 7; ADR-0022, section 4).
 
 #include <array>
 #include <cstdint>
@@ -17,10 +18,11 @@
 #include "RHI/Device.h"
 
 namespace lattice::d3d12 {
-	/// Holds the views of the sampled textures, and builds the descriptor tables a draw reads.
+	/// Holds the views of the textures and of the storage buffers, and builds the descriptor tables a
+	/// draw or a dispatch reads.
 	///
-	/// A view tells a shader how to read a texture. Each texture gets one when it is created, in a
-	/// heap only the CPU uses. A shader reads its views side by side, as a table: textureTable()
+	/// A view tells a shader how to read a resource, or to write it. Each texture gets one when it is
+	/// created, and each storage buffer two, in a heap only the CPU uses. A shader reads its views side by side, as a table: textureTable()
 	/// copies them so into a second heap, which the GPU sees. That heap has one part per frame in
 	/// flight, written from its start again by beginFrame().
 	///
@@ -28,9 +30,10 @@ namespace lattice::d3d12 {
 	/// keeps every table it made, and gives it again for the same samplers in the same order.
 	class DescriptorHeaps {
 	public:
-		/// How many sampled textures can exist at once. One more makes createTexture fail.
-		static constexpr std::uint32_t kMaxTextures = 4096;
-		/// How many places the texture tables of one frame can take in all.
+		/// How many views can exist at once: one per texture, two per storage buffer. One more makes
+		/// createTexture or createBuffer fail.
+		static constexpr std::uint32_t kMaxViews = 8192;
+		/// How many places the tables of views of one frame can take in all.
 		static constexpr std::uint32_t kTablePlacesPerFrame = 16384;
 		/// How many places the sampler tables can take in all: the limit of D3D12.
 		static constexpr std::uint32_t kSamplerPlaces = D3D12_MAX_SHADER_VISIBLE_SAMPLER_HEAP_SIZE;
@@ -42,18 +45,25 @@ namespace lattice::d3d12 {
 		DescriptorHeaps(const DescriptorHeaps&) = delete;
 		DescriptorHeaps& operator=(const DescriptorHeaps&) = delete;
 
-		/// Creates a view of the whole texture, all levels, in its own format. ptr 0 if kMaxTextures
+		/// Creates a view of the whole texture, all levels, in its own format. ptr 0 if kMaxViews
 		/// views exist already; the caller logs why.
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addView(ID3D12Resource& texture);
+		/// The same for a buffer of count elements of stride bytes, read by the shaders.
+		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addBufferView(ID3D12Resource& buffer, std::uint32_t count, std::uint32_t stride);
+		/// The same for a buffer compute shaders write.
+		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addStorageView(ID3D12Resource& buffer, std::uint32_t count, std::uint32_t stride);
 		/// Gives the place of a view back. Tables hold copies: they stay as they are.
 		void removeView(D3D12_CPU_DESCRIPTOR_HANDLE view);
 
-		/// Forgets the texture tables of frameIndex, the slot of the frame that starts. The GPU must
+		/// Forgets the tables of views of frameIndex, the slot of the frame that starts. The GPU must
 		/// be done with the last frame of that slot.
 		void beginFrame(std::uint32_t frameIndex) noexcept;
-		/// A table of copies of views, valid for this frame. A view with ptr 0 gives a null view: a
+		/// A table for t registers: copies of views, valid for this frame. A view with ptr 0 gives a null view: a
 		/// shader reads zeros there. Nothing, after an error in the log, if the frame has no place left.
 		[[nodiscard]] std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> textureTable(std::span<const D3D12_CPU_DESCRIPTOR_HANDLE> views);
+
+		/// The same for u registers: views come from addStorageView.
+		[[nodiscard]] std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> storageTable(std::span<const D3D12_CPU_DESCRIPTOR_HANDLE> views);
 
 		/// The table of these samplers, in this order, created the first time. It stays valid as long
 		/// as the heaps. Nothing, after an error in the log, if the heap has no place left.
@@ -71,6 +81,11 @@ namespace lattice::d3d12 {
 
 		DescriptorHeaps() = default;
 
+		// Takes a free place for a view; ptr 0 if there is none left.
+		D3D12_CPU_DESCRIPTOR_HANDLE takeView();
+		// The work of textureTable() and storageTable(): nullView replaces the views with ptr 0.
+		std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> table(std::span<const D3D12_CPU_DESCRIPTOR_HANDLE> views, D3D12_CPU_DESCRIPTOR_HANDLE nullView);
+
 		// The view at a place of a heap: places are a fixed number of bytes apart, which depends on
 		// the GPU.
 		static D3D12_CPU_DESCRIPTOR_HANDLE cpuAt(ID3D12DescriptorHeap& heap, std::uint32_t place, std::uint32_t placeSize) noexcept;
@@ -80,12 +95,13 @@ namespace lattice::d3d12 {
 		std::uint32_t _viewSize{ 0 };		// bytes between two places of the heaps of views
 		std::uint32_t _samplerSize{ 0 };	// the same for the heap of samplers
 
-		// The views of the textures, seen by the CPU only. The last place holds the null view.
+		// The views, seen by the CPU only. The last two places hold the null views.
 		Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> _views;
 		std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> _freeViews;
-		D3D12_CPU_DESCRIPTOR_HANDLE _nullView{};
+		D3D12_CPU_DESCRIPTOR_HANDLE _nullView{};			// for a t register
+		D3D12_CPU_DESCRIPTOR_HANDLE _nullStorageView{};		// for a u register
 
-		// The texture tables, seen by the GPU: kTablePlacesPerFrame places for each frame in flight.
+		// The tables of views, seen by the GPU: kTablePlacesPerFrame places for each frame in flight.
 		Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> _tables;
 		std::uint32_t _frameStart{ 0 };		// the first place of the current frame
 		std::uint32_t _frameUsed{ 0 };		// how many of its places are taken

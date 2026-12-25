@@ -2,7 +2,8 @@
 
 /// @file
 /// Pipelines: the shaders and the fixed states of a draw, gathered in one object built once
-/// (ADR-0016, section 1), described by a PipelineDesc and created by Device::createPipeline.
+/// (ADR-0016, section 1), described by a PipelineDesc and created by Device::createPipeline. And
+/// compute pipelines, which have a shader and nothing else (ADR-0022, section 1).
 
 #include <cstdint>
 #include <span>
@@ -46,5 +47,11 @@ namespace lattice::rhi {
 		bool depthWrite{ true };							///< record the depth of the pixels drawn, to hide what comes behind them; needs depthTest
 		CullMode cullMode{ CullMode::Back };					///< the side of the triangles that is not drawn
 		std::string_view name;								///< shown by PIX and RenderDoc (ADR-0016, section 7); optional
+	};
+
+	/// Everything needed to create a compute pipeline, with Device::createComputePipeline.
+	struct ComputePipelineDesc {
+		const ShaderBytecode* computeShader{nullptr};	///< from loadShader(); must be a compute shader
+		std::string_view name;							///< shown by PIX and RenderDoc; optional
 	};
 }

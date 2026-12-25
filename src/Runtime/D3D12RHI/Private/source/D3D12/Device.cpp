@@ -31,6 +31,18 @@ namespace lattice::d3d12 {
 			return wide;
 		}
 
+		// For the error messages.
+		const char* stageName(rhi::ShaderStage stage)
+		{
+			switch (stage)
+			{
+			case rhi::ShaderStage::Vertex:	return "vertex";
+			case rhi::ShaderStage::Pixel:	return "pixel";
+			case rhi::ShaderStage::Compute:	return "compute";
+			}
+			return "unknown";
+		}
+
 		// The D3D12 cull mode of an RHI one.
 		D3D12_CULL_MODE toD3D12(rhi::CullMode mode)
 		{
@@ -424,6 +436,18 @@ namespace lattice::d3d12 {
 			return {};
 		}
 
+		const bool isStorage = desc.usage == rhi::BufferUsage::Storage;
+		if (isStorage && (desc.stride == 0 || desc.stride % 4 != 0 || desc.stride > rhi::kMaxStorageStride))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create storage buffer \"{}\": its stride is {} bytes, it must be a multiple of 4, from 4 to {}", desc.name, desc.stride, rhi::kMaxStorageStride);
+			return {};
+		}
+		if (isStorage && desc.size % desc.stride != 0)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create storage buffer \"{}\": {} bytes is not a whole number of elements of {} bytes", desc.name, desc.size, desc.stride);
+			return {};
+		}
+
 		if (desc.size > UINT32_MAX)
 		{
 			LATTICE_LOG_ERROR(Renderer, "Could not create buffer \"{}\": {} bytes, more than the 4 GB a buffer view can address", desc.name, desc.size);
@@ -442,6 +466,9 @@ namespace lattice::d3d12 {
 		resourceDesc.Format = DXGI_FORMAT_UNKNOWN;
 		resourceDesc.SampleDesc.Count = 1;
 		resourceDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+		// Lets compute shaders write it. Only when needed: it can make the other uses slower.
+		if (isStorage)
+			resourceDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
 
 		Buffer buffer;
 		const HRESULT hr = _device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &resourceDesc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&buffer.resource));
@@ -454,9 +481,30 @@ namespace lattice::d3d12 {
 		if (!desc.name.empty())
 			buffer.resource->SetName(toWide(desc.name).c_str());
 
+		// Gives the views back, if the buffer cannot be created after all.
+		const auto removeViews = [&] {
+			if (buffer.srv.ptr != 0)
+				_descriptors->removeView(buffer.srv);
+			if (buffer.uav.ptr != 0)
+				_descriptors->removeView(buffer.uav);
+		};
+		if (isStorage)
+		{
+			const std::uint32_t count = static_cast<std::uint32_t>(desc.size / desc.stride);
+			buffer.srv = _descriptors->addBufferView(*buffer.resource.Get(), count, desc.stride);
+			buffer.uav = _descriptors->addStorageView(*buffer.resource.Get(), count, desc.stride);
+			if (buffer.srv.ptr == 0 || buffer.uav.ptr == 0)
+			{
+				LATTICE_LOG_ERROR(Renderer, "Could not create buffer \"{}\": the {} views of textures and buffers are all in use", desc.name, DescriptorHeaps::kMaxViews);
+				removeViews();
+				return {};
+			}
+		}
+
 		// Last: once recorded, the copy needs the buffer to live until it is done.
 		if (desc.initialData && !_uploader->upload(*buffer.resource.Get(), desc.initialData, desc.size))
 		{
+			removeViews();
 			LATTICE_LOG_ERROR(Renderer, "Could not create buffer \"{}\": its data could not be copied", desc.name);
 			return {};
 		}
@@ -465,6 +513,16 @@ namespace lattice::d3d12 {
 		buffer.stride = desc.stride;
 		buffer.usage = desc.usage;
 		return _buffers.add(std::move(buffer));
+	}
+
+	void Device::removeBuffer(rhi::BufferHandle handle)
+	{
+		const Buffer* removed = _buffers.get(handle);
+		if (removed != nullptr && removed->srv.ptr != 0)
+			_descriptors->removeView(removed->srv);
+		if (removed != nullptr && removed->uav.ptr != 0)
+			_descriptors->removeView(removed->uav);
+		_buffers.remove(handle);
 	}
 
 	void Device::destroy(rhi::BufferHandle buffer)
@@ -479,12 +537,18 @@ namespace lattice::d3d12 {
 	{
 		// Read once: the GPU keeps moving, everything is checked against the same point.
 		const std::uint64_t completed = _fence->GetCompletedValue();
-		releaseCompleted(_pendingBuffers, _buffers, completed);
 		releaseCompleted(_pendingPipelines, _pipelines, completed);
+		releaseCompleted(_pendingComputePipelines, _computePipelines, completed);
 		releaseCompleted(_pendingReadbacks, _readbacks, completed);
 		_constants->releaseCompleted(completed);
 		_uploader->releaseCompleted(completed);
-		// Not the template: removeTexture() also frees the view.
+		// Not the template: removeBuffer() and removeTexture() also free the views.
+		std::erase_if(_pendingBuffers, [&](const Pending<rhi::BufferTag>& item) {
+			if (item.fenceValue > completed)
+				return false;
+			removeBuffer(item.handle);
+			return true;
+		});
 		std::erase_if(_pendingTextures, [&](const Pending<rhi::TextureTag>& item) {
 			if (item.fenceValue > completed)
 				return false;
@@ -507,6 +571,88 @@ namespace lattice::d3d12 {
 	Buffer* Device::buffer(rhi::BufferHandle handle)
 	{
 		return _buffers.get(handle);
+	}
+
+	bool Device::createBindings(std::span<const rhi::ShaderBytecode* const> shaders, std::string_view name, PipelineBindings& bindings)
+	{
+		// Which register a shader uses, by its letter: "t3".
+		const auto registerName = [](const rhi::ShaderBinding& binding) {
+			return rhi::registerLetter(binding.kind) + std::to_string(binding.slot);
+		};
+		// Notes the size a shader expects at a slot. False if a shader before it expects another one.
+		const auto setSize = [&](std::uint32_t& size, const rhi::ShaderBinding& binding) {
+			if (size != 0 && size != binding.size)
+			{
+				LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": slot {} is read as {} bytes by one shader and {} bytes by the other", name, registerName(binding), size, binding.size);
+				return false;
+			}
+			size = binding.size;
+			return true;
+		};
+
+		bool isCompute = false;
+		std::uint32_t constantsRead = 0;	// bit N for bN
+		for (const rhi::ShaderBytecode* shader : shaders)
+		{
+			isCompute = shader->stage == rhi::ShaderStage::Compute;
+			for (const rhi::ShaderBinding& binding : shader->bindings)
+			{
+				if (binding.slot >= rhi::maxSlots(binding.kind))
+				{
+					LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": its {} shader reads slot {}, the last slot is {}{}", name, stageName(shader->stage), registerName(binding), rhi::registerLetter(binding.kind), rhi::maxSlots(binding.kind) - 1);
+					return false;
+				}
+
+				const std::uint32_t bit = 1u << binding.slot;
+				switch (binding.kind)
+				{
+				case rhi::ShaderBindingKind::ConstantBuffer:
+					if (!setSize(bindings.constantSizes[binding.slot], binding))
+						return false;
+					constantsRead |= bit;
+					break;
+				case rhi::ShaderBindingKind::Texture:
+					bindings.texturesRead |= bit;
+					break;
+				case rhi::ShaderBindingKind::Buffer:
+					if (!setSize(bindings.bufferStrides[binding.slot], binding))
+						return false;
+					bindings.buffersRead |= bit;
+					break;
+				case rhi::ShaderBindingKind::Sampler:
+					bindings.samplersRead |= bit;
+					break;
+				case rhi::ShaderBindingKind::StorageBuffer:
+					bindings.storageStrides[binding.slot] = binding.size;
+					bindings.storageBuffersUsed |= bit;
+					break;
+				case rhi::ShaderBindingKind::StorageTexture:
+					bindings.storageTexturesUsed |= bit;
+					break;
+				}
+			}
+		}
+
+		const std::uint32_t storageUsed = bindings.storageBuffersUsed | bindings.storageTexturesUsed;
+		if (storageUsed != 0 && !isCompute)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": it uses u{}, only a compute shader can write to a resource", name, std::countr_zero(storageUsed));
+			return false;
+		}
+		// loadShader checks it inside a shader, not between two.
+		if (const std::uint32_t both = bindings.texturesRead & bindings.buffersRead; both != 0)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": slot t{} is a texture for one shader and a buffer for the other", name, std::countr_zero(both));
+			return false;
+		}
+
+		// bit_width: the highest slot used + 1.
+		bindings.constantSlots = slotTier(std::bit_width(constantsRead));
+		bindings.textureSlots = slotTier(std::bit_width(bindings.texturesRead | bindings.buffersRead));
+		bindings.samplerSlots = slotTier(std::bit_width(bindings.samplersRead));
+		bindings.storageSlots = slotTier(std::bit_width(storageUsed));
+		bindings.rootSignature = rootSignature({ bindings.constantSlots, bindings.textureSlots, bindings.samplerSlots, bindings.storageSlots, isCompute });
+		return bindings.rootSignature != nullptr;
 	}
 
 	rhi::PipelineHandle Device::createPipeline(const rhi::PipelineDesc& desc)
@@ -546,49 +692,8 @@ namespace lattice::d3d12 {
 		pipeline.renderTargetFormat = desc.renderTargetFormat;
 		pipeline.depthFormat = desc.depthFormat;
 
-		// What both shaders read, slot by slot: a constant buffer both read must have one size.
-		std::uint32_t constantsRead = 0;	// bit N for bN
-		for (const rhi::ShaderBytecode* shader : { desc.vertexShader, desc.pixelShader })
-		{
-			const char* stageName = shader == desc.vertexShader ? "vertex" : "pixel";
-			for (const rhi::ShaderBinding& binding : shader->bindings)
-			{
-				if (binding.slot >= rhi::maxSlots(binding.kind))
-				{
-					const char letter = rhi::registerLetter(binding.kind);
-					LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": its {} shader reads slot {}{}, the last slot is {}{}", desc.name, stageName, letter, binding.slot, letter, rhi::maxSlots(binding.kind) - 1);
-					return {};
-				}
-
-				const std::uint32_t bit = 1u << binding.slot;
-				if (binding.kind == rhi::ShaderBindingKind::Texture)
-				{
-					pipeline.texturesRead |= bit;
-					continue;
-				}
-				if (binding.kind == rhi::ShaderBindingKind::Sampler)
-				{
-					pipeline.samplersRead |= bit;
-					continue;
-				}
-
-				std::uint32_t& size = pipeline.constantSizes[binding.slot];
-				if (size != 0 && size != binding.size)
-				{
-					LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": slot b{} is read as {} bytes by the vertex shader and {} bytes by the pixel shader", desc.name, binding.slot, size, binding.size);
-					return {};
-				}
-				size = binding.size;
-				constantsRead |= bit;
-			}
-		}
-
-		// bit_width: the highest slot read + 1.
-		pipeline.constantSlots = slotTier(std::bit_width(constantsRead));
-		pipeline.textureSlots = slotTier(std::bit_width(pipeline.texturesRead));
-		pipeline.samplerSlots = slotTier(std::bit_width(pipeline.samplersRead));
-		pipeline.rootSignature = rootSignature({ pipeline.constantSlots, pipeline.textureSlots, pipeline.samplerSlots });
-		if (!pipeline.rootSignature)
+		const std::array shaders{ desc.vertexShader, desc.pixelShader };
+		if (!createBindings(shaders, desc.name, pipeline))
 			return {};
 
 		std::vector<std::string> semantics;
@@ -723,7 +828,7 @@ namespace lattice::d3d12 {
 		texture.srv = _descriptors->addView(*texture.resource.Get());
 		if (texture.srv.ptr == 0)
 		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the {} textures shaders can read are all in use", desc.name, DescriptorHeaps::kMaxTextures);
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the {} views of textures and buffers are all in use", desc.name, DescriptorHeaps::kMaxViews);
 			return {};
 		}
 
@@ -858,7 +963,7 @@ namespace lattice::d3d12 {
 		texture.srv = _descriptors->addView(*texture.resource.Get());
 		if (texture.srv.ptr == 0)
 		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the {} textures shaders can read are all in use", desc.name, DescriptorHeaps::kMaxTextures);
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the {} views of textures and buffers are all in use", desc.name, DescriptorHeaps::kMaxViews);
 			return {};
 		}
 
@@ -950,7 +1055,9 @@ namespace lattice::d3d12 {
 		if (readback->fenceValue == 0 || _fence->GetCompletedValue() < readback->fenceValue)
 			return std::nullopt;
 
-		const std::size_t rowSize = static_cast<std::size_t>(readback->width) * rhi::bytesPerPixel(readback->format);
+		// Unknown: the bytes of a buffer, in one row.
+		const std::size_t pixelSize = readback->format == rhi::Format::Unknown ? 1 : rhi::bytesPerPixel(readback->format);
+		const std::size_t rowSize = readback->width * pixelSize;
 		const D3D12_RANGE readRange{ 0, static_cast<std::size_t>(readback->rowPitch) * (readback->height - 1) + rowSize };
 		void* mapped = nullptr;
 		const HRESULT hr = readback->resource->Map(0, &readRange, &mapped);
@@ -1003,7 +1110,7 @@ namespace lattice::d3d12 {
 			return cached.Get();
 
 		// Parameter i is a root CBV at register bi: setConstants(i, ...) fills it before a draw.
-		std::array<D3D12_ROOT_PARAMETER, rhi::kMaxConstantBufferSlots + 2> parameters{};
+		std::array<D3D12_ROOT_PARAMETER, rhi::kMaxConstantBufferSlots + 3> parameters{};
 		std::uint32_t count = 0;
 		for (; count < key.constants; ++count)
 		{
@@ -1013,12 +1120,15 @@ namespace lattice::d3d12 {
 			parameters[count].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 		}
 
-		// Then a table of textures from t0 and a table of samplers from s0: D3D12 does not mix them.
-		std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges{};
+		// Then a table from t0, one from s0 and one from u0, in the order PipelineBindings expects. D3D12
+		// does not mix samplers with the others.
+		std::array<D3D12_DESCRIPTOR_RANGE, 3> ranges{};
 		ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
 		ranges[0].NumDescriptors = key.textures;
 		ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
 		ranges[1].NumDescriptors = key.samplers;
+		ranges[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+		ranges[2].NumDescriptors = key.storage;
 		for (const D3D12_DESCRIPTOR_RANGE& range : ranges)
 		{
 			if (range.NumDescriptors == 0)
@@ -1033,7 +1143,8 @@ namespace lattice::d3d12 {
 		D3D12_ROOT_SIGNATURE_DESC rootDesc{};
 		rootDesc.NumParameters = count;
 		rootDesc.pParameters = count > 0 ? parameters.data() : nullptr;
-		rootDesc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
+		// A dispatch has no vertices.
+		rootDesc.Flags = key.isCompute ? D3D12_ROOT_SIGNATURE_FLAG_NONE : D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
 
 		Microsoft::WRL::ComPtr<ID3DBlob> blob;
 		Microsoft::WRL::ComPtr<ID3DBlob> errors;
@@ -1042,18 +1153,18 @@ namespace lattice::d3d12 {
 		{
 			// errors holds D3D12's explanation, as text, when it has one.
 			const std::string_view reason = errors ? std::string_view(static_cast<const char*>(errors->GetBufferPointer()), errors->GetBufferSize()) : std::string_view{};
-			LATTICE_LOG_ERROR(Renderer, "Could not serialize the root signature of {} constant buffers, {} textures and {} samplers (HRESULT 0x{:08X}) {}", key.constants, key.textures, key.samplers, static_cast<unsigned long>(hr), reason);
+			LATTICE_LOG_ERROR(Renderer, "Could not serialize the root signature of {} constant buffers, {} textures, {} samplers and {} storage slots (HRESULT 0x{:08X}) {}", key.constants, key.textures, key.samplers, key.storage, static_cast<unsigned long>(hr), reason);
 			return nullptr;
 		}
 
 		hr = _device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&cached));
 		if (FAILED(hr))
 		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create the root signature of {} constant buffers, {} textures and {} samplers (HRESULT 0x{:08X})", key.constants, key.textures, key.samplers, static_cast<unsigned long>(hr));
+			LATTICE_LOG_ERROR(Renderer, "Could not create the root signature of {} constant buffers, {} textures, {} samplers and {} storage slots (HRESULT 0x{:08X})", key.constants, key.textures, key.samplers, key.storage, static_cast<unsigned long>(hr));
 			return nullptr;
 		}
 
-		const std::wstring name = L"Lattice root signature, " + std::to_wstring(key.constants) + L" CBVs, " + std::to_wstring(key.textures) + L" textures, " + std::to_wstring(key.samplers) + L" samplers";
+		const std::wstring name = std::wstring(key.isCompute ? L"Lattice compute" : L"Lattice") + L" root signature, " + std::to_wstring(key.constants) + L" CBVs, " + std::to_wstring(key.textures) + L" textures, " + std::to_wstring(key.samplers) + L" samplers, " + std::to_wstring(key.storage) + L" UAVs";
 		cached->SetName(name.c_str());
 		return cached.Get();
 	}
@@ -1068,5 +1179,46 @@ namespace lattice::d3d12 {
 	Pipeline* Device::pipeline(rhi::PipelineHandle handle)
 	{
 		return _pipelines.get(handle);
+	}
+
+	rhi::ComputePipelineHandle Device::createComputePipeline(const rhi::ComputePipelineDesc& desc)
+	{
+		if (!desc.computeShader || desc.computeShader->stage != rhi::ShaderStage::Compute)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create compute pipeline \"{}\": it needs a compute shader", desc.name);
+			return {};
+		}
+
+		ComputePipeline pipeline;
+		const std::array shaders{ desc.computeShader };
+		if (!createBindings(shaders, desc.name, pipeline))
+			return {};
+
+		D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc{};
+		psoDesc.pRootSignature = pipeline.rootSignature.Get();
+		psoDesc.CS = { desc.computeShader->code.data(), desc.computeShader->code.size() };
+
+		const HRESULT hr = _device->CreateComputePipelineState(&psoDesc, IID_PPV_ARGS(&pipeline.pipelineState));
+		if (FAILED(hr))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create the pipeline state of compute pipeline \"{}\" (HRESULT 0x{:08X}); the D3D12 debug output tells why", desc.name, static_cast<unsigned long>(hr));
+			return {};
+		}
+
+		if (!desc.name.empty())
+			pipeline.pipelineState->SetName(toWide(desc.name).c_str());
+		return _computePipelines.add(std::move(pipeline));
+	}
+
+	void Device::destroy(rhi::ComputePipelineHandle pipeline)
+	{
+		// Same as for buffers: released once the GPU reaches the next signal.
+		if (!pipeline.isNull())
+			_pendingComputePipelines.push_back({ pipeline, _fenceValue + 1 });
+	}
+
+	ComputePipeline* Device::computePipeline(rhi::ComputePipelineHandle handle)
+	{
+		return _computePipelines.get(handle);
 	}
 }
