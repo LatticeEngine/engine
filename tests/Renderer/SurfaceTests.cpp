@@ -25,6 +25,7 @@
 #include "Renderer/Material.h"
 #include "Renderer/Mesh.h"
 #include "Renderer/Renderer.h"
+#include "Renderer/ShadowMaps.h"
 #include "Renderer/Shapes.h"
 #include "Renderer/SurfaceConstants.h"
 
@@ -205,12 +206,32 @@ namespace {
 			list->setConstants(lattice::renderer::kObjectSlot, object);
 			// A surface is only drawn where the first pass has put its depth (ADR-0023, section 3).
 			list->setPipeline(depthFirst);
-			list->drawIndexed(mesh.indexCount);
+			list->drawIndexed(mesh.indexCount, mesh.firstIndex, static_cast<std::int32_t>(mesh.firstVertex));
 			list->setRenderTarget(target, depth);
 			list->setPipeline(material.pipeline());
 			list->setConstants(lattice::renderer::kLocalLightsSlot, lattice::renderer::LocalLightsConstants{});	// none
+			// No shadows; the slots must be set all the same.
+			const std::uint32_t zeros[20]{};
+			lattice::rhi::BufferDesc empty;
+			empty.usage = lattice::rhi::BufferUsage::Storage;
+			empty.initialData = zeros;
+			empty.size = empty.stride = 4;
+			const lattice::rhi::BufferHandle table = device->createBuffer(empty);
+			empty.size = empty.stride = sizeof(lattice::renderer::ShadowMapConstants);
+			const lattice::rhi::BufferHandle maps = device->createBuffer(empty);
+			lattice::rhi::TextureDesc noPool;
+			noPool.usage = lattice::rhi::TextureUsage::Sampled;
+			noPool.format = Format::RGBA8Unorm;
+			noPool.width = noPool.height = 1;
+			const lattice::rhi::TextureLevel texel{ zeros };
+			noPool.levels = { &texel, 1 };
+			const TextureHandle pool = device->createTexture(noPool);
+			list->setTexture(lattice::renderer::kShadowPoolSlot, pool);
+			list->setBuffer(lattice::renderer::kShadowTableSlot, table);
+			list->setBuffer(lattice::renderer::kShadowMapsSlot, maps);
+			list->setBuffer(lattice::renderer::kShadowCountersSlot, table);
 			material.bind(*list);
-			list->drawIndexed(mesh.indexCount);
+			list->drawIndexed(mesh.indexCount, mesh.firstIndex, static_cast<std::int32_t>(mesh.firstVertex));
 			list->barrier(target, ResourceState::RenderTarget, ResourceState::CopySource);
 			const ReadbackHandle readback = list->readTexture(target);
 			list->end();
@@ -220,6 +241,9 @@ namespace {
 			device->destroy(target);
 			device->destroy(depth);
 			device->destroy(depthFirst);
+			device->destroy(table);
+			device->destroy(maps);
+			device->destroy(pool);
 			return readback.isNull() ? std::nullopt : device->takeReadback(readback);
 		}
 

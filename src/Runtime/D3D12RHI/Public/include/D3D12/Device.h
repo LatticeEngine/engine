@@ -112,10 +112,17 @@ namespace lattice::d3d12 {
 		[[nodiscard]] ID3D12CommandSignature& dispatchSignature() const noexcept;
 		[[nodiscard]] ID3D12CommandSignature& drawIndexedSignature() const noexcept;
 
+		/// The fence value that the next endFrame() or waitIdle() signals.
+		[[nodiscard]] std::uint64_t currentFrame() const override { return _fenceValue + 1; }
+		/// The last fence value both queues have reached: what this frame used can be released.
+		[[nodiscard]] std::uint64_t completedFrame() const override;
+
 		/// A buffer in video memory. The copy of desc.initialData is recorded by the uploader, and
 		/// sent before the next work of the GPU: the buffer can be drawn at once (ADR-0020, section
 		/// 1). A null handle on failure.
 		[[nodiscard]] rhi::BufferHandle createBuffer(const rhi::BufferDesc& desc) override;
+		/// Recorded by the uploader, as the first data of a buffer.
+		[[nodiscard]] bool writeBuffer(rhi::BufferHandle buffer, std::uint64_t offset, const void* data, std::uint64_t size) override;
 		/// Releases the buffer once the GPU is done with the frames that may use it.
 		void destroy(rhi::BufferHandle buffer) override;
 		/// The buffer of handle, or nullptr if the handle is null or stale.
@@ -230,8 +237,6 @@ namespace lattice::d3d12 {
 
 		// Blocks until both queues have finished the frame value: at once if the GPU is already there.
 		void waitForFence(std::uint64_t value);
-		// The last frame both queues have finished: what it used can be released.
-		[[nodiscard]] std::uint64_t completedFrame() const;
 		// Marks the end of the next frame, _fenceValue + 1, on both queues. False if one of them failed: the
 		// frame would never end.
 		bool signalFrame();

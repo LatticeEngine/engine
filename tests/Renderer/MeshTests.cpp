@@ -24,11 +24,13 @@
 #include "RHI/Readback.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
+#include "Renderer/GeometryBuffers.h"
 #include "Renderer/Mesh.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
+#include "../D3D12RHI/ReadBuffer.h"
 
-// ADR-0021, step 4: the meshes of the Renderer.
+// ADR-0021, step 4: the meshes of the Renderer; ADR-0024, step 1: the buffers they share.
 //
 //   MeshHandle cube = renderer.createMesh(makeCube(), "Cube");
 //   renderer.mesh(cube)      its buffers and its box, or nullptr
@@ -42,6 +44,7 @@ namespace {
 	using lattice::logging::Level;
 	using lattice::math::Vec3;
 	using lattice::math::Vec4;
+	using lattice::renderer::GeometryBuffers;
 	using lattice::renderer::Mesh;
 	using lattice::renderer::MeshData;
 	using lattice::renderer::MeshHandle;
@@ -57,6 +60,7 @@ namespace {
 	using lattice::rhi::ShaderBytecode;
 	using lattice::rhi::ShaderStage;
 	using lattice::rhi::TextureHandle;
+	using lattice::tests::readBuffer;
 
 	class CaptureSink : public lattice::logging::Sink {
 	public:
@@ -163,6 +167,17 @@ namespace {
 			expectError(what);
 		}
 
+		// The bytes of mesh on the GPU, which must be idle, are those of data.
+		void expectContents(const Mesh& mesh, const MeshData& data)
+		{
+			ASSERT_EQ(mesh.vertexCount, data.vertices.size());
+			ASSERT_EQ(mesh.indexCount, data.indices.size());
+			const std::vector<std::byte> vertices = readBuffer(device->nativeDevice(), *device->buffer(mesh.vertices)->resource.Get());
+			const std::vector<std::byte> indices = readBuffer(device->nativeDevice(), *device->buffer(mesh.indices)->resource.Get());
+			EXPECT_EQ(std::memcmp(vertices.data() + mesh.firstVertex * sizeof(Vertex), data.vertices.data(), data.vertices.size() * sizeof(Vertex)), 0);
+			EXPECT_EQ(std::memcmp(indices.data() + mesh.firstIndex * sizeof(std::uint32_t), data.indices.data(), data.indices.size() * sizeof(std::uint32_t)), 0);
+		}
+
 		std::vector<std::string> errors;
 		std::unique_ptr<lattice::d3d12::Device> device;
 		std::unique_ptr<lattice::rhi::CommandList> list;
@@ -185,13 +200,13 @@ TEST_F(D3D12Mesh, HasItsBuffersAndItsBox)
 	EXPECT_EQ(mesh->bounds.min, Vec3(-1.0f, -1.0f, -1.0f));
 	EXPECT_EQ(mesh->bounds.max, Vec3(1.0f, 1.0f, 1.0f));
 
+	EXPECT_EQ(mesh->vertexCount, 24u);
+
 	const lattice::d3d12::Buffer* vertices = device->buffer(mesh->vertices);
 	ASSERT_NE(vertices, nullptr);
-	EXPECT_EQ(vertices->size, 24u * 32u);
 	EXPECT_EQ(vertices->stride, 32u);
 	const lattice::d3d12::Buffer* indices = device->buffer(mesh->indices);
 	ASSERT_NE(indices, nullptr);
-	EXPECT_EQ(indices->size, 36u * 4u);
 	EXPECT_EQ(indices->stride, 4u);	// 32 bits
 }
 
@@ -254,32 +269,112 @@ TEST_F(D3D12Mesh, DestroyingTwiceIsAnError)
 	expectError("no longer exists");
 }
 
-// --- Release of the buffers ---
+// --- The shared buffers (ADR-0024, section 2) ---
 
-TEST_F(D3D12Mesh, DestroyReleasesItsBuffers)
+TEST_F(D3D12Mesh, MeshesShareTheirBuffers)
+{
+	const Mesh cube = *renderer->mesh(renderer->createMesh(makeCube()));
+	const Mesh plane = *renderer->mesh(renderer->createMesh(makePlane()));
+	EXPECT_EQ(plane.vertices, cube.vertices);
+	EXPECT_EQ(plane.indices, cube.indices);
+	EXPECT_EQ(plane.firstVertex, cube.firstVertex + 24u);
+	EXPECT_EQ(plane.firstIndex, cube.firstIndex + 36u);
+	device->waitIdle();
+	expectContents(cube, makeCube());
+	expectContents(plane, makePlane());
+}
+
+TEST_F(D3D12Mesh, APlaceIsUsedAgainOnlyOnceNoFrameReadsIt)
 {
 	const MeshHandle handle = renderer->createMesh(makeCube());
-	const Mesh mesh = *renderer->mesh(handle);
+	const Mesh first = *renderer->mesh(handle);
 	renderer->destroy(handle);
-	EXPECT_NE(device->buffer(mesh.vertices), nullptr);	// a frame in flight may still read it
+	const Mesh early = *renderer->mesh(renderer->createMesh(makeCube(2.0f)));
+	EXPECT_NE(early.firstVertex, first.firstVertex);	// a frame in flight may still read it
+	device->waitIdle();
+	const Mesh late = *renderer->mesh(renderer->createMesh(makeCube(3.0f)));
+	EXPECT_EQ(late.firstVertex, first.firstVertex);
+	EXPECT_EQ(late.firstIndex, first.firstIndex);
+	device->waitIdle();
+	expectContents(early, makeCube(2.0f));
+	expectContents(late, makeCube(3.0f));
+}
+
+TEST_F(D3D12Mesh, TheRendererReleasesTheSharedBuffers)
+{
+	const MeshHandle destroyed = renderer->createMesh(makeCube());
+	const Mesh mesh = *renderer->mesh(renderer->createMesh(makePlane()));
+	renderer->destroy(destroyed);
+	renderer.reset();
 	device->waitIdle();
 	EXPECT_EQ(device->buffer(mesh.vertices), nullptr);
 	EXPECT_EQ(device->buffer(mesh.indices), nullptr);
 }
 
-TEST_F(D3D12Mesh, TheRendererReleasesTheMeshesLeft)
+TEST_F(D3D12Mesh, ABlockIsAddedWhenTheOthersAreFull)
 {
-	std::vector<Mesh> meshes;
-	const MeshHandle destroyed = renderer->createMesh(makeCube());
-	for (int i = 0; i < 3; ++i)
-		meshes.push_back(*renderer->mesh(renderer->createMesh(makePlane())));
-	renderer->destroy(destroyed);	// not released twice
-	renderer.reset();
+	GeometryBuffers geometry(*device, { 50, 100 });	// two cubes: 48 vertices, 72 indices
+	std::array<Mesh, 3> meshes;
+	for (std::size_t i = 0; i < meshes.size(); ++i)
+		ASSERT_TRUE(geometry.add(makeCube(static_cast<float>(i + 1)), "Cube", meshes[i]));
+	EXPECT_EQ(geometry.blockCount(), 2u);
+	EXPECT_EQ(meshes[1].vertices, meshes[0].vertices);
+	EXPECT_NE(meshes[2].vertices, meshes[0].vertices);
+
+	// The room left in the first block is still used: 2 vertices are not enough, whatever the indices.
+	Mesh plane;
+	ASSERT_TRUE(geometry.add(makePlane(), "Plane", plane));
+	EXPECT_EQ(plane.vertices, meshes[2].vertices);
+
+	// A block without meshes stays, for the next ones.
+	geometry.remove(meshes[0]);
+	geometry.remove(meshes[1]);
+	EXPECT_EQ(geometry.blockCount(), 2u);
 	device->waitIdle();
-	for (const Mesh& mesh : meshes) {
-		EXPECT_EQ(device->buffer(mesh.vertices), nullptr);
-		EXPECT_EQ(device->buffer(mesh.indices), nullptr);
-	}
+	expectContents(meshes[2], makeCube(3.0f));
+	Mesh again;
+	ASSERT_TRUE(geometry.add(makeCube(), "Cube", again));
+	EXPECT_EQ(again.vertices, meshes[0].vertices);
+	EXPECT_EQ(again.firstVertex, 0u);
+	device->waitIdle();
+	expectContents(again, makeCube());
+}
+
+TEST_F(D3D12Mesh, ABlockThatLacksIndicesGivesItsVerticesBack)
+{
+	GeometryBuffers geometry(*device, { 100, 40 });	// vertices for four cubes, indices for one
+	Mesh first;
+	Mesh second;
+	ASSERT_TRUE(geometry.add(makeCube(), "Cube", first));
+	ASSERT_TRUE(geometry.add(makeCube(), "Cube", second));
+	EXPECT_NE(second.vertices, first.vertices);
+
+	MeshData triangle;
+	triangle.vertices.resize(76);	// all the vertices left in the first block
+	triangle.indices = { 0, 1, 2 };
+	Mesh third;
+	ASSERT_TRUE(geometry.add(triangle, "Triangle", third));
+	EXPECT_EQ(third.vertices, first.vertices);
+	EXPECT_EQ(geometry.blockCount(), 2u);
+}
+
+TEST_F(D3D12Mesh, AMeshLargerThanABlockHasItsOwn)
+{
+	GeometryBuffers geometry(*device, { 50, 100 });
+	Mesh cube;
+	Mesh sphere;
+	ASSERT_TRUE(geometry.add(makeCube(), "Cube", cube));
+	ASSERT_TRUE(geometry.add(makeSphere(), "Sphere", sphere));
+	EXPECT_EQ(geometry.blockCount(), 2u);
+	device->waitIdle();
+	expectContents(sphere, makeSphere());
+
+	geometry.remove(sphere);
+	EXPECT_EQ(geometry.blockCount(), 1u);
+	EXPECT_NE(device->buffer(sphere.vertices), nullptr);	// a frame in flight may still read it
+	device->waitIdle();
+	EXPECT_EQ(device->buffer(sphere.vertices), nullptr);
+	EXPECT_NE(device->buffer(cube.vertices), nullptr);
 }
 
 // --- Drawn ---
@@ -311,6 +406,7 @@ TEST_F(D3D12Mesh, ASphereIsDrawnFromOutside)
 	targetDesc.width = kSize;
 	targetDesc.height = kSize;
 	const TextureHandle target = device->createTexture(targetDesc);
+	ASSERT_FALSE(renderer->createMesh(makeCube(), "Before").isNull());	// so that the sphere does not start at 0
 	const Mesh mesh = *renderer->mesh(renderer->createMesh(makeSphere(1.0f, 64, 32), "Sphere"));
 
 	device->beginFrame();
@@ -322,7 +418,7 @@ TEST_F(D3D12Mesh, ASphereIsDrawnFromOutside)
 	list->setPipeline(pipeline);
 	list->setVertexBuffer(mesh.vertices);
 	list->setIndexBuffer(mesh.indices);
-	list->drawIndexed(mesh.indexCount);
+	list->drawIndexed(mesh.indexCount, mesh.firstIndex, static_cast<std::int32_t>(mesh.firstVertex));
 	list->barrier(target, ResourceState::RenderTarget, ResourceState::CopySource);
 	const ReadbackHandle readback = list->readTexture(target);
 	list->end();

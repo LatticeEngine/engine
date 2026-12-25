@@ -181,12 +181,13 @@ namespace
 		float _distance = 6.5f;
 	};
 
-	// Shows the frames and the fixed steps per second in the title of the window, and the anti-aliasing.
+	// Shows the frames and the fixed steps per second in the title of the window, the anti-aliasing and the shadows.
 	class TitleStats final : public Component
 	{
 	public:
-		// window and camera must outlive the component.
-		TitleStats(lattice::platform::Window& window, const Camera& camera) : _window(&window), _camera(&camera) {}
+		// They must all outlive the component.
+		TitleStats(lattice::platform::Window& window, const Camera& camera, const lattice::renderer::Renderer& renderer)
+			: _window(&window), _camera(&camera), _renderer(&renderer) {}
 
 		void fixedUpdate(float /*fixedDeltaTime*/) override { ++_steps; }
 
@@ -198,7 +199,11 @@ namespace
 				return;
 			const std::string antiAliasing = _camera->antiAliasing() == AntiAliasing::None ? "no anti-aliasing"
 				: std::format("scene at {:.0f} %, sharpness {}", _camera->renderScale() * 100.0f, _camera->sharpness());
-			_window->setTitle(std::format("Lattice Sandbox | {:.0f} FPS | {:.0f} fixed steps/s | {}", _frames / _elapsed, _steps / _elapsed, antiAliasing));
+			const lattice::renderer::RenderStats& stats = _renderer->stats();
+			std::string shadows = stats.shadowPages == 0 ? "no shadows" : std::format("{} shadow pages", stats.shadowPages);
+			if (stats.shadowCoarser > 0)	// the pool is too small
+				shadows += std::format(", {} levels coarser", stats.shadowCoarser);
+			_window->setTitle(std::format("Lattice Sandbox | {:.0f} FPS | {:.0f} fixed steps/s | {} | {}", _frames / _elapsed, _steps / _elapsed, antiAliasing, shadows));
 			_frames = 0;
 			_steps = 0;
 			_elapsed = 0.0f;
@@ -207,6 +212,7 @@ namespace
 	private:
 		lattice::platform::Window* _window;
 		const Camera* _camera;
+		const lattice::renderer::Renderer* _renderer;
 		int _frames = 0;
 		int _steps = 0;
 		float _elapsed = 0.0f;
@@ -229,7 +235,7 @@ namespace
 			}
 
 			makeCamera();
-			_camera->node().addComponent<TitleStats>(window(), *_camera);
+			_camera->node().addComponent<TitleStats>(window(), *_camera, renderer());
 			makeObjects(crateImage, tileNormals);
 			makeLights();
 		}
@@ -259,6 +265,7 @@ namespace
 			case Key::Num5: toggleAntiAliasing(); break;
 			case Key::Num6: changeScale(); break;
 			case Key::Num7: toggleSharpness(); break;
+			case Key::Num8: toggleShadows(); break;
 			default: break;
 			}
 		}
@@ -301,7 +308,7 @@ namespace
 			crate.addComponent<Spin>(12.0f);
 
 			// Two rows of spheres, from polished on the left to matte on the right: plastic, then gold.
-			_sphere = renderer().createMesh(lattice::renderer::makeSphere(0.4f, 64, 32), "Sphere");
+			_sphere = renderer().createMesh(lattice::renderer::makeSphere(0.4f, 32, 16), "Sphere");
 			constexpr int kCount = 5;
 			for (int i = 0; i < kCount; ++i)
 			{
@@ -338,7 +345,7 @@ namespace
 				material->set("emissive", warm * 8000.0f);
 			Node& glow = scene().createNode("glow", bulb);
 			glow.addComponent<Transform>().setScale(Vec3(0.125f, 0.125f, 0.125f));
-			glow.addComponent<MeshRenderer>(_sphere, glass);
+			glow.addComponent<MeshRenderer>(_sphere, glass).setCastsShadows(false);	// the light is inside
 
 			// A torch on the left, which sweeps over the spheres.
 			Node& torch = scene().createNode("torch");
@@ -418,7 +425,18 @@ namespace
 				_camera->setSharpness(_camera->sharpness() == 0.0f ? 0.3f : 0.0f);
 		}
 
+		// Those of the three lights together, even of one that is off.
+		void toggleShadows()
+		{
+			_hasShadows = !_hasShadows;
+			for (const std::string_view name : { "sun", "bulb", "torch" })
+				if (Node* node = scene().root().findChild(name))
+					if (Light* light = node->getComponent<Light>())
+						light->setCastsShadows(_hasShadows);
+		}
+
 		Camera* _camera = nullptr;	// belongs to the scene
+		bool _hasShadows = true;
 		MeshHandle _cube;
 		MeshHandle _sphere;
 		std::vector<MaterialHandle> _texturedMaterials;

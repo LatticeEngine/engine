@@ -62,6 +62,7 @@ namespace lattice::d3d12 {
 			{
 			case rhi::DepthCompare::Greater:	return D3D12_COMPARISON_FUNC_GREATER;
 			case rhi::DepthCompare::Equal:		return D3D12_COMPARISON_FUNC_EQUAL;
+			case rhi::DepthCompare::Always:		return D3D12_COMPARISON_FUNC_ALWAYS;
 			}
 			return D3D12_COMPARISON_FUNC_GREATER;
 		}
@@ -568,6 +569,35 @@ namespace lattice::d3d12 {
 		if (removed != nullptr && removed->uav.ptr != 0)
 			_descriptors->removeView(removed->uav);
 		_buffers.remove(handle);
+	}
+
+	bool Device::writeBuffer(rhi::BufferHandle handle, std::uint64_t offset, const void* data, std::uint64_t size)
+	{
+		const Buffer* target = buffer(handle);
+		if (target == nullptr)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Write into a null or destroyed buffer (slot {}, generation {})", handle.index, handle.generation);
+			return false;
+		}
+		if (target->usage == rhi::BufferUsage::Storage)
+		{
+			LATTICE_LOG_ERROR(Renderer, "writeBuffer into a storage buffer (slot {}): use CommandList::updateBuffer", handle.index);
+			return false;
+		}
+		if (size == 0)
+			return true;
+		// Without an addition, which could go past the largest number and come back to 0.
+		if (size > target->size || offset > target->size - size)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Write of {} bytes at {} in a buffer of {} bytes (slot {})", size, offset, target->size, handle.index);
+			return false;
+		}
+		if (!_uploader->upload(*target->resource.Get(), data, size, offset))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not write {} bytes into a buffer (slot {})", size, handle.index);
+			return false;
+		}
+		return true;
 	}
 
 	void Device::destroy(rhi::BufferHandle buffer)

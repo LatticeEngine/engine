@@ -53,6 +53,8 @@ namespace lattice::geometry {
 		[[nodiscard]] int nodeCount() const noexcept { return _nodeCount; }
 		/// Size of the node vector: live and free nodes together.
 		[[nodiscard]] int nodeCapacity() const noexcept { return static_cast<int>(_nodes.size()); }
+		/// A box around all the objects, with their margins; an empty box if there are none.
+		[[nodiscard]] AABB bounds() const noexcept { return _root == NULL_PROXY ? AABB() : _nodes[static_cast<std::size_t>(_root)].box; }
 		/// How much each box is grown on every side.
 		[[nodiscard]] float margin() const noexcept { return _margin; }
 

@@ -36,6 +36,18 @@ namespace lattice::renderer {
 		_outerAngle = outer;
 	}
 
+	void Light::setSourceRadius(float radius) noexcept
+	{
+		LATTICE_ASSERT(std::isfinite(radius) && radius >= 0.0f, Renderer, "Light: the radius of the source must be finite and not negative");
+		_sourceRadius = radius;
+	}
+
+	void Light::setSourceAngle(float angle) noexcept
+	{
+		LATTICE_ASSERT(angle >= 0.0f && angle < std::numbers::pi_v<float> / 2.0f, Renderer, "Light: the angle of the source must satisfy 0 <= angle < pi / 2");
+		_sourceAngle = angle;
+	}
+
 	math::Vec3 Light::direction(float alpha) const
 	{
 		const scene::Transform* transform = node().transform();

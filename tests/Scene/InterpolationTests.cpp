@@ -102,6 +102,21 @@ TEST_F(SceneInterpolation, AStoppedObjectReachesItsPlace)
 	expectNear(drawnAt(transform, 0.7f), Vec3(1.0f, 0.0f, 0.0f));
 }
 
+TEST_F(SceneInterpolation, AnObjectAtRestKeepsTheSameMatrixToTheLastBit)
+{
+	// The shadows that do not change are kept (ADR-0024, section 7): blending two equal rotations would round differently.
+	Transform& transform = scene.createNode("still").addComponent<Transform>(Vec3(0.1f, 0.2f, 0.3f));
+	transform.setRotation(Quat::fromEuler(0.3f, 1.1f, 0.7f));
+	transform.setInterpolated(true);
+	for (int i = 0; i < 3; ++i)
+		scene.fixedUpdate(0.02f);
+	for (int i = 0; i <= 100; ++i) {
+		const float alpha = static_cast<float>(i) / 100.0f;
+		EXPECT_EQ(transform.renderMatrix(alpha), transform.renderMatrix(0.0f));
+		EXPECT_EQ(transform.renderRotation(alpha), transform.renderRotation(0.0f));
+	}
+}
+
 TEST_F(SceneInterpolation, RotationsTakeTheShortestWayAndKeepTheSize)
 {
 	Transform& transform = makeMoving(Vec3(0.0f, 0.0f, 0.0f));

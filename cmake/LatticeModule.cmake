@@ -219,12 +219,16 @@ function(lattice_add_surfaces target)
     _lattice_executable_dir(${target} binaryDir executableDir)
 
     # The shaders of the engine: the vertex shader of the surfaces, the two of the tone
-    # mapping, the one that measures the brightness of the image, and those of the temporal anti-aliasing.
+    # mapping, the one that measures the brightness of the image, those of the temporal anti-aliasing and
+    # those of the shadows.
     set(outputs "")
     set(sources "${engineDir}/SurfaceBefore.hlsli" "${engineDir}/SurfaceAfter.hlsli"
-        "${engineDir}/Lighting.hlsli")
+        "${engineDir}/Lighting.hlsli" "${engineDir}/ShadowMaps.hlsli" "${engineDir}/ShadowObjects.hlsli"
+        "${engineDir}/ShadowGiving.hlsli" "${engineDir}/LatticeShadows.hlsli")
     foreach(stem IN ITEMS LatticeSurface.vs LatticeFullScreen.vs LatticeToneMapping.ps LatticeHistogram.cs
-            LatticeMotion.vs LatticeMotion.ps LatticeDepthCopy.ps LatticeTemporal.cs)
+            LatticeMotion.vs LatticeMotion.ps LatticeDepthCopy.ps LatticeTemporal.cs
+            LatticeShadowAsk.cs LatticeShadowKeep.cs LatticeShadowCoarsen.cs LatticeShadowForget.cs LatticeShadowClaim.cs LatticeShadowSort.cs
+            LatticeShadowGive.cs LatticeShadowChoose.cs LatticeShadowClear.vs LatticeShadow.vs)
         string(REGEX MATCH "[^.]+$" stage ${stem})
         set(source "${engineDir}/${stem}.hlsl")
         _lattice_add_shader_command(${target} STEM ${stem} STAGE ${stage}

@@ -25,7 +25,7 @@ namespace lattice::renderer {
 	/// (ADR-0007). Its scale is ignored.
 	///
 	/// While its node is active, it is known by the Renderer of its scene (Scene::addSystem), if there
-	/// is one. Lights cast no shadows yet.
+	/// is one.
 	class Light final : public scene::Component {
 	public:
 		/// Added with it if the node has none.
@@ -82,6 +82,28 @@ namespace lattice::renderer {
 		/// @pre `0 <= inner <= outer`, and `0 < outer < pi / 2`.
 		void setAngles(float inner, float outer) noexcept;
 
+		/// Whether the objects stop this light; true by default. Without it, the light goes through them, and costs
+		/// less. An object around a point light, such as the glass of a bulb, must not cast shadows itself: see
+		/// MeshRenderer::setCastsShadows.
+		///
+		/// About 85 point lights, or 512 spots, can have shadows in the same image: the weakest lose theirs, with a
+		/// warning in the log.
+		[[nodiscard]] bool castsShadows() const noexcept { return _castsShadows; }
+		void setCastsShadows(bool castsShadows) noexcept { _castsShadows = castsShadows; }
+
+		/// The radius of a point light or of a spot, in metres; 0.03 by default, a bulb. The larger it is, the softer the
+		/// edges of its shadows, and more so far from the object that casts them. It does not change its brightness. 0
+		/// gives hard edges, and costs less.
+		[[nodiscard]] float sourceRadius() const noexcept { return _sourceRadius; }
+		/// @pre Finite, and not negative.
+		void setSourceRadius(float radius) noexcept;
+		/// The same for a directional light: how wide it is in the sky, from one side to the other, in radians. 0.53
+		/// degree by default, the sun. What is more than 100 metres away from the point in the shadow makes edges as
+		/// soft as at 100 metres.
+		[[nodiscard]] float sourceAngle() const noexcept { return _sourceAngle; }
+		/// @pre `0 <= angle < pi / 2`.
+		void setSourceAngle(float angle) noexcept;
+
 		/// @}
 
 		/// Where it shines, of length 1: the +Z axis of its node. No meaning for a point light.
@@ -105,6 +127,9 @@ namespace lattice::renderer {
 		float _range = 10.0f;
 		float _innerAngle = math::toRadians(20.0f);
 		float _outerAngle = math::toRadians(30.0f);
+		bool _castsShadows = true;
+		float _sourceRadius = 0.03f;
+		float _sourceAngle = math::toRadians(0.53f);
 		Renderer* _renderer = nullptr;	// the one that knows it; null while disabled
 	};
 

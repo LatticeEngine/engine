@@ -13,7 +13,7 @@ namespace lattice::d3d12 {
 	{
 	}
 
-	bool Uploader::upload(ID3D12Resource& buffer, const void* data, std::uint64_t size)
+	bool Uploader::upload(ID3D12Resource& buffer, const void* data, std::uint64_t size, std::uint64_t offset)
 	{
 		std::byte* mapped = nullptr;
 		Microsoft::WRL::ComPtr<ID3D12Resource> staging = createStaging(size, mapped);
@@ -23,7 +23,7 @@ namespace lattice::d3d12 {
 
 		// No barrier: a buffer in the COMMON state can be copied to, and goes back to COMMON once the
 		// list has run. It can then be read as vertices or indices the same way.
-		_list->CopyBufferRegion(&buffer, 0, staging.Get(), 0, size);
+		_list->CopyBufferRegion(&buffer, offset, staging.Get(), 0, size);
 		_current->staging.push_back(std::move(staging));
 		return true;
 	}

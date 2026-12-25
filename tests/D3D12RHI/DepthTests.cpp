@@ -429,6 +429,18 @@ TEST_F(D3D12Depth, EqualOnlyKeepsTheSameDepth)
 	EXPECT_TRUE(errors.empty());
 }
 
+TEST_F(D3D12Depth, AlwaysReplacesTheDepth)
+{
+	const PipelineHandle pipeline = device->createPipeline(depthDesc());
+	PipelineDesc desc = depthDesc();
+	desc.depthCompare = lattice::rhi::DepthCompare::Always;
+	const PipelineHandle always = device->createPipeline(desc);
+	EXPECT_EQ(pixels([&] { drawSquare(pipeline, kNear); }, [&] { drawSquare(always, kFar); }), wholeSquare());	// even behind
+	// The far depth is now the one there: what is near is drawn again.
+	EXPECT_EQ(pixels([&] { drawSquare(pipeline, kNear); drawSquare(always, kFar); }, [&] { drawSquare(pipeline, kNear); }), wholeSquare());
+	EXPECT_TRUE(errors.empty());
+}
+
 TEST_F(D3D12Depth, APassCanOnlyWriteDepth)
 {
 	PipelineDesc desc = depthDesc();

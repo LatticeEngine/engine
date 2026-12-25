@@ -4,6 +4,7 @@
 // It writes to a 16-bit float target: colours can be above 1. Light is multiplied by the exposure
 // before it is written, or the sun would exceed the largest value of the target (section 9).
 #include "Lighting.hlsli"
+#include "LatticeShadows.hlsli"
 
 float4 main(LatticeInterpolants interpolants) : SV_Target
 {
@@ -17,8 +18,18 @@ float4 main(LatticeInterpolants interpolants) : SV_Target
 
     float3 color = result.emissive * latticeExposure + latticeAmbient(shading, result.occlusion);
     for (uint i = 0; i < latticeDirectionalLightCount; ++i)
-        color += latticeLight(shading, latticeDirectionalLights[i].toLight, latticeDirectionalLights[i].illuminance);
+    {
+        const LatticeDirectionalLight light = latticeDirectionalLights[i];
+        const float lit = latticeSunShadow(light, input.worldPosition, input.normal, interpolants.position.xy);
+        if (lit > 0.0)
+            color += latticeLight(shading, light.toLight, light.illuminance * lit);
+    }
     for (uint j = 0; j < latticeLocalLightCount; ++j)
-        color += latticePointOrSpot(shading, latticeLocalLights[j], input.worldPosition);
+    {
+        const LatticeLocalLight light = latticeLocalLights[j];
+        const float3 received = latticePointOrSpot(shading, light, input.worldPosition);
+        if (any(received > 0.0))    // beyond its range or its cone, there is no shadow to read
+            color += received * latticeLocalShadow(light, input.worldPosition, input.normal, interpolants.position.xy);
+    }
     return float4(color, 1.0);
 }

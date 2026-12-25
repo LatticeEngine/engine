@@ -39,7 +39,8 @@ namespace lattice::rhi {
 	/// Which pixels the depth test keeps.
 	enum class DepthCompare : std::uint8_t {
 		Greater = 0,	///< the ones closer than what is already drawn: with reversed-Z, a greater depth is closer
-		Equal = 1		///< the ones at exactly the same depth: to draw again what a first pass has kept (ADR-0023, section 3)
+		Equal = 1,		///< the ones at exactly the same depth: to draw again what a first pass has kept (ADR-0023, section 3)
+		Always = 2		///< all of them: to write a depth whatever is there, as when a part of a target is cleared (ADR-0024, section 4)
 	};
 
 	/// Everything needed to create a pipeline. The blend state is fixed for now (no

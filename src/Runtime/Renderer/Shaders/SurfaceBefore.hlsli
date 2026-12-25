@@ -12,9 +12,11 @@
 struct LatticeDirectionalLight
 {
     float3 toLight;       // of length 1
-    float  padding0;
+    uint   firstShadowMap;   // its first map, in LatticeShadowMaps
     float3 illuminance;   // on a surface facing it, in lux, times the exposure
-    float  padding1;
+    uint   shadowMapCount;   // 0: it has no shadows
+    float  sourceSize;    // its radius seen from 1 metre: 0 gives hard shadows
+    float3 padding;
 };
 
 // Once per frame.
@@ -26,12 +28,15 @@ cbuffer LatticeFrame : register(b0)
     float3   latticeAmbientSky;      // in lux, times the exposure
     uint     latticeDirectionalLightCount;
     float3   latticeAmbientGround;   // in lux, times the exposure
-    float    latticePadding;
+    float    latticePixelSize;       // the size of a pixel, in metres, 1 metre in front of the camera
     LatticeDirectionalLight latticeDirectionalLights[4];
     // Without the jitter of the temporal anti-aliasing, which latticeViewProjection has (ADR-0023):
     // where a point is in this image, and where it was in the previous one.
     float4x4 latticeStillViewProjection;
     float4x4 latticePreviousViewProjection;
+    float    latticeShadowDistance;  // from the camera: no shadow of a directional light beyond
+    uint     latticeShadowSamples;   // for each soft edge
+    uint     latticeShadowTurn;      // changes the samples from an image to the next
 };
 
 // Once per object.
@@ -62,6 +67,10 @@ struct LatticeLocalLight
     float  coneScale;     // with coneOffset, 1 inside the inner cone and 0 outside the outer one
     float3 toLight;       // against the direction of a spot, of length 1
     float  coneOffset;
+    uint   firstShadowMap;  // its first map, in LatticeShadowMaps
+    uint   shadowMapCount;  // 0: it has no shadows; 1 for a spot, 6 for a point light
+    float  sourceRadius;    // in metres: 0 gives hard shadows
+    uint   padding;
 };
 
 // Once per object: the lights that give it the most light.

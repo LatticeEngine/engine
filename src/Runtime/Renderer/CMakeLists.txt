@@ -4,16 +4,28 @@ lattice_add_module(Renderer
     SOURCES
         Private/source/Renderer/Camera.cpp
         Private/source/Renderer/Exposure.cpp
+        Private/source/Renderer/GeometryBuffers.cpp
         Private/source/Renderer/Light.cpp
         Private/source/Renderer/Material.cpp
         Private/source/Renderer/Mesh.cpp
         Private/source/Renderer/MeshRenderer.cpp
+        Private/source/Renderer/RangeAllocator.cpp
         Private/source/Renderer/Renderer.cpp
+        Private/source/Renderer/ShadowChanges.cpp
+        Private/source/Renderer/ShadowMaps.cpp
+        Private/source/Renderer/ShadowPages.cpp
+        Private/source/Renderer/ShadowPool.cpp
         Private/source/Renderer/Shapes.cpp
         Private/source/Renderer/Surface.cpp
         Private/source/Renderer/Temporal.cpp
     HEADERS
         Private/include/Renderer/Exposure.h
+        Private/include/Renderer/GeometryBuffers.h
+        Private/include/Renderer/RangeAllocator.h
+        Private/include/Renderer/ShadowChanges.h
+        Private/include/Renderer/ShadowMaps.h
+        Private/include/Renderer/ShadowPages.h
+        Private/include/Renderer/ShadowPool.h
         Private/include/Renderer/Surface.h
         Private/include/Renderer/SurfaceConstants.h
         Private/include/Renderer/Temporal.h
