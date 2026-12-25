@@ -10,6 +10,7 @@
 #include <array>
 #include <map>
 #include <optional>
+#include <span>
 #include <vector>
 
 // DirectX includes
@@ -116,6 +117,13 @@ namespace lattice::d3d12 {
 		/// The pipeline of handle, or nullptr if the handle is null or stale.
 		[[nodiscard]] Pipeline* pipeline(rhi::PipelineHandle handle);
 
+		/// A compute pipeline state, with a root signature from the same cache as the others.
+		[[nodiscard]] rhi::ComputePipelineHandle createComputePipeline(const rhi::ComputePipelineDesc& desc) override;
+		/// Releases the compute pipeline once the GPU is done with the frames that may use it.
+		void destroy(rhi::ComputePipelineHandle pipeline) override;
+		/// The compute pipeline of handle, or nullptr if the handle is null or stale.
+		[[nodiscard]] ComputePipeline* computePipeline(rhi::ComputePipelineHandle handle);
+
 		/// A texture in video memory. A depth target gets its view (ADR-0019, section 2): it is created
 		/// ready to be written as depth, and stays in that state. The levels of a sampled texture are
 		/// copied by the uploader, like the data of a buffer (ADR-0020, section 2). A render target gets
@@ -172,6 +180,8 @@ namespace lattice::d3d12 {
 			std::uint32_t constants;
 			std::uint32_t textures;
 			std::uint32_t samplers;
+			std::uint32_t storage;
+			bool isCompute;		// compute pipelines have their own (ADR-0022, section 4)
 			auto operator<=>(const RootSignatureKey&) const = default;
 		};
 		// The tier for slotsUsed slots of one kind (highest slot + 1): rounded up to 0, 1, 2, 4, 8 or 16.
@@ -180,10 +190,18 @@ namespace lattice::d3d12 {
 		// after logging why.
 		ID3D12RootSignature* rootSignature(const RootSignatureKey& key);
 
+		// Fills bindings, its root signature included, from what the shaders of a pipeline use: a vertex
+		// and a pixel shader, or a compute shader. False, after an error in the log, for a slot past the last
+		// one, a slot two shaders read differently, or a u register outside a compute shader.
+		bool createBindings(std::span<const rhi::ShaderBytecode* const> shaders, std::string_view name, PipelineBindings& bindings);
+
 		// The three usages of createTexture(), which has checked the size.
 		rhi::TextureHandle createDepthTarget(const rhi::TextureDesc& desc);
 		rhi::TextureHandle createSampledTexture(const rhi::TextureDesc& desc);
 		rhi::TextureHandle createRenderTarget(const rhi::TextureDesc& desc);
+
+		// Removes a buffer from the pool, which releases its resource, and frees its views if it has some.
+		void removeBuffer(rhi::BufferHandle handle);
 
 		// Sends the copies recorded by the uploader, if any. Before each submit(), so that the draws
 		// find their data, and before each signal: a resource destroyed since then is released once
@@ -211,6 +229,7 @@ namespace lattice::d3d12 {
 		// Destroyed, not yet released.
 		std::vector<Pending<rhi::BufferTag>> _pendingBuffers;
 		std::vector<Pending<rhi::PipelineTag>> _pendingPipelines;
+		std::vector<Pending<rhi::ComputePipelineTag>> _pendingComputePipelines;
 		std::vector<Pending<rhi::TextureTag>> _pendingTextures;
 		std::vector<Pending<rhi::ReadbackTag>> _pendingReadbacks;
 
@@ -231,6 +250,7 @@ namespace lattice::d3d12 {
 		rhi::Pool<rhi::TextureTag, Texture> _textures;
 		rhi::Pool<rhi::BufferTag, Buffer> _buffers;
 		rhi::Pool<rhi::PipelineTag, Pipeline> _pipelines;
+		rhi::Pool<rhi::ComputePipelineTag, ComputePipeline> _computePipelines;
 		rhi::Pool<rhi::ReadbackTag, Readback> _readbacks;
 		rhi::Pool<rhi::SamplerTag, Sampler> _samplers;
 		std::vector<rhi::SamplerHandle> _samplerHandles;	// all of them, for createSampler() to search

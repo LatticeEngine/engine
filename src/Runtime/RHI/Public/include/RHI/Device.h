@@ -74,6 +74,13 @@ namespace lattice::rhi {
 		/// buffers. A null handle is ignored.
 		virtual void destroy(PipelineHandle pipeline) = 0;
 
+		/// Creates a compute pipeline: a compute shader, compiled once by the driver (ADR-0022,
+		/// section 1). A null handle if it fails; the reason is in the log.
+		[[nodiscard]] virtual ComputePipelineHandle createComputePipeline(const ComputePipelineDesc& desc) = 0;
+		/// Destroys a compute pipeline, once the GPU is done with the frames that may use it, as for
+		/// buffers. A null handle is ignored.
+		virtual void destroy(ComputePipelineHandle pipeline) = 0;
+
 		/// Creates a texture: a depth target (ADR-0019, section 2), or an image the shaders read, with
 		/// a copy of desc.levels (ADR-0020, section 2). A null handle if it fails; the reason is in
 		/// the log.
@@ -89,7 +96,7 @@ namespace lattice::rhi {
 		/// reason is in the log.
 		[[nodiscard]] virtual SamplerHandle createSampler(const SamplerDesc& desc) = 0;
 
-		/// The pixels asked for with CommandList::readTexture, once the GPU has copied them; nothing
+		/// The pixels asked for with CommandList::readTexture, or the bytes with readBuffer, once the GPU has copied them; nothing
 		/// before that. It never blocks: ask again at the next frame, or call waitIdle() first. Giving
 		/// the pixels releases readback, whose handle is no longer valid (ADR-0020, section 5).
 		[[nodiscard]] virtual std::optional<ReadbackData> takeReadback(ReadbackHandle readback) = 0;

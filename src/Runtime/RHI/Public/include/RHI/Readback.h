@@ -2,7 +2,8 @@
 
 /// @file
 /// Reading pixels back: the copy of a texture the GPU makes for the CPU, asked for with
-/// CommandList::readTexture and collected with Device::takeReadback (ADR-0020, section 5).
+/// CommandList::readTexture and collected with Device::takeReadback (ADR-0020, section 5). The same for
+/// the bytes of a buffer, with CommandList::readBuffer (ADR-0022, section 2).
 
 #include <cstddef>
 #include <cstdint>
@@ -11,7 +12,8 @@
 #include "RHI/Format.h"
 
 namespace lattice::rhi {
-	/// The pixels of one level of a texture, copied to memory the CPU owns.
+	/// The pixels of one level of a texture, copied to memory the CPU owns. Or the bytes of a buffer: format
+	/// is then Unknown, width the number of bytes and height 1.
 	struct ReadbackData {
 		Format format{ Format::Unknown };	///< of one pixel: the format of the texture
 		std::uint32_t width{ 0 };			///< in pixels

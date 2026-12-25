@@ -1,6 +1,8 @@
 #include "D3D12/CommandList.h"
 
+#include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -29,8 +31,37 @@ namespace lattice::d3d12 {
 			case rhi::ResourceState::DepthWrite:	return D3D12_RESOURCE_STATE_DEPTH_WRITE;
 			case rhi::ResourceState::CopySource:	return D3D12_RESOURCE_STATE_COPY_SOURCE;
 			case rhi::ResourceState::ShaderRead:	return D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
+			case rhi::ResourceState::ShaderWrite:	return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 			}
 			return D3D12_RESOURCE_STATE_COMMON;
+		}
+
+		// A buffer of size bytes the GPU copies into and the CPU reads. Null on failure, after an error
+		// in the log.
+		Microsoft::WRL::ComPtr<ID3D12Resource> createReadbackBuffer(ID3D12Device& device, std::uint64_t size)
+		{
+			// Readback heap: the GPU writes it, the CPU reads it.
+			D3D12_HEAP_PROPERTIES heap{};
+			heap.Type = D3D12_HEAP_TYPE_READBACK;
+
+			D3D12_RESOURCE_DESC desc{};
+			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+			desc.Width = size;
+			desc.Height = 1;
+			desc.DepthOrArraySize = 1;
+			desc.MipLevels = 1;
+			desc.Format = DXGI_FORMAT_UNKNOWN;
+			desc.SampleDesc.Count = 1;
+			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+			Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+			const HRESULT hr = device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buffer));
+			if (FAILED(hr))
+			{
+				LATTICE_LOG_ERROR(Renderer, "Could not create a readback buffer of {} bytes (HRESULT 0x{:08X})", size, static_cast<unsigned long>(hr));
+				return nullptr;
+			}
+			return buffer;
 		}
 	}
 
@@ -86,18 +117,15 @@ namespace lattice::d3d12 {
 		// A reset list has nothing bound, and the last frame's constants are in pages the
 		// allocator may already give to this frame.
 		_constants = {};
-		_rootSignature = nullptr;
-		_hasPipeline = false;
-		_pipelineSlots = 0;
-		_pipelineSizes = {};
 		_textures = {};
+		_buffers = {};
 		_samplers = {};
-		_texturesChanged = true;
-		_samplersChanged = true;
-		_textureSlots = 0;
-		_samplerSlots = 0;
-		_texturesRead = 0;
-		_samplersRead = 0;
+		_storageBuffers = {};
+		_draws = {};
+		_dispatches = { .isCompute = true };
+		_drawState.Reset();
+		_dispatchState.Reset();
+		_state = nullptr;
 		_indexCount = 0;
 		_readbacks.clear();
 		_targetFormat = rhi::Format::Unknown;
@@ -134,6 +162,38 @@ namespace lattice::d3d12 {
 		barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
 		barrier.Transition.StateBefore = toD3D12(before);
 		barrier.Transition.StateAfter = toD3D12(after);
+		_list->ResourceBarrier(1, &barrier);
+	}
+
+	void CommandList::barrier(rhi::BufferHandle handle, rhi::ResourceState before, rhi::ResourceState after)
+	{
+		const Buffer* buffer = _device->buffer(handle);
+		if (buffer == nullptr)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Barrier on a null or destroyed buffer (slot {}, generation {})", handle.index, handle.generation);
+			return;
+		}
+		if (buffer->usage != rhi::BufferUsage::Storage)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Barrier on a buffer that is not a storage buffer (slot {})", handle.index);
+			return;
+		}
+
+		D3D12_RESOURCE_BARRIER barrier{};
+		if (before == rhi::ResourceState::ShaderWrite && after == rhi::ResourceState::ShaderWrite)
+		{
+			// Same state: only waits until the writes are done. A transition to the same state is an error.
+			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+			barrier.UAV.pResource = buffer->resource.Get();
+		}
+		else
+		{
+			barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+			barrier.Transition.pResource = buffer->resource.Get();
+			barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+			barrier.Transition.StateBefore = toD3D12(before);
+			barrier.Transition.StateAfter = toD3D12(after);
+		}
 		_list->ResourceBarrier(1, &barrier);
 	}
 
@@ -237,39 +297,10 @@ namespace lattice::d3d12 {
 			return;
 		}
 
-		// The root signature is set apart from the pipeline state: the constants bound to the list
-		// stay bound across pipelines that share it. Another one forgets them: bind them again.
-		if (pipeline->rootSignature.Get() != _rootSignature)
-		{
-			_rootSignature = pipeline->rootSignature.Get();
-			_list->SetGraphicsRootSignature(_rootSignature);
-			for (std::uint32_t slot = 0; slot < pipeline->constantSlots; ++slot)
-			{
-				if (_constants[slot].gpu != 0)
-					_list->SetGraphicsRootConstantBufferView(slot, _constants[slot].gpu);
-			}
-			_texturesChanged = true;
-			_samplersChanged = true;
-		}
-
-		// A table only holds the slots its pipeline reads: one that reads others needs its own.
-		if (pipeline->texturesRead != _texturesRead)
-			_texturesChanged = true;
-		if (pipeline->samplersRead != _samplersRead)
-			_samplersChanged = true;
-		_textureSlots = pipeline->textureSlots;
-		_samplerSlots = pipeline->samplerSlots;
-		_texturesRead = pipeline->texturesRead;
-		_samplersRead = pipeline->samplersRead;
-		_textureParameter = pipeline->textureParameter();
-		_samplerParameter = pipeline->samplerParameter();
-
-		_hasPipeline = true;
-		_pipelineSlots = pipeline->constantSlots;
-		_pipelineSizes = pipeline->constantSizes;
+		setBindings(_draws, *pipeline);
 		_pipelineTargetFormat = pipeline->renderTargetFormat;
 		_pipelineDepthFormat = pipeline->depthFormat;
-		_list->SetPipelineState(pipeline->pipelineState.Get());
+		_drawState = pipeline->pipelineState;
 		_list->IASetPrimitiveTopology(pipeline->topology);
 	}
 
@@ -294,9 +325,12 @@ namespace lattice::d3d12 {
 		std::memcpy(allocation->cpu, data, size);
 		_constants[slot] = { allocation->gpu, size };
 
-		// Bound now if the root signature set has this slot; else by the next setPipeline.
-		if (slot < _pipelineSlots)
-			_list->SetGraphicsRootConstantBufferView(slot, allocation->gpu);
+		// Bound now if the root signature set has this slot; else by the next setPipeline or
+		// setComputePipeline.
+		if (slot < _draws.bindings.constantSlots)
+			setRootConstants(_draws, slot, allocation->gpu);
+		if (slot < _dispatches.bindings.constantSlots)
+			setRootConstants(_dispatches, slot, allocation->gpu);
 	}
 
 	void CommandList::setTexture(std::uint32_t slot, rhi::TextureHandle handle)
@@ -316,7 +350,51 @@ namespace lattice::d3d12 {
 		if (_textures[slot] == handle)
 			return;
 		_textures[slot] = handle;
-		_texturesChanged = true;
+		_buffers[slot] = {};
+		_draws.texturesChanged = true;
+		_dispatches.texturesChanged = true;
+	}
+
+	void CommandList::setBuffer(std::uint32_t slot, rhi::BufferHandle handle)
+	{
+		if (slot >= rhi::kMaxTextureSlots)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Set of a buffer at slot t{}: the last slot is t{}", slot, rhi::kMaxTextureSlots - 1);
+			return;
+		}
+		const Buffer* buffer = _device->buffer(handle);
+		if (buffer == nullptr || buffer->usage != rhi::BufferUsage::Storage)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Set at slot t{} of a buffer that is {}", slot, buffer == nullptr ? "null or destroyed" : "not a storage buffer");
+			return;
+		}
+
+		if (_buffers[slot] == handle)
+			return;
+		_buffers[slot] = handle;
+		_textures[slot] = {};
+		_draws.texturesChanged = true;
+		_dispatches.texturesChanged = true;
+	}
+
+	void CommandList::setStorageBuffer(std::uint32_t slot, rhi::BufferHandle handle)
+	{
+		if (slot >= rhi::kMaxStorageSlots)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Set of a buffer at slot u{}: the last slot is u{}", slot, rhi::kMaxStorageSlots - 1);
+			return;
+		}
+		const Buffer* buffer = _device->buffer(handle);
+		if (buffer == nullptr || buffer->usage != rhi::BufferUsage::Storage)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Set at slot u{} of a buffer that is {}", slot, buffer == nullptr ? "null or destroyed" : "not a storage buffer");
+			return;
+		}
+
+		if (_storageBuffers[slot] == handle)
+			return;
+		_storageBuffers[slot] = handle;
+		_dispatches.storageChanged = true;
 	}
 
 	void CommandList::setSampler(std::uint32_t slot, rhi::SamplerHandle handle)
@@ -335,7 +413,8 @@ namespace lattice::d3d12 {
 		if (_samplers[slot] == handle)
 			return;
 		_samplers[slot] = handle;
-		_samplersChanged = true;
+		_draws.samplersChanged = true;
+		_dispatches.samplersChanged = true;
 	}
 
 	void CommandList::setVertexBuffer(rhi::BufferHandle handle)
@@ -388,7 +467,7 @@ namespace lattice::d3d12 {
 
 	bool CommandList::canDraw() const
 	{
-		if (!_hasPipeline)
+		if (!_draws.hasPipeline)
 		{
 			LATTICE_LOG_ERROR(Renderer, "Draw skipped: no pipeline is set");
 			return false;
@@ -410,40 +489,112 @@ namespace lattice::d3d12 {
 			return false;
 		}
 
+		return canUse(_draws);
+	}
+
+	void CommandList::setBindings(Stage& stage, const PipelineBindings& bindings)
+	{
+		// The root signature is set apart from the pipeline state: the constants bound to the list
+		// stay bound across pipelines that share it. Another one forgets them: bind them again.
+		if (bindings.rootSignature != stage.bindings.rootSignature)
+		{
+			if (stage.isCompute)
+				_list->SetComputeRootSignature(bindings.rootSignature.Get());
+			else
+				_list->SetGraphicsRootSignature(bindings.rootSignature.Get());
+			for (std::uint32_t slot = 0; slot < bindings.constantSlots; ++slot)
+			{
+				if (_constants[slot].gpu != 0)
+					setRootConstants(stage, slot, _constants[slot].gpu);
+			}
+			stage.texturesChanged = true;
+			stage.samplersChanged = true;
+			stage.storageChanged = true;
+		}
+
+		// A table only holds the slots its pipeline uses: one that uses others needs its own.
+		if (bindings.texturesRead != stage.bindings.texturesRead || bindings.buffersRead != stage.bindings.buffersRead)
+			stage.texturesChanged = true;
+		if (bindings.samplersRead != stage.bindings.samplersRead)
+			stage.samplersChanged = true;
+		if (bindings.storageBuffersUsed != stage.bindings.storageBuffersUsed)
+			stage.storageChanged = true;
+
+		stage.bindings = bindings;
+		stage.hasPipeline = true;
+	}
+
+	bool CommandList::canUse(const Stage& stage) const
+	{
+		const PipelineBindings& bindings = stage.bindings;
+		const char* const what = stage.isCompute ? "Dispatch" : "Draw";
+
 		// An unset root CBV makes the GPU read an invalid address: check every slot the shaders read.
 		for (std::uint32_t slot = 0; slot < rhi::kMaxConstantBufferSlots; ++slot)
 		{
-			const std::uint32_t needed = _pipelineSizes[slot];
+			const std::uint32_t needed = bindings.constantSizes[slot];
 			if (needed == 0)
 				continue;
 			if (_constants[slot].gpu == 0)
 			{
-				LATTICE_LOG_ERROR(Renderer, "Draw skipped: the pipeline reads b{}, and no setConstants set it", slot);
+				LATTICE_LOG_ERROR(Renderer, "{} skipped: the pipeline reads b{}, and no setConstants set it", what, slot);
 				return false;
 			}
 			if (_constants[slot].size < needed)
 			{
-				LATTICE_LOG_ERROR(Renderer, "Draw skipped: the pipeline reads {} bytes at b{}, setConstants set only {}", needed, slot, _constants[slot].size);
+				LATTICE_LOG_ERROR(Renderer, "{} skipped: the pipeline reads {} bytes at b{}, setConstants set only {}", what, needed, slot, _constants[slot].size);
 				return false;
 			}
 		}
 
-		// Each round clears the lowest bit left: one round per slot read.
-		for (std::uint32_t left = _texturesRead; left != 0; left &= left - 1)
+		// Each round clears the lowest bit left: one round per slot used.
+		for (std::uint32_t left = bindings.texturesRead; left != 0; left &= left - 1)
 		{
 			const int slot = std::countr_zero(left);
 			if (_device->texture(_textures[slot]) == nullptr)
 			{
-				LATTICE_LOG_ERROR(Renderer, "Draw skipped: the pipeline reads t{}, and {}", slot, _textures[slot].isNull() ? "no setTexture set it" : "its texture is destroyed");
+				LATTICE_LOG_ERROR(Renderer, "{} skipped: the pipeline reads t{}, and {}", what, slot, _textures[slot].isNull() ? "no setTexture set it" : "its texture is destroyed");
 				return false;
 			}
 		}
-		for (std::uint32_t left = _samplersRead; left != 0; left &= left - 1)
+
+		// The buffers of a mask, at the registers of a letter, with the bytes of an element in the shader.
+		const auto hasBuffers = [&](std::uint32_t used, char letter, const char* setter, std::span<const rhi::BufferHandle> buffers, std::span<const std::uint32_t> strides) {
+			for (std::uint32_t left = used; left != 0; left &= left - 1)
+			{
+				const int slot = std::countr_zero(left);
+				const Buffer* buffer = _device->buffer(buffers[slot]);
+				if (buffer == nullptr)
+				{
+					LATTICE_LOG_ERROR(Renderer, "{} skipped: the pipeline uses {}{}, and {}{}", what, letter, slot,
+						buffers[slot].isNull() ? "its buffer was not set with " : "its buffer is destroyed", buffers[slot].isNull() ? setter : "");
+					return false;
+				}
+				// The GPU would use the stride of the buffer, and the shader read the wrong bytes.
+				if (buffer->stride != strides[slot])
+				{
+					LATTICE_LOG_ERROR(Renderer, "{} skipped: the elements of {}{} are {} bytes in the shader, and {} in the buffer", what, letter, slot, strides[slot], buffer->stride);
+					return false;
+				}
+			}
+			return true;
+		};
+		if (!hasBuffers(bindings.buffersRead, 't', "setBuffer", _buffers, bindings.bufferStrides)
+			|| !hasBuffers(bindings.storageBuffersUsed, 'u', "setStorageBuffer", _storageBuffers, bindings.storageStrides))
+			return false;
+
+		if (bindings.storageTexturesUsed != 0)
+		{
+			LATTICE_LOG_ERROR(Renderer, "{} skipped: the pipeline writes a texture at u{}, which the engine cannot set yet (ADR-0022, step 3)", what, std::countr_zero(bindings.storageTexturesUsed));
+			return false;
+		}
+
+		for (std::uint32_t left = bindings.samplersRead; left != 0; left &= left - 1)
 		{
 			const int slot = std::countr_zero(left);
 			if (_samplers[slot].isNull())
 			{
-				LATTICE_LOG_ERROR(Renderer, "Draw skipped: the pipeline reads s{}, and no setSampler set it", slot);
+				LATTICE_LOG_ERROR(Renderer, "{} skipped: the pipeline reads s{}, and no setSampler set it", what, slot);
 				return false;
 			}
 		}
@@ -451,50 +602,134 @@ namespace lattice::d3d12 {
 		return true;
 	}
 
-	bool CommandList::bindTables()
+	bool CommandList::bindTables(Stage& stage)
 	{
-		if (_texturesChanged && _textureSlots > 0)
+		const PipelineBindings& bindings = stage.bindings;
+		if (stage.texturesChanged && bindings.textureSlots > 0)
 		{
 			// A slot no shader reads keeps ptr 0: a null view.
 			std::array<D3D12_CPU_DESCRIPTOR_HANDLE, rhi::kMaxTextureSlots> views{};
-			for (std::uint32_t left = _texturesRead; left != 0; left &= left - 1)
+			for (std::uint32_t left = bindings.texturesRead; left != 0; left &= left - 1)
 			{
 				const int slot = std::countr_zero(left);
 				views[slot] = _device->texture(_textures[slot])->srv;
 			}
+			for (std::uint32_t left = bindings.buffersRead; left != 0; left &= left - 1)
+			{
+				const int slot = std::countr_zero(left);
+				views[slot] = _device->buffer(_buffers[slot])->srv;
+			}
 
-			const std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> table = _device->descriptors().textureTable(std::span(views).first(_textureSlots));
+			const std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> table = _device->descriptors().textureTable(std::span(views).first(bindings.textureSlots));
 			if (!table)
 				return false;
-			_list->SetGraphicsRootDescriptorTable(_textureParameter, *table);
-			_texturesChanged = false;
+			setRootTable(stage, bindings.textureParameter(), *table);
+			stage.texturesChanged = false;
 		}
 
-		if (_samplersChanged && _samplerSlots > 0)
+		if (stage.samplersChanged && bindings.samplerSlots > 0)
 		{
 			// There is no null sampler: a slot no shader reads gets the first one read.
 			std::array<Sampler, rhi::kMaxSamplerSlots> samplers{};
-			samplers.fill(*_device->sampler(_samplers[std::countr_zero(_samplersRead)]));
-			for (std::uint32_t left = _samplersRead; left != 0; left &= left - 1)
+			samplers.fill(*_device->sampler(_samplers[std::countr_zero(bindings.samplersRead)]));
+			for (std::uint32_t left = bindings.samplersRead; left != 0; left &= left - 1)
 			{
 				const int slot = std::countr_zero(left);
 				samplers[slot] = *_device->sampler(_samplers[slot]);
 			}
 
-			const std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> table = _device->descriptors().samplerTable(std::span(samplers).first(_samplerSlots));
+			const std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> table = _device->descriptors().samplerTable(std::span(samplers).first(bindings.samplerSlots));
 			if (!table)
 				return false;
-			_list->SetGraphicsRootDescriptorTable(_samplerParameter, *table);
-			_samplersChanged = false;
+			setRootTable(stage, bindings.samplerParameter(), *table);
+			stage.samplersChanged = false;
+		}
+
+		if (stage.storageChanged && bindings.storageSlots > 0)
+		{
+			std::array<D3D12_CPU_DESCRIPTOR_HANDLE, rhi::kMaxStorageSlots> views{};
+			for (std::uint32_t left = bindings.storageBuffersUsed; left != 0; left &= left - 1)
+			{
+				const int slot = std::countr_zero(left);
+				views[slot] = _device->buffer(_storageBuffers[slot])->uav;
+			}
+
+			const std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> table = _device->descriptors().storageTable(std::span(views).first(bindings.storageSlots));
+			if (!table)
+				return false;
+			setRootTable(stage, bindings.storageParameter(), *table);
+			stage.storageChanged = false;
 		}
 		return true;
 	}
 
-	void CommandList::draw(std::uint32_t vertexCount, std::uint32_t firstVertex)
+	void CommandList::setRootConstants(const Stage& stage, std::uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS gpu)
 	{
-		if (!canDraw() || !bindTables())
+		if (stage.isCompute)
+			_list->SetComputeRootConstantBufferView(slot, gpu);
+		else
+			_list->SetGraphicsRootConstantBufferView(slot, gpu);
+	}
+
+	void CommandList::setRootTable(const Stage& stage, std::uint32_t parameter, D3D12_GPU_DESCRIPTOR_HANDLE table)
+	{
+		if (stage.isCompute)
+			_list->SetComputeRootDescriptorTable(parameter, table);
+		else
+			_list->SetGraphicsRootDescriptorTable(parameter, table);
+	}
+
+	void CommandList::setComputePipeline(rhi::ComputePipelineHandle handle)
+	{
+		const ComputePipeline* pipeline = _device->computePipeline(handle);
+		if (pipeline == nullptr)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Set of a null or destroyed compute pipeline (slot {}, generation {})", handle.index, handle.generation);
+			return;
+		}
+
+		setBindings(_dispatches, *pipeline);
+		_dispatchState = pipeline->pipelineState;
+	}
+
+	void CommandList::dispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z)
+	{
+		if (!_dispatches.hasPipeline)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Dispatch skipped: no compute pipeline is set");
+			return;
+		}
+		if (x > rhi::kMaxDispatchGroups || y > rhi::kMaxDispatchGroups || z > rhi::kMaxDispatchGroups)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Dispatch skipped: {} x {} x {} groups, the most is {} in each direction", x, y, z, rhi::kMaxDispatchGroups);
+			return;
+		}
+		if (!canUse(_dispatches))
+			return;
+		// No work is not a mistake: a list computed by the engine may be empty. The debug layer warns about it.
+		if (x == 0 || y == 0 || z == 0)
+			return;
+		if (!bindTables(_dispatches))
 			return;
 
+		setState(_dispatchState.Get());
+		_list->Dispatch(x, y, z);
+	}
+
+	void CommandList::setState(ID3D12PipelineState* state)
+	{
+		if (state == _state)
+			return;
+		_state = state;
+		_list->SetPipelineState(state);
+	}
+
+	void CommandList::draw(std::uint32_t vertexCount, std::uint32_t firstVertex)
+	{
+		if (!canDraw() || !bindTables(_draws))
+			return;
+
+		setState(_drawState.Get());
 		// One instance: the vertices are drawn once.
 		_list->DrawInstanced(vertexCount, 1, firstVertex, 0);
 	}
@@ -517,9 +752,10 @@ namespace lattice::d3d12 {
 			return;
 		}
 
-		if (!bindTables())
+		if (!bindTables(_draws))
 			return;
 
+		setState(_drawState.Get());
 		// One instance; baseVertex is added to every index read.
 		_list->DrawIndexedInstanced(indexCount, 1, firstIndex, baseVertex, 0);
 	}
@@ -550,27 +786,10 @@ namespace lattice::d3d12 {
 		UINT64 size = 0;
 		_device->nativeDevice().GetCopyableFootprints(&textureDesc, level, 1, 0, &footprint, nullptr, nullptr, &size);
 
-		// Readback heap: the GPU writes it, the CPU reads it.
-		D3D12_HEAP_PROPERTIES heap{};
-		heap.Type = D3D12_HEAP_TYPE_READBACK;
-
-		D3D12_RESOURCE_DESC bufferDesc{};
-		bufferDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-		bufferDesc.Width = size;
-		bufferDesc.Height = 1;
-		bufferDesc.DepthOrArraySize = 1;
-		bufferDesc.MipLevels = 1;
-		bufferDesc.Format = DXGI_FORMAT_UNKNOWN;
-		bufferDesc.SampleDesc.Count = 1;
-		bufferDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
 		Readback readback;
-		const HRESULT hr = _device->nativeDevice().CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &bufferDesc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback.resource));
-		if (FAILED(hr))
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create a readback buffer of {} bytes (HRESULT 0x{:08X})", size, static_cast<unsigned long>(hr));
+		readback.resource = createReadbackBuffer(_device->nativeDevice(), size);
+		if (!readback.resource)
 			return {};
-		}
 
 		// From a texture, found by its level, to a buffer, described by the footprint.
 		D3D12_TEXTURE_COPY_LOCATION source{};
@@ -605,6 +824,87 @@ namespace lattice::d3d12 {
 		readback.width = footprint.Footprint.Width;
 		readback.height = footprint.Footprint.Height;
 		readback.rowPitch = footprint.Footprint.RowPitch;
+		const rhi::ReadbackHandle added = _device->addReadback(std::move(readback));
+		_readbacks.push_back(added);
+		return added;
+	}
+
+	const Buffer* CommandList::storageBuffer(rhi::BufferHandle handle, std::uint32_t offset, std::uint32_t size, const char* verb) const
+	{
+		const Buffer* buffer = _device->buffer(handle);
+		if (buffer == nullptr)
+		{
+			LATTICE_LOG_ERROR(Renderer, "{} of a null or destroyed buffer (slot {}, generation {})", verb, handle.index, handle.generation);
+			return nullptr;
+		}
+		if (buffer->usage != rhi::BufferUsage::Storage)
+		{
+			LATTICE_LOG_ERROR(Renderer, "{} of a buffer that is not a storage buffer (slot {})", verb, handle.index);
+			return nullptr;
+		}
+		// In 64 bits: the sum of two large 32-bit numbers would wrap around and pass the check.
+		if (size == 0 || static_cast<std::uint64_t>(offset) + size > buffer->size)
+		{
+			LATTICE_LOG_ERROR(Renderer, "{} of {} bytes at byte {} of a buffer of {} bytes (slot {})", verb, size, offset, buffer->size, handle.index);
+			return nullptr;
+		}
+		return buffer;
+	}
+
+	void CommandList::updateBuffer(rhi::BufferHandle handle, std::uint32_t offset, const void* data, std::uint32_t size)
+	{
+		const Buffer* buffer = storageBuffer(handle, offset, size, "Update");
+		if (buffer == nullptr)
+			return;
+		if (data == nullptr)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Update of a buffer from a null pointer (slot {})", handle.index);
+			return;
+		}
+
+		// Piece by piece: the allocator gives at most kMaxAllocation bytes at once.
+		const std::byte* source = static_cast<const std::byte*>(data);
+		std::uint32_t copied = 0;
+		while (copied < size)
+		{
+			const std::uint32_t piece = std::min(size - copied, ConstantAllocator::kMaxAllocation);
+			const std::optional<ConstantAllocator::Allocation> memory = _device->constants().allocate(piece);
+			if (!memory)
+				break;	// it logged why
+			std::memcpy(memory->cpu, source + copied, piece);
+			// The first copy takes the buffer from COMMON to COPY_DEST by itself: D3D12 does it for buffers.
+			_list->CopyBufferRegion(buffer->resource.Get(), static_cast<UINT64>(offset) + copied, memory->resource, memory->offset, piece);
+			copied += piece;
+		}
+		if (copied == 0)
+			return;
+
+		// Back to COMMON, the only state D3D12 leaves by itself: the next use needs no barrier.
+		D3D12_RESOURCE_BARRIER barrier{};
+		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+		barrier.Transition.pResource = buffer->resource.Get();
+		barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+		barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+		_list->ResourceBarrier(1, &barrier);
+	}
+
+	rhi::ReadbackHandle CommandList::readBuffer(rhi::BufferHandle handle, std::uint32_t offset, std::uint32_t size)
+	{
+		const Buffer* buffer = storageBuffer(handle, offset, size, "Read");
+		if (buffer == nullptr)
+			return {};
+
+		Readback readback;
+		readback.resource = createReadbackBuffer(_device->nativeDevice(), size);
+		if (!readback.resource)
+			return {};
+		_list->CopyBufferRegion(readback.resource.Get(), 0, buffer->resource.Get(), offset, size);
+
+		// One row of size bytes.
+		readback.width = size;
+		readback.height = 1;
+		readback.rowPitch = size;
 		const rhi::ReadbackHandle added = _device->addReadback(std::move(readback));
 		_readbacks.push_back(added);
 		return added;
