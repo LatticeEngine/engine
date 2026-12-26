@@ -25,13 +25,20 @@
 #include "RHI/Readback.h"
 #include "RHI/Sampler.h"
 #include "RHI/Texture.h"
+#include "Renderer/Atmosphere.h"
+#include "Renderer/AtmosphereImages.h"
 #include "Renderer/Camera.h"
+#include "Renderer/DepthPyramid.h"
 #include "Renderer/Exposure.h"
 #include "Renderer/GeometryBuffers.h"
+#include "Renderer/ImagePyramid.h"
 #include "Renderer/MeshRenderer.h"
 #include "Renderer/ShadowChanges.h"
 #include "Renderer/ShadowPages.h"
 #include "Renderer/ShadowPool.h"
+#include "Renderer/Sky.h"
+#include "Renderer/SkyConstants.h"
+#include "Renderer/SkyLight.h"
 #include "Renderer/Surface.h"
 #include "Renderer/SurfaceConstants.h"
 #include "Renderer/Temporal.h"
@@ -174,13 +181,15 @@ namespace lattice::renderer {
 	Renderer::~Renderer()
 	{
 		// They would still call it when they are disabled.
-		LATTICE_ASSERT(_objects.empty() && _cameras.empty() && _lights.empty(), Renderer, "The scene must be destroyed before its Renderer");
+		LATTICE_ASSERT(_objects.empty() && _cameras.empty() && _lights.empty() && _skies.empty(), Renderer, "The scene must be destroyed before its Renderer");
 		for (const std::unique_ptr<Surface>& surface : _surfaces)
 			_device.destroy(surface->pipeline);
 		_device.destroy(_motionPipeline);
 		_device.destroy(_toneMapping);
 		_device.destroy(_depthCopy);
 		_device.destroy(_temporalPipeline);
+		_device.destroy(_skyPipeline);
+		_device.destroy(_skyMotionPipeline);
 		_device.destroy(_histogramPipeline);
 		_device.destroy(_histogram);
 		for (const Measure& measure : _measures)
@@ -190,6 +199,7 @@ namespace lattice::renderer {
 			_device.destroy(history);
 		_device.destroy(_noShadowTable);
 		_device.destroy(_noShadowMaps);
+		_device.destroy(_noSkyCube);
 		_device.destroy(_whiteTexture);	// the samplers belong to the device
 	}
 
@@ -353,12 +363,36 @@ namespace lattice::renderer {
 		if (!createEmpty(_noShadowTable, sizeof(std::uint32_t), "No shadow table") || !createEmpty(_noShadowMaps, sizeof(ShadowMapConstants), "No shadow maps"))
 			return false;
 
+		if (_noSkyCube.isNull()) {
+			rhi::TextureDesc desc;
+			desc.usage = rhi::TextureUsage::Storage;
+			desc.format = rhi::Format::RGBA16Float;
+			desc.width = 1;
+			desc.height = 1;
+			desc.isCube = true;
+			desc.name = "No sky";
+			_noSkyCube = _device.createTexture(desc);
+			if (_noSkyCube.isNull())
+				return false;
+		}
+
 		if (_defaultSampler.isNull()) {
 			rhi::SamplerDesc desc;	// linear and repeated
 			desc.maxAnisotropy = 8;
 			_defaultSampler = _device.createSampler(desc);
 		}
-		return !_defaultSampler.isNull();
+		return !_defaultSampler.isNull() && createSkySampler();
+	}
+
+	bool Renderer::createSkySampler()
+	{
+		if (_skySampler.isNull()) {
+			rhi::SamplerDesc desc;
+			desc.addressU = rhi::AddressMode::Clamp;
+			desc.addressV = rhi::AddressMode::Clamp;
+			_skySampler = _device.createSampler(desc);
+		}
+		return !_skySampler.isNull();
 	}
 
 	// ---- Objects -------------------------------------------------------------------------------
@@ -390,6 +424,16 @@ namespace lattice::renderer {
 	void Renderer::remove(Light& light)
 	{
 		std::erase(_lights, &light);
+	}
+
+	void Renderer::add(Sky& sky)
+	{
+		_skies.push_back(&sky);
+	}
+
+	void Renderer::remove(Sky& sky)
+	{
+		std::erase(_skies, &sky);
 	}
 
 	void Renderer::add(MeshRenderer& object)
@@ -664,7 +708,7 @@ namespace lattice::renderer {
 		return !_histogramFailed;
 	}
 
-	void Renderer::measureScene(rhi::CommandList& commandList, const Camera& camera)
+	void Renderer::measureScene(rhi::CommandList& commandList, const Camera& camera, bool hasSky)
 	{
 		if (!createHistogram())
 			return;
@@ -673,7 +717,7 @@ namespace lattice::renderer {
 		constants.width = _sceneWidth;
 		constants.height = _sceneHeight;
 		constants.exposure = camera.exposureFactor();
-		constants.hasDepth = 1;
+		constants.hasDepth = hasSky ? 0 : 1;	// 0: every pixel counts
 
 		constexpr Histogram kEmpty{};
 		commandList.updateBuffer(_histogram, 0, kEmpty.data(), sizeof(kEmpty));
@@ -727,6 +771,48 @@ namespace lattice::renderer {
 		LATTICE_ASSERT(std::isfinite(settings.distance) && settings.distance > 0.0f, Renderer, "ShadowSettings: the distance must be finite and above 0");
 		LATTICE_ASSERT(settings.samples >= 1 && settings.samples <= 64, Renderer, "ShadowSettings: samples must be from 1 to 64");
 		_shadowSettings = settings;
+	}
+
+	void Renderer::setReflectionSettings(const ReflectionSettings& settings) noexcept
+	{
+		LATTICE_ASSERT(settings.maxRoughness >= 0.0f && settings.maxRoughness <= 1.0f, Renderer, "ReflectionSettings: maxRoughness must be from 0 to 1");
+		LATTICE_ASSERT(settings.steps >= 1 && settings.steps <= 256, Renderer, "ReflectionSettings: steps must be from 1 to 256");
+		_reflectionSettings = settings;
+	}
+
+	bool Renderer::prepareReflections(const RenderTargets& targets)
+	{
+		if (!_reflectionSettings.screen) {
+			// Their memory is given back.
+			_depthPyramid.reset();
+			_imagePyramid.reset();
+			return false;
+		}
+		if (_reflectionsFailed)
+			return false;
+		if (_depthPyramid == nullptr)
+			_depthPyramid = DepthPyramid::create(_device);
+		if (_imagePyramid == nullptr)
+			_imagePyramid = ImagePyramid::create(_device);
+		if (_skyLight == nullptr)
+			_skyLight = SkyLight::create(_device);	// for its table
+		_reflectionsFailed = _depthPyramid == nullptr || _imagePyramid == nullptr || _skyLight == nullptr;
+		if (_reflectionsFailed) {
+			LATTICE_LOG_ERROR(Renderer, "The screen reflections do not work: only the sky is reflected");
+			return false;
+		}
+		const bool hasDepth = _depthPyramid->resize(_sceneWidth, _sceneHeight);
+		return _imagePyramid->resize(targets.width, targets.height) && hasDepth;
+	}
+
+	rhi::TextureHandle Renderer::depthPyramid() const noexcept
+	{
+		return _depthPyramid != nullptr ? _depthPyramid->texture() : rhi::TextureHandle{};
+	}
+
+	rhi::TextureHandle Renderer::imagePyramid() const noexcept
+	{
+		return _imagePyramid != nullptr ? _imagePyramid->texture() : rhi::TextureHandle{};
 	}
 
 	bool Renderer::prepareShadows()
@@ -838,7 +924,7 @@ namespace lattice::renderer {
 		}
 	}
 
-	bool Renderer::updateShadows(rhi::CommandList& commandList, FrameConstants& frame, const math::Mat4& projection, float alpha, bool isTemporal)
+	bool Renderer::updateShadows(rhi::CommandList& commandList, FrameConstants& frame, float alpha, bool isTemporal)
 	{
 		_clipmaps.clear();
 		if (_draws.empty())
@@ -854,7 +940,6 @@ namespace lattice::renderer {
 			return false;
 		collectCasters(alpha);
 
-		frame.pixelSize = 2.0f / (projection[1][1] * static_cast<float>(_sceneHeight));
 		frame.shadowDistance = _shadowSettings.distance;
 		frame.shadowSamples = _shadowSettings.samples;
 		frame.shadowTurn = isTemporal ? static_cast<std::uint32_t>(_frameNumber % 64) : 0;
@@ -930,12 +1015,21 @@ namespace lattice::renderer {
 		FrameConstants frame;
 		frame.exposure = exposure;
 		const float aspect = static_cast<float>(targets.width) / static_cast<float>(targets.height);
-		prepareObjects(frame, *camera, aspect, alpha, jitter, isNext);
+		const Sky* sky = findSky();
+		SkyConstants skyConstants;
+		prepareObjects(frame, sky, skyConstants, *camera, aspect, alpha, jitter, isNext);
+		const math::Mat4 projection = camera->projectionMatrix(aspect);
+		frame.pixelSize = 2.0f / (projection[1][1] * static_cast<float>(_sceneHeight));
 		_previousCamera = camera;
 		_previousVersion = camera->_historyVersion;
 		_previousViewProjection = frame.stillViewProjection;
+		if (sky != nullptr) {
+			aimSky(skyConstants, frame, *camera, aspect, alpha, jitter);
+			const bool isNewView = 0 < _atmosphere->update(commandList, { sky->groundColor(), sky->haze(), skyConstants.toSun.y, skyConstants.height });
+			_skyLight->update(commandList, _atmosphere->view(), isNewView, skyConstants.toSun, skyConstants.height);
+		}
 
-		// 1. The depth and the motion of the objects.
+		// 1. The depth and the motion of the objects, and the motion of the sky between them.
 		commandList.clearDepth(_sceneDepth);
 		commandList.clearRenderTarget(_motionTexture, { 0.0f, 0.0f, 0.0f, 1.0f });
 		commandList.setRenderTarget(_motionTexture, _sceneDepth);
@@ -947,27 +1041,52 @@ namespace lattice::renderer {
 		if (!_draws.empty())
 			commandList.setConstants(kFrameSlot, frame);
 		drawMotion(commandList);
+		if (sky != nullptr)
+			drawSkyMotion(commandList, skyConstants);
+		commandList.barrier(_motionTexture, rhi::ResourceState::RenderTarget, rhi::ResourceState::ShaderRead);
+		const bool hasReflections = prepareReflections(targets);
+		if (hasReflections) {
+			commandList.barrier(_sceneDepth, rhi::ResourceState::DepthWrite, rhi::ResourceState::ShaderRead);
+			_depthPyramid->update(commandList, _sceneDepth);
+			commandList.barrier(_sceneDepth, rhi::ResourceState::ShaderRead, rhi::ResourceState::DepthWrite);
+			_skyLight->prepareTable(commandList);
+			if (isNext && _imagePyramid->isFilled()) {
+				frame.reflectionSteps = _reflectionSettings.steps;
+				frame.sceneSize = math::Vec2(static_cast<float>(_sceneWidth), static_cast<float>(_sceneHeight));
+				frame.maxReflectionRoughness = _reflectionSettings.maxRoughness;
+				frame.reflectionExposure = exposure / _imageExposure;
+				frame.depthToDistance = math::Vec2(projection[2][2], projection[3][2]);
+				frame.depthLevels = _depthPyramid->levelCount();
+			}
+		}
 
 		// 2. The shadows they need.
-		const bool hasShadows = updateShadows(commandList, frame, camera->projectionMatrix(aspect), alpha, temporal);
-		if (hasShadows) {
+		const bool hasShadows = updateShadows(commandList, frame, alpha, temporal);
+		if (hasShadows)
 			setSceneArea();
-			commandList.setConstants(kFrameSlot, frame);
-		}
 		if (!_draws.empty()) {	// these resources exist once there is a surface
+			commandList.setConstants(kFrameSlot, frame);	// again: the passes above use this slot
 			commandList.setTexture(kShadowPoolSlot, hasShadows ? _shadowTexture : _whiteTexture);
 			commandList.setBuffer(kShadowTableSlot, hasShadows ? _shadowTable : _noShadowTable);
 			commandList.setBuffer(kShadowMapsSlot, hasShadows ? _shadowPages->maps() : _noShadowMaps);
 			commandList.setBuffer(kShadowCountersSlot, hasShadows ? _shadowPages->counters() : _noShadowTable);
+			commandList.setTexture(kSkyCubeSlot, sky != nullptr ? _skyLight->cube() : _noSkyCube);
+			commandList.setTexture(kReflectionTableSlot, sky != nullptr || hasReflections ? _skyLight->table() : _whiteTexture);
+			commandList.setTexture(kSkyColorsSlot, sky != nullptr ? _skyLight->colors() : _whiteTexture);
+			commandList.setSampler(kSkySamplerSlot, _skySampler);
+			commandList.setTexture(kDepthPyramidSlot, hasReflections ? _depthPyramid->texture() : _whiteTexture);
+			commandList.setTexture(kImagePyramidSlot, hasReflections ? _imagePyramid->texture() : _whiteTexture);
+			commandList.setTexture(kMotionSlot, _motionTexture);
 		}
 
 		// 3. Their colours, which can be above 1.
 		commandList.clearRenderTarget(_sceneTexture, targets.clearColor);
 		commandList.setRenderTarget(_sceneTexture, _sceneDepth);
 		drawColors(commandList, mipBiasFor(scale));
+		if (sky != nullptr)
+			drawSky(commandList, skyConstants);	// last: what is hidden costs nothing
 
 		commandList.barrier(_sceneTexture, rhi::ResourceState::RenderTarget, rhi::ResourceState::ShaderRead);
-		commandList.barrier(_motionTexture, rhi::ResourceState::RenderTarget, rhi::ResourceState::ShaderRead);
 		commandList.barrier(_sceneDepth, rhi::ResourceState::DepthWrite, rhi::ResourceState::ShaderRead);
 
 		if (hasShadows) {
@@ -977,13 +1096,20 @@ namespace lattice::renderer {
 
 		// 4. Their brightness, for the exposure of the next frames.
 		if (camera->exposureMode() == ExposureMode::Automatic)
-			measureScene(commandList, *camera);
+			measureScene(commandList, *camera, sky != nullptr);
 
 		// 5. The previous images.
 		if (temporal)
 			blendHistory(commandList, targets, jitter, exposure, hasHistory);
 
-		// 6. The tone mapping. It writes every pixel of the target: no need to clear it.
+		// 6. This image, for the reflections of the next one.
+		const rhi::TextureHandle image = temporal ? _history[_currentHistory] : _sceneTexture;
+		if (hasReflections) {
+			_imagePyramid->update(commandList, image);
+			_imageExposure = exposure;
+		}
+
+		// 7. The tone mapping. It writes every pixel of the target: no need to clear it.
 		ToneMappingConstants toneMapping;
 		toneMapping.sharpness = temporal ? camera->sharpness() : 0.0f;
 		commandList.setRenderTarget(targets.color);
@@ -991,10 +1117,10 @@ namespace lattice::renderer {
 		commandList.setScissor({ 0, 0, targets.width, targets.height });
 		commandList.setPipeline(_toneMapping);
 		commandList.setConstants(0, toneMapping);
-		commandList.setTexture(0, temporal ? _history[_currentHistory] : _sceneTexture);
+		commandList.setTexture(0, image);
 		commandList.draw(3);
 
-		// 7. The depth, for what is drawn on top.
+		// 8. The depth, for what is drawn on top.
 		if (!targets.depth.isNull() && !_depthCopy.isNull()) {
 			DepthCopyConstants copy;
 			copy.ratio = math::Vec2(static_cast<float>(_sceneWidth) / static_cast<float>(targets.width),
@@ -1041,7 +1167,88 @@ namespace lattice::renderer {
 		_historyExposure = exposure;
 	}
 
-	void Renderer::fillLights(FrameConstants& frame, float alpha)
+	const Sky* Renderer::findSky()
+	{
+		if (_skies.empty() || !createSky())
+			return nullptr;
+		if (_skies.size() > 1 && !_tooManySkiesLogged) {
+			LATTICE_LOG_WARN(Renderer, "{} skies: only the first one is used", _skies.size());
+			_tooManySkiesLogged = true;
+		}
+		return _skies.front();
+	}
+
+	bool Renderer::createSky()
+	{
+		if (!_skyPipeline.isNull())
+			return true;
+		if (_skyFailed)
+			return false;
+		_skyFailed = true;	// until the end of this function
+
+		const auto createPipeline = [this](const char* name, const std::optional<rhi::ShaderBytecode>& vertex, rhi::Format format) -> rhi::PipelineHandle {
+			const std::optional<rhi::ShaderBytecode> pixel = rhi::loadShader(_device.backend(), name, rhi::ShaderStage::Pixel);
+			if (!vertex || !pixel)
+				return {};
+			rhi::PipelineDesc desc;
+			desc.vertexShader = &*vertex;
+			desc.pixelShader = &*pixel;
+			desc.renderTargetFormat = format;
+			desc.depthFormat = kDepthFormat;
+			// The triangle is at depth 0, the farthest: equal where nothing was drawn.
+			desc.depthCompare = rhi::DepthCompare::Equal;
+			desc.depthWrite = false;
+			desc.name = name;
+			return _device.createPipeline(desc);
+		};
+		const std::optional<rhi::ShaderBytecode> fullScreen = rhi::loadShader(_device.backend(), "LatticeFullScreen", rhi::ShaderStage::Vertex);
+		_atmosphere = AtmosphereImages::create(_device);
+		if (_skyLight == nullptr)
+			_skyLight = SkyLight::create(_device);
+		_skyMotionPipeline = createPipeline("LatticeSkyMotion", fullScreen, kMotionFormat);
+		if (_atmosphere != nullptr && _skyLight != nullptr && createSkySampler() && !_skyMotionPipeline.isNull())
+			_skyPipeline = createPipeline("LatticeSky", fullScreen, kSceneFormat);
+		if (_skyPipeline.isNull()) {
+			LATTICE_LOG_ERROR(Renderer, "The sky is not drawn: what it needs could not be created");
+			return false;
+		}
+		_skyFailed = false;
+		return true;
+	}
+
+	void Renderer::aimSky(SkyConstants& constants, const FrameConstants& frame, const Camera& camera, float aspect, float alpha, const math::Vec2& jitter) const
+	{
+		// The rows of the view matrix are the axes of the camera.
+		const math::Mat4 view = camera.viewMatrix(alpha);
+		const math::Mat4 projection = camera.projectionMatrix(aspect);
+		constants.right = math::Vec3(view[0][0], view[1][0], view[2][0]) / projection[0][0];
+		constants.up = math::Vec3(view[0][1], view[1][1], view[2][1]) / projection[1][1];
+		constants.forward = math::Vec3(view[0][2], view[1][2], view[2][2]);
+		constants.pixelSize = math::Vec2(2.0f / static_cast<float>(_sceneWidth), -2.0f / static_cast<float>(_sceneHeight));
+		// What is seen at a pixel was moved there by the jitter.
+		constants.firstPixel = math::Vec2(-1.0f - jitter.x * constants.pixelSize.x, 1.0f - jitter.y * constants.pixelSize.y);
+		constants.viewProjection = frame.stillViewProjection;
+		constants.previousViewProjection = frame.previousViewProjection;
+	}
+
+	void Renderer::drawSky(rhi::CommandList& commandList, const SkyConstants& constants)
+	{
+		commandList.setPipeline(_skyPipeline);
+		commandList.setConstants(0, constants);
+		commandList.setTexture(0, _atmosphere->transmittance());
+		commandList.setTexture(1, _atmosphere->view());
+		commandList.setSampler(0, _skySampler);
+		commandList.draw(3);
+	}
+
+	void Renderer::drawSkyMotion(rhi::CommandList& commandList, const SkyConstants& constants)
+	{
+		commandList.setPipeline(_skyMotionPipeline);
+		commandList.setConstants(0, constants);
+		commandList.draw(3);
+	}
+
+	void Renderer::fillLights(FrameConstants& frame, const Sky* sky, SkyConstants& constants, float alpha)
 	{
 		frame.ambientSky = _ambientLight.sky * frame.exposure;
 		frame.ambientGround = _ambientLight.ground * frame.exposure;
@@ -1050,6 +1257,32 @@ namespace lattice::renderer {
 		for (const Light* light : _lights)
 			if (light->type() == LightType::Directional && strength(*light) > 0.0f)
 				_directionalLights.push_back(light);
+
+		const Light* sun = nullptr;
+		math::Vec3 sunLeft(1.0f);	// the part of its light that gets through the air
+		if (sky != nullptr) {
+			// To the closest metre: nobody sees the difference, and a camera that moves a little does not compute the sky
+			// again at each frame.
+			constants.height = std::clamp(std::round(frame.eye.y) / 1000.0f, 0.0f, kAirHeight);
+			// The first one among equals.
+			const auto strongest = std::max_element(_directionalLights.begin(), _directionalLights.end(),
+				[](const Light* a, const Light* b) { return strength(*a) < strength(*b); });
+			if (strongest != _directionalLights.end()) {
+				sun = *strongest;
+				constants.toSun = -sun->direction(alpha);
+				constants.illuminance = sun->color() * (sun->intensity() * frame.exposure);
+				frame.hasSky = 1;
+				frame.skyIlluminance = constants.illuminance;
+				const float half = sun->sourceAngle() * 0.5f;
+				if (half > 0.0f) {
+					constants.discSize = 2.0f * std::sin(half * 0.5f);
+					constants.discLuminance = 1.0f / (std::numbers::pi_v<float> * std::sin(half) * std::sin(half));
+				}
+				sunLeft = sunTransmittance(constants.height, constants.toSun.y, sky->haze());
+				if (sunLeft == math::Vec3(0.0f))
+					_directionalLights.erase(strongest);	// it is night: no shadows to draw for it
+			}
+		}
 
 		if (_directionalLights.size() > Light::kMaxDirectional) {
 			if (!_tooManyLightsLogged)
@@ -1062,10 +1295,12 @@ namespace lattice::renderer {
 		}
 
 		for (const Light* light : _directionalLights) {
-			DirectionalLightConstants& constants = frame.directionalLights[frame.directionalLightCount++];
-			constants.toLight = -light->direction(alpha);
-			constants.illuminance = light->color() * (light->intensity() * frame.exposure);
-			constants.sourceSize = std::tan(light->sourceAngle() * 0.5f);
+			DirectionalLightConstants& lit = frame.directionalLights[frame.directionalLightCount++];
+			lit.toLight = -light->direction(alpha);
+			lit.illuminance = light->color() * (light->intensity() * frame.exposure);
+			if (light == sun)
+				lit.illuminance = lit.illuminance * sunLeft;
+			lit.sourceSize = std::tan(light->sourceAngle() * 0.5f);
 		}
 	}
 
@@ -1144,7 +1379,7 @@ namespace lattice::renderer {
 		return constants;
 	}
 
-	void Renderer::prepareObjects(FrameConstants& frame, const Camera& camera, float aspect, float alpha, const math::Vec2& jitter, bool isNext)
+	void Renderer::prepareObjects(FrameConstants& frame, const Sky* sky, SkyConstants& skyConstants, const Camera& camera, float aspect, float alpha, const math::Vec2& jitter, bool isNext)
 	{
 		frame.stillViewProjection = camera.projectionMatrix(aspect) * camera.viewMatrix(alpha);
 		frame.previousViewProjection = isNext ? _previousViewProjection : frame.stillViewProjection;
@@ -1152,7 +1387,7 @@ namespace lattice::renderer {
 		frame.viewProjection = math::Mat4::translation(math::Vec3(2.0f * jitter.x / static_cast<float>(_sceneWidth),
 			-2.0f * jitter.y / static_cast<float>(_sceneHeight), 0.0f)) * frame.stillViewProjection;
 		frame.eye = camera.node().transform()->renderMatrix(alpha)[3].xyz();
-		fillLights(frame, alpha);
+		fillLights(frame, sky, skyConstants, alpha);
 		const geometry::Frustum frustum = geometry::Frustum::fromMatrix(frame.stillViewProjection);
 		collectLocalLights(frustum, frame.exposure, alpha);
 		collectDraws(frustum, frame.eye);

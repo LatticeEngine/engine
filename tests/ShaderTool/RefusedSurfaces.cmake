@@ -55,14 +55,19 @@ run(Constants2 "resource Mine at register 2 overlaps with resource LatticeLocalL
 foreach(slot 1 4 7)
     run(Constants${slot} "Mine uses b${slot}, ${kept}" "cbuffer Mine : register(b${slot}) { float3 v; }; ${surface} r.baseColor = v; ${end}")
 endforeach()
-run(Texture12 "t uses t12, ${kept}" "Texture2D t : register(t12); ${sampler} ${surface} r.baseColor = t.Sample(s, input.uv).rgb; ${end}")
-run(Sampler4 "s uses s4, ${kept}" "Texture2D t : register(t0); SamplerState s : register(s4); ${surface} r.baseColor = t.Sample(s, input.uv).rgb; ${end}")
+run(Texture20 "t uses t20, ${kept}" "Texture2D t : register(t20); ${sampler} ${surface} r.baseColor = t.Sample(s, input.uv).rgb; ${end}")
+run(Sampler7 "s uses s7, ${kept}" "Texture2D t : register(t0); SamplerState s : register(s7); ${surface} r.baseColor = t.Sample(s, input.uv).rgb; ${end}")
+# t12 and s4 are read by every surface, for the sky.
+run(Texture12 "resource LatticeSkyCube at register 12 overlaps with resource t" "Texture2D t : register(t12); ${sampler} ${surface} r.baseColor = t.Sample(s, input.uv).rgb; ${end}")
+run(Sampler4 "resource LatticeSkySampler at register 4 overlaps with resource s" "Texture2D t : register(t0); SamplerState s : register(s4); ${surface} r.baseColor = t.Sample(s, input.uv).rgb; ${end}")
 run(MaterialElsewhere "Material uses b5, ${kept}" "cbuffer Material : register(b5) { float3 v; }; ${surface} r.baseColor = v; ${end}")
 run(Globals "Globals uses b" "float3 v; ${surface} r.baseColor = v; ${end}")
 
 # A buffer is never for a surface, even in a texture slot.
 run(Buffer0 "b is a StructuredBuffer: a surface has only" "StructuredBuffer<float4> b : register(t0); ${surface} r.baseColor = b[0].rgb; ${end}")
-run(EngineBuffer "" "StructuredBuffer<float4> LatticeList : register(t12); ${surface} r.baseColor = LatticeList[0].rgb; ${end}")
+run(Cube0 "c is a TextureCube: a surface has only" "TextureCube c : register(t0); ${sampler} ${surface} r.baseColor = c.Sample(s, input.normal).rgb; ${end}")
+run(EngineCube "" "TextureCube LatticeCube : register(t20); ${sampler} ${surface} r.baseColor = LatticeCube.Sample(s, input.normal).rgb; ${end}")
+run(EngineBuffer "" "StructuredBuffer<float4> LatticeList : register(t20); ${surface} r.baseColor = LatticeList[0].rgb; ${end}")
 run(Integers "t is a texture of integers: a surface reads only" "Texture2D<uint> t : register(t0); ${surface} r.baseColor = t[uint2(0, 0)]; ${end}")
 run(Storage0 "b uses u0: only a compute shader can write" "RWStructuredBuffer<float3> b : register(u0); ${surface} b[0] = 1.0; ${end}")
 

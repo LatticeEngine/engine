@@ -50,13 +50,14 @@ namespace lattice::d3d12 {
 		/// caller logs why.
 		/// @param format How shaders read it; UNKNOWN is the format of the texture. A depth target needs
 		/// one: it has none itself.
-		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addView(ID3D12Resource& texture, DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN);
+		/// @param isCube Its six images are the faces of a cube, read by a direction.
+		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addView(ID3D12Resource& texture, DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN, bool isCube = false);
 		/// The same for a buffer of count elements of stride bytes, read by the shaders.
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addBufferView(ID3D12Resource& buffer, std::uint32_t count, std::uint32_t stride);
 		/// The same for a buffer compute shaders write.
 		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addStorageView(ID3D12Resource& buffer, std::uint32_t count, std::uint32_t stride);
-		/// The same for one level of a texture compute shaders write.
-		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addStorageTextureView(ID3D12Resource& texture, std::uint32_t level);
+		/// The same for one level of a texture compute shaders write: its six faces, for a cube.
+		[[nodiscard]] D3D12_CPU_DESCRIPTOR_HANDLE addStorageTextureView(ID3D12Resource& texture, std::uint32_t level, bool isCube = false);
 		/// Gives the place of a view back. Tables hold copies: they stay as they are.
 		void removeView(D3D12_CPU_DESCRIPTOR_HANDLE view);
 

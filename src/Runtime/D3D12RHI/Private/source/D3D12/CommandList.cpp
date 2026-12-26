@@ -704,9 +704,17 @@ namespace lattice::d3d12 {
 		for (std::uint32_t left = bindings.texturesRead; left != 0; left &= left - 1)
 		{
 			const int slot = std::countr_zero(left);
-			if (_device->texture(_textures[slot]) == nullptr)
+			const Texture* texture = _device->texture(_textures[slot]);
+			if (texture == nullptr)
 			{
 				LATTICE_LOG_ERROR(Renderer, "{} skipped: the pipeline reads t{}, and {}", what, slot, _textures[slot].isNull() ? "no setTexture set it" : "its texture is destroyed");
+				return false;
+			}
+			// The GPU would read the view of one as the other.
+			const bool readsCube = (bindings.cubesRead >> slot & 1) != 0;
+			if (texture->isCube != readsCube)
+			{
+				LATTICE_LOG_ERROR(Renderer, "{} skipped: the pipeline reads {} at t{}, and its texture is {}", what, readsCube ? "a cube" : "a flat texture", slot, readsCube ? "flat" : "a cube");
 				return false;
 			}
 		}
@@ -740,9 +748,16 @@ namespace lattice::d3d12 {
 		{
 			const int slot = std::countr_zero(left);
 			const rhi::TextureHandle texture = _storageTextures[slot].texture;
-			if (_device->texture(texture) == nullptr)
+			const Texture* written = _device->texture(texture);
+			if (written == nullptr)
 			{
 				LATTICE_LOG_ERROR(Renderer, "{} skipped: the pipeline uses u{}, and {}", what, slot, texture.isNull() ? "its texture was not set with setStorageTexture" : "its texture is destroyed");
+				return false;
+			}
+			const bool writesCube = (bindings.cubesWritten >> slot & 1) != 0;
+			if (written->isCube != writesCube)
+			{
+				LATTICE_LOG_ERROR(Renderer, "{} skipped: the pipeline writes {} at u{}, and its texture is {}", what, writesCube ? "a cube" : "a flat texture", slot, writesCube ? "flat" : "a cube");
 				return false;
 			}
 		}

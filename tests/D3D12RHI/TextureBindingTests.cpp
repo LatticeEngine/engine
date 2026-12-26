@@ -647,8 +647,8 @@ TEST_F(D3D12TextureBinding, RefusesWhatShadersCannotRead)
 TEST_F(D3D12TextureBinding, RefusesASlotPastTheLast)
 {
 	const TextureHandle red = plain(kRed);
-	frame([&] { list->setTexture(16, red); });
-	EXPECT_NE(takeError().find("the last slot is t15"), std::string::npos);
+	frame([&] { list->setTexture(24, red); });
+	EXPECT_NE(takeError().find("the last slot is t23"), std::string::npos);
 	frame([&] { list->setSampler(8, sharp); });
 	EXPECT_NE(takeError().find("the last slot is s7"), std::string::npos);
 }

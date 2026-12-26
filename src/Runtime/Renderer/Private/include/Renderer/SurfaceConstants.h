@@ -23,6 +23,14 @@ namespace lattice::renderer {
 	inline constexpr std::uint32_t kShadowMapsSlot = 10;	///< t10: ShadowMapConstants
 	inline constexpr std::uint32_t kShadowCountersSlot = 11;	///< t11: how much coarser the shadows are, at kShadowCoarserCounter
 
+	inline constexpr std::uint32_t kSkyCubeSlot = 12;	///< t12: SkyLight::cube() (ADR-0025, section 4)
+	inline constexpr std::uint32_t kReflectionTableSlot = 13;	///< t13: SkyLight::table()
+	inline constexpr std::uint32_t kSkyColorsSlot = 14;	///< t14: SkyLight::colors()
+	inline constexpr std::uint32_t kSkySamplerSlot = 4;	///< s4: linear, and clamped
+	inline constexpr std::uint32_t kDepthPyramidSlot = 15;	///< t15: DepthPyramid::texture() (ADR-0025, section 5)
+	inline constexpr std::uint32_t kImagePyramidSlot = 16;	///< t16: ImagePyramid::texture(), made by the previous image
+	inline constexpr std::uint32_t kMotionSlot = 17;	///< t17: Renderer::motionTexture()
+
 	/// LatticeDirectionalLight.
 	struct DirectionalLightConstants {
 		math::Vec3 toLight{ 0.0f, 0.0f, 0.0f };		///< of length 1
@@ -48,7 +56,15 @@ namespace lattice::renderer {
 		float shadowDistance{ 0.0f };					///< ShadowSettings::distance
 		std::uint32_t shadowSamples{ 0 };				///< ShadowSettings::samples
 		std::uint32_t shadowTurn{ 0 };					///< changes the samples from an image to the next; always 0 without temporal anti-aliasing
-		float padding{ 0.0f };
+		std::uint32_t hasSky{ 0 };						///< 0: the sky gives no light, and its slots are not read
+		math::Vec3 skyIlluminance{ 0.0f, 0.0f, 0.0f };	///< of the sun above the air, in lux, times the exposure
+		std::uint32_t reflectionSteps{ 0 };				///< ReflectionSettings::steps; 0: no screen reflections, and their slots are not read
+		math::Vec2 sceneSize{ 0.0f, 0.0f };				///< in pixels
+		float maxReflectionRoughness{ 0.0f };			///< ReflectionSettings::maxRoughness
+		float reflectionExposure{ 1.0f };				///< the exposure of this image, divided by the one of the previous image
+		math::Vec2 depthToDistance{ 0.0f, 0.0f };		///< a depth is x + y / its distance in front of the camera
+		std::uint32_t depthLevels{ 0 };					///< DepthPyramid::levelCount()
+		std::uint32_t padding{ 0 };
 	};
 
 	/// cbuffer LatticeObject: set once per object.
@@ -79,5 +95,5 @@ namespace lattice::renderer {
 		std::uint32_t padding[3]{};	///< a cbuffer is a multiple of 16 bytes
 	};
 	static_assert(sizeof(LocalLightsConstants) == 528);
-	static_assert(sizeof(FrameConstants) == 448 && sizeof(ObjectConstants) == 192);
+	static_assert(sizeof(FrameConstants) == 496 && sizeof(ObjectConstants) == 192);
 }

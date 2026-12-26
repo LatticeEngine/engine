@@ -503,3 +503,173 @@ TEST_F(D3D12StorageTexture, ABufferAndATextureTakeEachOthersPlace)
 		device->destroy(image);
 	});
 }
+
+// --- Cubes (ADR-0025, step 1) ---
+
+namespace {
+	using Vec4 = std::array<float, 4>;
+
+	// The direction of a point of a face, u and v going from -1 to 1, right and down. The same table in the
+	// documents of D3D12, Vulkan and OpenGL.
+	Vec4 directionOf(std::uint32_t face, float u, float v, float level = 0.0f)
+	{
+		switch (face) {
+		case 0:  return { 1.0f, -v, -u, level };
+		case 1:  return { -1.0f, -v, u, level };
+		case 2:  return { u, 1.0f, v, level };
+		case 3:  return { u, -1.0f, -v, level };
+		case 4:  return { u, -v, 1.0f, level };
+		default: return { -u, -v, -1.0f, level };
+		}
+	}
+
+	class D3D12CubeTexture : public D3D12StorageTexture {
+	protected:
+		static TextureDesc describeCube(std::uint32_t size, std::uint32_t levelCount = 1, Format format = Format::RGBA16Float)
+		{
+			TextureDesc desc = describe(format, size, size, levelCount);
+			desc.isCube = true;
+			return desc;
+		}
+
+		// A cube filled by Faces.cs.hlsl, left in the ShaderRead state.
+		TextureHandle paintedCube(std::uint32_t size, std::uint32_t levelCount)
+		{
+			const TextureHandle cube = device->createTexture(describeCube(size, levelCount));
+			const ComputePipelineHandle faces = pipeline("Faces");
+			frame([&] {
+				list->barrier(cube, ResourceState::ShaderRead, ResourceState::ShaderWrite);
+				list->setComputePipeline(faces);
+				for (std::uint32_t level = 0; level < levelCount; ++level) {
+					list->setConstants(0, Vec4{ static_cast<float>(level) });
+					list->setStorageTexture(1, cube, level);
+					list->dispatch((size + 3) / 4, (size + 3) / 4);
+				}
+				list->barrier(cube, ResourceState::ShaderWrite, ResourceState::ShaderRead);
+			});
+			return cube;
+		}
+
+		lattice::rhi::BufferHandle buffer(const std::vector<Vec4>& values)
+		{
+			lattice::rhi::BufferDesc desc;
+			desc.usage = lattice::rhi::BufferUsage::Storage;
+			desc.size = values.size() * sizeof(Vec4);
+			desc.stride = sizeof(Vec4);
+			desc.initialData = values.data();
+			desc.name = "Directions test";
+			return device->createBuffer(desc);
+		}
+
+		std::vector<Vec4> read(TextureHandle cube, const std::vector<Vec4>& directions, lattice::rhi::Filter filter)
+		{
+			lattice::rhi::SamplerDesc samplerDesc;
+			samplerDesc.filter = filter;
+			samplerDesc.mipFilter = lattice::rhi::Filter::Nearest;
+			const lattice::rhi::SamplerHandle sampler = device->createSampler(samplerDesc);
+			const lattice::rhi::BufferHandle asked = buffer(directions);
+			const lattice::rhi::BufferHandle found = buffer(std::vector<Vec4>(directions.size()));
+			const ComputePipelineHandle reading = pipeline("Directions");
+			ReadbackHandle readback;
+			frame([&] {
+				list->setComputePipeline(reading);
+				list->setBuffer(0, asked);
+				list->setTexture(23, cube);
+				list->setSampler(0, sampler);
+				list->setStorageBuffer(0, found);
+				list->dispatch(static_cast<std::uint32_t>(directions.size() + 63) / 64);
+				list->barrier(found, ResourceState::ShaderWrite, ResourceState::CopySource);
+				readback = list->readBuffer(found, 0, static_cast<std::uint32_t>(directions.size() * sizeof(Vec4)));
+			});
+			return take<Vec4>(readback);
+		}
+	};
+}
+
+TEST_F(D3D12CubeTexture, HasSixFacesAndAViewPerLevel)
+{
+	for (const Format format : kFormats) {
+		const lattice::d3d12::Texture* texture = device->texture(device->createTexture(describeCube(16, 5, format)));
+		ASSERT_NE(texture, nullptr);
+		EXPECT_TRUE(texture->isCube);
+		EXPECT_EQ(texture->resource->GetDesc().DepthOrArraySize, 6u);
+		EXPECT_EQ(texture->uavs.size(), 5u);
+		EXPECT_NE(texture->srv.ptr, 0u);
+	}
+}
+
+TEST_F(D3D12CubeTexture, EachPixelIsFoundInItsDirection)
+{
+	constexpr std::uint32_t kSize = 8;
+	const TextureHandle cube = paintedCube(kSize, 4);
+	std::vector<Vec4> directions;
+	std::vector<Vec4> expected;
+	for (std::uint32_t level = 0; level < 4; ++level) {
+		const std::uint32_t side = kSize >> level;
+		for (std::uint32_t face = 0; face < 6; ++face)
+			for (std::uint32_t y = 0; y < side; ++y)
+				for (std::uint32_t x = 0; x < side; ++x) {
+					const auto place = [&](std::uint32_t pixel) { return (static_cast<float>(pixel) + 0.5f) / static_cast<float>(side) * 2.0f - 1.0f; };
+					directions.push_back(directionOf(face, place(x), place(y), static_cast<float>(level)));
+					expected.push_back({ static_cast<float>(face), static_cast<float>(x), static_cast<float>(y), static_cast<float>(level) });
+				}
+	}
+	const std::vector<Vec4> found = read(cube, directions, lattice::rhi::Filter::Nearest);
+	ASSERT_EQ(found.size(), expected.size());
+	for (std::size_t i = 0; i < found.size(); ++i)
+		ASSERT_EQ(found[i], expected[i]) << i;
+}
+
+TEST_F(D3D12CubeTexture, TheFilterGoesAcrossTheEdges)
+{
+	const TextureHandle cube = paintedCube(4, 1);
+	// The middle of an edge: half of each face. Between +X and +Z, the first column of one and the last of the
+	// other; between +X and -Y, their last row and their last column.
+	const std::vector<Vec4> found = read(cube, { { 1.0f, 0.0f, 1.0f, 0.0f }, { 1.0f, -1.0f, 0.0f, 0.0f } }, lattice::rhi::Filter::Linear);
+	ASSERT_EQ(found.size(), 2u);
+	const std::array<Vec4, 2> expected{ { { 2.0f, 1.5f, 1.5f, 0.0f }, { 1.5f, 2.25f, 2.25f, 0.0f } } };
+	for (std::size_t i = 0; i < 2; ++i)
+		for (std::size_t c = 0; c < 4; ++c)
+			EXPECT_NEAR(found[i][c], expected[i][c], 0.05f) << i << ", " << c;
+}
+
+TEST_F(D3D12CubeTexture, OnlySquareStorageTexturesAreCubes)
+{
+	TextureDesc desc = describeCube(8);
+	desc.height = 4;
+	EXPECT_TRUE(device->createTexture(desc).isNull());
+	expectError("a cube must be a storage texture with square faces, not 8x4");
+	desc = describeCube(8);
+	desc.usage = TextureUsage::RenderTarget;
+	EXPECT_TRUE(device->createTexture(desc).isNull());
+	expectError("a cube must be a storage texture");
+}
+
+TEST_F(D3D12CubeTexture, ACubeAndAFlatTextureAreNotMixedUp)
+{
+	const TextureHandle cube = device->createTexture(describeCube(4));
+	const TextureHandle flat = device->createTexture(describe(Format::RGBA16Float, 4, 4));
+	const lattice::rhi::SamplerHandle sampler = device->createSampler({});
+	const lattice::rhi::BufferHandle numbers = buffer({ {} });
+	const ComputePipelineHandle faces = pipeline("Faces");
+	const ComputePipelineHandle paint = pipeline("Paint");
+	const ComputePipelineHandle reading = pipeline("Directions");
+	frame([&] {
+		list->setConstants(0, Vec4{});
+		list->setComputePipeline(faces);
+		list->setStorageTexture(1, flat);
+		list->dispatch(1);
+		expectError("the pipeline writes a cube at u1, and its texture is flat");
+		list->setComputePipeline(paint);
+		list->setStorageTexture(1, cube);
+		list->dispatch(1);
+		expectError("the pipeline writes a flat texture at u1, and its texture is a cube");
+		list->setComputePipeline(reading);
+		list->setBuffer(0, numbers);
+		list->setStorageBuffer(0, numbers);
+		list->setSampler(0, sampler);
+		list->setTexture(23, flat);
+		list->dispatch(1);
+		expectError("the pipeline reads a cube at t23, and its texture is flat");
+	});
+}

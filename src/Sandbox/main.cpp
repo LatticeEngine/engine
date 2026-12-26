@@ -26,17 +26,19 @@
 #include "Renderer/MeshRenderer.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
+#include "Renderer/Sky.h"
 #include "Scene/Component.h"
 #include "Scene/Node.h"
 #include "Scene/Transform.h"
 
-// The demo of ADR-0021, step 12: a floor, a crate and spheres from polished to matte, at nightfall, lit
-// by a low sun, a bulb that goes around and a torch that sweeps. It describes a scene and draws nothing.
+// The demo of ADR-0021, step 12: a floor, a crate and spheres from polished to matte, lit by
+// the sun, a bulb that goes around and a torch that sweeps; the last two are
+// seen once the sun is down. It describes a scene and draws nothing.
 //
 // Drag with the left button to turn around the scene, wheel to come closer, 1, 2 and 3 to turn
 // the sun, the bulb and the torch on or off, 4 to stop and start the automatic exposure, 5 to turn the
 // anti-aliasing on or off, 6 to draw the scene at 100, 67 or 50 % of the window, 7 to turn the sharpness
-// on or off, Escape to quit.
+// on or off, 8 the shadows, 9 the screen reflections, Up and Down to move the sun, Escape to quit.
 
 namespace
 {
@@ -52,6 +54,7 @@ namespace
 	using lattice::renderer::MaterialHandle;
 	using lattice::renderer::MeshHandle;
 	using lattice::renderer::MeshRenderer;
+	using lattice::renderer::Sky;
 	using lattice::scene::Component;
 	using lattice::scene::Node;
 	using lattice::scene::Transform;
@@ -177,7 +180,7 @@ namespace
 		const lattice::platform::Input* _input;
 		bool _byItself = true;
 		float _yaw = 0.0f;
-		float _pitch = toRadians(22.0f);
+		float _pitch = toRadians(12.0f);
 		float _distance = 6.5f;
 	};
 
@@ -203,7 +206,8 @@ namespace
 			std::string shadows = stats.shadowPages == 0 ? "no shadows" : std::format("{} shadow pages", stats.shadowPages);
 			if (stats.shadowCoarser > 0)	// the pool is too small
 				shadows += std::format(", {} levels coarser", stats.shadowCoarser);
-			_window->setTitle(std::format("Lattice Sandbox | {:.0f} FPS | {:.0f} fixed steps/s | {} | {}", _frames / _elapsed, _steps / _elapsed, antiAliasing, shadows));
+			const std::string_view reflections = _renderer->reflectionSettings().screen ? "screen reflections" : "sky reflections";
+			_window->setTitle(std::format("Lattice Sandbox | {:.0f} FPS | {:.0f} fixed steps/s | {} | {} | {}", _frames / _elapsed, _steps / _elapsed, antiAliasing, shadows, reflections));
 			_frames = 0;
 			_steps = 0;
 			_elapsed = 0.0f;
@@ -253,7 +257,11 @@ namespace
 		{
 			using lattice::platform::Key;
 			const auto* pressed = std::get_if<lattice::platform::KeyPressed>(&event);
-			if (pressed == nullptr || pressed->repeat)
+			if (pressed == nullptr)
+				return;
+			if (pressed->key == Key::Up || pressed->key == Key::Down)
+				moveSun(pressed->key == Key::Up ? 1.0f : -1.0f);	// goes on while the key is held
+			if (pressed->repeat)
 				return;
 			switch (pressed->key)
 			{
@@ -266,6 +274,7 @@ namespace
 			case Key::Num6: changeScale(); break;
 			case Key::Num7: toggleSharpness(); break;
 			case Key::Num8: toggleShadows(); break;
+			case Key::Num9: toggleReflections(); break;
 			default: break;
 			}
 		}
@@ -275,8 +284,8 @@ namespace
 		{
 			Node& node = scene().createNode("camera");
 			Camera& camera = node.addComponent<Camera>();
-			camera.setExposure(3.5f);	// nightfall: a bulb is as bright as the sky
-			camera.setExposureMode(ExposureMode::Automatic);	// then follows the lights
+			camera.setExposure(3.5f);	// of a room, until the first measure
+			camera.setExposureMode(ExposureMode::Automatic);	// follows the lights
 			_camera = &camera;
 			node.addComponent<Orbit>(input());
 		}
@@ -321,14 +330,11 @@ namespace
 
 		void makeLights()
 		{
-			// What comes from the whole sky, and what the ground sends back, in lux.
-			renderer().setAmbientLight({ Vec3(2.0f, 3.0f, 5.0f), Vec3(0.8f, 0.7f, 0.6f) });
-
+			scene().createNode("sky").addComponent<Sky>();
 			Node& sun = scene().createNode("sun");
-			sun.addComponent<Transform>(Vec3(0.0f, 0.0f, 0.0f), Quat::fromEuler(toRadians(20.0f), toRadians(60.0f), 0.0f));
-			Light& sunLight = sun.addComponent<Light>(LightType::Directional);
-			sunLight.setIntensity(12.0f);	// almost set
-			sunLight.setColor(color(1.0f, 0.70f, 0.45f).xyz());
+			sun.addComponent<Transform>();
+			sun.addComponent<Light>(LightType::Directional).setIntensity(120'000.0f);	// above the air, which gives it its colour
+			moveSun(0.0f);
 
 			// A bulb of 60 W, with a small sphere of 5 cm to see it. It gives out 800 lumens: over its
 			// surface, 800 / (pi * 4 * pi * 0.05^2) is about 8000 cd/m2.
@@ -400,6 +406,14 @@ namespace
 				node->setActive(!node->activeSelf());
 		}
 
+		// degrees is added to its height above the horizon.
+		void moveSun(float degrees)
+		{
+			_sunHeight = std::clamp(_sunHeight + degrees, -20.0f, 90.0f);
+			if (Node* sun = scene().root().findChild("sun"))
+				sun->transform()->setRotation(Quat::fromEuler(toRadians(_sunHeight), toRadians(150.0f), 0.0f));
+		}
+
 		void toggleExposure()
 		{
 			if (_camera != nullptr)
@@ -435,8 +449,17 @@ namespace
 						light->setCastsShadows(_hasShadows);
 		}
 
+		// The objects reflect the sky, with or without the other objects.
+		void toggleReflections()
+		{
+			lattice::renderer::ReflectionSettings settings = renderer().reflectionSettings();
+			settings.screen = !settings.screen;
+			renderer().setReflectionSettings(settings);
+		}
+
 		Camera* _camera = nullptr;	// belongs to the scene
 		bool _hasShadows = true;
+		float _sunHeight = 25.0f;	// above the horizon, in degrees
 		MeshHandle _cube;
 		MeshHandle _sphere;
 		std::vector<MaterialHandle> _texturedMaterials;
@@ -448,7 +471,6 @@ int main()
 {
 	lattice::engine::ApplicationDesc desc;
 	desc.window.title = "Lattice Sandbox";
-	desc.clearColor = color(0.10f, 0.13f, 0.24f);	// the sky, at nightfall
 
 	SandboxApp app(desc);
 	return app.run();

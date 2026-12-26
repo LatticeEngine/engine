@@ -1,6 +1,6 @@
 # Compiles shaders the engine cannot bind, and checks that lattice_shader_tool refuses each one with
 # the right message, and writes no .shader (ADR-0018, section 4; ADR-0020, section 8; ADR-0021,
-# section 6; ADR-0022, sections 2 to 4). Run by CTest:
+# section 6; ADR-0022, sections 2 to 4; ADR-0025, section 6). Run by CTest:
 #
 #     cmake -DDXC=<dxc.exe> -DTOOL=<lattice_shader_tool.exe> -DWORK_DIR=<folder> -P RefusedShaders.cmake
 get_filename_component(dxcDir ${DXC} DIRECTORY)
@@ -42,15 +42,17 @@ set(main "float4 main(float4 p : SV_Position) : SV_Target")
 set(sampler "SamplerState s : register(s0);")
 
 # The control: the same kind of shader, valid.
-run(Valid "" "Texture2D t : register(t15); ${sampler} ${main} { return t.Sample(s, p.xy); }")
+run(Valid "" "Texture2D t : register(t23); ${sampler} ${main} { return t.Sample(s, p.xy); }")
 
 run(MaterialValues "" "cbuffer Material : register(b3) { float a; float2 b; float3 c; float4 d; }; ${main} { return d * a + float4(b, c.xy); }")
-run(TextureSlot "t uses t16, the last slot is t15" "Texture2D t : register(t16); ${sampler} ${main} { return t.Sample(s, p.xy); }")
+run(TextureSlot "t uses t24, the last slot is t23" "Texture2D t : register(t24); ${sampler} ${main} { return t.Sample(s, p.xy); }")
 run(SamplerSlot "s uses s8, the last slot is s7" "Texture2D t : register(t0); SamplerState s : register(s8); ${main} { return t.Sample(s, p.xy); }")
 run(ConstantSlot "c uses b8, the last slot is b7" "cbuffer c : register(b8) { float4 v; }; ${main} { return v; }")
 run(Space "register space 1" "Texture2D t : register(t0, space1); ${sampler} ${main} { return t.Sample(s, p.xy); }")
 run(TextureArray "array of resources" "Texture2D t[4] : register(t0); ${sampler} ${main} { return t[1].Sample(s, p.xy) + t[2].Sample(s, p.xy); }")
-run(Cube "uses t: the engine binds only" "TextureCube t : register(t0); ${sampler} ${main} { return t.Sample(s, p.xyz); }")
+run(Cube "" "TextureCube t : register(t23); ${sampler} ${main} { return t.Sample(s, p.xyz); }")
+run(CubeSlot "t uses t24, the last slot is t23" "TextureCube t : register(t24); ${sampler} ${main} { return t.Sample(s, p.xyz); }")
+run(CubeArray "uses t: the engine binds only" "TextureCubeArray t : register(t0); ${sampler} ${main} { return t.Sample(s, p); }")
 run(Volume "uses t: the engine binds only" "Texture3D t : register(t0); ${sampler} ${main} { return t.Sample(s, p.xyz); }")
 run(Texture2DArray "uses t: the engine binds only" "Texture2DArray t : register(t0); ${sampler} ${main} { return t.Sample(s, p.xyz); }")
 run(Integers "" "Texture2D<uint> t : register(t0); ${main} { return t.Load(int3(p.xy, 0)); }")
@@ -71,8 +73,9 @@ run(OtherBufferMatrix "" "cbuffer Object : register(b1) { float4x4 m; int i; }; 
 
 # Buffers are read by any shader, and written only by compute shaders.
 run(ReadBuffer "" "StructuredBuffer<float4> b : register(t15); ${main} { return b[int(p.x)]; }")
+run(WriteCubePixel "t uses u0: only a compute shader can write" "RWTexture2DArray<float4> t : register(u0); ${main} { t[uint3(p.xyz)] = p; return p; }")
 run(WriteBufferPixel "b uses u2: only a compute shader can write" "RWStructuredBuffer<float4> b : register(u2); ${main} { b[int(p.x)] = p; return p; }")
-run(BufferSlot "b uses t16, the last slot is t15" "StructuredBuffer<float4> b : register(t16); ${main} { return b[int(p.x)]; }")
+run(BufferSlot "b uses t24, the last slot is t23" "StructuredBuffer<float4> b : register(t24); ${main} { return b[int(p.x)]; }")
 
 set(stage cs)
 set(main "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)")
@@ -86,7 +89,7 @@ run(RawBuffer "uses b: the engine binds only" "ByteAddressBuffer b : register(t0
 run(WriteRawBuffer "uses b: the engine binds only" "RWByteAddressBuffer b : register(u0); ${main} { b.Store(0, 1); }")
 run(WriteTypedBuffer "uses b: the engine binds only" "RWBuffer<float> b : register(u0); ${main} { b[id.x] = 1; }")
 run(WriteVolume "uses t: the engine binds only" "RWTexture3D<float4> t : register(u0); ${main} { t[id] = 1; }")
-run(WriteTextureArray "uses t: the engine binds only" "RWTexture2DArray<float4> t : register(u0); ${main} { t[id] = 1; }")
+run(WriteCube "" "RWTexture2DArray<float4> t : register(u7); ${main} { t[id] = 1; }")
 
 # The elements of a buffer have the same bytes on every API (ADR-0022, section 2).
 # layout(<name> <expected> <other structs> <members of the element>)

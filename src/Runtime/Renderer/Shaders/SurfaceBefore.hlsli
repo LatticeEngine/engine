@@ -37,6 +37,16 @@ cbuffer LatticeFrame : register(b0)
     float    latticeShadowDistance;  // from the camera: no shadow of a directional light beyond
     uint     latticeShadowSamples;   // for each soft edge
     uint     latticeShadowTurn;      // changes the samples from an image to the next
+    uint     latticeHasSky;          // 0: the sky gives no light
+    float3   latticeSkyIlluminance;  // of the sun above the air, in lux, times the exposure: what the sky is multiplied by
+    // The screen reflections (ADR-0025, section 5).
+    uint     latticeReflectionSteps;         // of a ray; 0: there are none
+    float2   latticeSceneSize;               // in pixels
+    float    latticeMaxReflectionRoughness;  // above, a surface only reflects the sky
+    float    latticeReflectionExposure;      // the exposure of this image / the one of the image before
+    float2   latticeDepthToDistance;         // distance = y / (depth - x)
+    uint     latticeDepthLevels;             // of LatticeDepthPyramid
+    uint     latticePadding;
 };
 
 // Once per object.

@@ -80,6 +80,7 @@ add_executable(lattice_tests
     RHI/PoolTests.cpp
     RHI/ShaderTests.cpp
     RHI/ShaderFileTests.cpp
+    Renderer/AtmosphereTests.cpp
     Renderer/ExposureTests.cpp
     Renderer/LightingTests.cpp
     Renderer/MaterialTests.cpp
@@ -90,6 +91,10 @@ add_executable(lattice_tests
     Renderer/ShadowPagesTests.cpp
     Renderer/ShapesTests.cpp
     Renderer/SurfaceTests.cpp
+    Renderer/PyramidTests.cpp
+    Renderer/ScreenReflectionTests.cpp
+    Renderer/SkyLightTests.cpp
+    Renderer/SkyTests.cpp
     Renderer/TemporalTests.cpp
     Scene/ComponentTests.cpp
     Scene/InterpolationTests.cpp
@@ -145,6 +150,9 @@ lattice_add_shaders(lattice_tests FILES
     Shaders/Columns.vs.hlsl
     Shaders/Columns.ps.hlsl
     Shaders/KeepEven.cs.hlsl
+    Shaders/Faces.cs.hlsl
+    Shaders/Directions.cs.hlsl
+    Shaders/Pixels.cs.hlsl
 )
 
 # The surfaces of the material tests, and the ones of the engine (ADR-0021).

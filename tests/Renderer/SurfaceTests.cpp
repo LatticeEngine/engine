@@ -27,6 +27,7 @@
 #include "Renderer/Renderer.h"
 #include "Renderer/ShadowMaps.h"
 #include "Renderer/Shapes.h"
+#include "Renderer/SkyLight.h"
 #include "Renderer/SurfaceConstants.h"
 
 // ADR-0021, step 5: the materials of the Renderer, drawn. The surfaces are in tests/Surfaces/, compiled
@@ -169,7 +170,8 @@ namespace {
 		}
 
 		// A plane turned towards the viewer, which fills a target of 8 x 8 pixels, drawn with material.
-		std::optional<ReadbackData> draw(const Material& material)
+		// With skyLight, it is only lit by it, and seen from eye.
+		std::optional<ReadbackData> draw(const Material& material, const lattice::renderer::SkyLight* skyLight = nullptr, const Vec3& eye = Vec3(0.0f))
 		{
 			lattice::rhi::TextureDesc desc;
 			desc.usage = lattice::rhi::TextureUsage::RenderTarget;
@@ -192,6 +194,12 @@ namespace {
 			// This light alone shows the base colour as it is, if the surface is not a metal.
 			frame.ambientSky = Vec3(3.14159265f, 3.14159265f, 3.14159265f);
 			frame.ambientGround = frame.ambientSky;
+			if (skyLight != nullptr) {
+				frame.ambientSky = frame.ambientGround = Vec3(0.0f);
+				frame.hasSky = 1;
+				frame.skyIlluminance = Vec3(1.0f);
+				frame.eye = eye;
+			}
 
 			device->beginFrame();
 			list->begin();
@@ -230,6 +238,21 @@ namespace {
 			list->setBuffer(lattice::renderer::kShadowTableSlot, table);
 			list->setBuffer(lattice::renderer::kShadowMapsSlot, maps);
 			list->setBuffer(lattice::renderer::kShadowCountersSlot, table);
+			// The same for the sky.
+			lattice::rhi::TextureDesc noSky;
+			noSky.usage = lattice::rhi::TextureUsage::Storage;
+			noSky.format = Format::RGBA16Float;
+			noSky.width = noSky.height = 1;
+			noSky.isCube = true;
+			const TextureHandle noCube = device->createTexture(noSky);
+			lattice::rhi::SamplerDesc clamped;
+			clamped.addressU = clamped.addressV = lattice::rhi::AddressMode::Clamp;
+			list->setTexture(lattice::renderer::kSkyCubeSlot, skyLight != nullptr ? skyLight->cube() : noCube);
+			list->setTexture(lattice::renderer::kReflectionTableSlot, skyLight != nullptr ? skyLight->table() : pool);
+			list->setTexture(lattice::renderer::kSkyColorsSlot, skyLight != nullptr ? skyLight->colors() : pool);
+			list->setSampler(lattice::renderer::kSkySamplerSlot, device->createSampler(clamped));
+			for (const std::uint32_t slot : { lattice::renderer::kDepthPyramidSlot, lattice::renderer::kImagePyramidSlot, lattice::renderer::kMotionSlot })
+				list->setTexture(slot, pool);
 			material.bind(*list);
 			list->drawIndexed(mesh.indexCount, mesh.firstIndex, static_cast<std::int32_t>(mesh.firstVertex));
 			list->barrier(target, ResourceState::RenderTarget, ResourceState::CopySource);
@@ -244,6 +267,7 @@ namespace {
 			device->destroy(table);
 			device->destroy(maps);
 			device->destroy(pool);
+			device->destroy(noCube);
 			return readback.isNull() ? std::nullopt : device->takeReadback(readback);
 		}
 
@@ -408,6 +432,43 @@ TEST_F(D3D12Surface, AStandardMaterialIsWhite)
 	data = draw(material);
 	ASSERT_TRUE(data.has_value());
 	expectColor(pixelAt(*data, 4, 4), Vec3(0.5f, 0.0f, 1.0f));
+}
+
+// ADR-0025, step 4: in a sky of one colour, what sends back all the light it receives cannot be seen.
+TEST_F(D3D12Surface, AWhiteObjectIsInvisibleInAWhiteSky)
+{
+	const std::unique_ptr<lattice::renderer::SkyLight> light = lattice::renderer::SkyLight::create(*device);
+	ASSERT_NE(light, nullptr);
+	lattice::rhi::TextureDesc desc;
+	desc.usage = lattice::rhi::TextureUsage::RenderTarget;
+	desc.format = Format::RGBA16Float;
+	desc.width = 192;
+	desc.height = 108;
+	desc.clearColor = Vec4(0.5f, 1.0f, 2.0f, 1.0f);
+	const TextureHandle view = device->createTexture(desc);
+	device->beginFrame();
+	list->begin();
+	list->clearRenderTarget(view, desc.clearColor);
+	list->barrier(view, ResourceState::RenderTarget, ResourceState::ShaderRead);
+	EXPECT_TRUE(light->update(*list, view, true, Vec3(0.0f, 1.0f, 0.0f), 0.0f));
+	list->end();
+	device->submit(*list);
+	device->endFrame();
+
+	Material& material = *renderer->material(renderer->createStandardMaterial("White"));
+	for (const float metallic : { 1.0f, 0.0f })
+		for (const float roughness : { 0.0f, 0.1f, 0.3f, 0.5f, 0.8f, 1.0f })
+			for (const float distance : { 0.1f, 1.0f, 10.0f }) {	// from grazing angles to the front
+				SCOPED_TRACE(testing::Message() << "metallic " << metallic << ", roughness " << roughness << ", distance " << distance);
+				material.set("metallic", metallic);
+				material.set("roughness", roughness);
+				const std::optional<ReadbackData> data = draw(material, light.get(), Vec3(0.0f, 0.0f, -distance));
+				ASSERT_TRUE(data.has_value());
+				for (std::uint32_t y = 0; y < 8; ++y)
+					for (std::uint32_t x = 0; x < 8; ++x)
+						expectColor(pixelAt(*data, x, y), Vec3(0.5f, 1.0f, 2.0f), 0.01f);
+			}
+	device->destroy(view);
 }
 
 TEST_F(D3D12Surface, WithoutADescriptionItIsStandard)

@@ -53,6 +53,11 @@ namespace lattice::rhi {
 		/// For a Storage texture: how many levels it has, from 1 to maxTextureLevels. A shader writes one at
 		/// a time.
 		std::uint32_t levelCount{ 1 };
+		/// For a square Storage texture: six of them, seen from the centre of a cube (ADR-0025, section 6). A
+		/// shader reads it by a direction, through a TextureCube, and the filtering goes across the edges. A
+		/// compute shader writes the six faces of a level at once, through a RWTexture2DArray, in the order +X,
+		/// -X, +Y, -Y, +Z, -Z.
+		bool isCube{ false };
 		/// For a RenderTarget: the colour clearRenderTarget will give it. Another one works, but can be
 		/// slower, and the D3D12 debug layer warns about it.
 		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };
