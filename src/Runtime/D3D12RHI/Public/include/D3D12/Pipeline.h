@@ -27,7 +27,7 @@ namespace lattice::d3d12 {
 		/// The tier of the root signature: 0, 1, 2, 4 or 8 root CBVs, enough for the highest slot
 		/// the shaders read.
 		std::uint32_t constantSlots{0};
-		/// The size of the table of t registers, textures and buffers: 0, 1, 2, 4, 8 or 16.
+		/// The size of the table of t registers, textures and buffers: 0, 1, 2, 4, 8, 16 or 24.
 		std::uint32_t textureSlots{0};
 		/// The size of the table of samplers: 0, 1, 2, 4 or 8.
 		std::uint32_t samplerSlots{0};
@@ -39,6 +39,8 @@ namespace lattice::d3d12 {
 		std::array<std::uint32_t, rhi::kMaxConstantBufferSlots> constantSizes{};
 		/// The t registers read as textures: bit N for register tN.
 		std::uint32_t texturesRead{0};
+		/// The ones of texturesRead that are read as cubes.
+		std::uint32_t cubesRead{0};
 		/// The t registers read as buffers: never one of texturesRead.
 		std::uint32_t buffersRead{0};
 		/// For each t register of buffersRead, the bytes of one element in the shader.
@@ -49,6 +51,8 @@ namespace lattice::d3d12 {
 		std::uint32_t storageBuffersUsed{0};
 		/// The u registers used as textures: never one of storageBuffersUsed.
 		std::uint32_t storageTexturesUsed{0};
+		/// The ones of storageTexturesUsed that write the faces of a cube.
+		std::uint32_t cubesWritten{0};
 		/// For each u register of storageBuffersUsed, the bytes of one element in the shader.
 		std::array<std::uint32_t, rhi::kMaxStorageSlots> storageStrides{};
 

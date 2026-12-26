@@ -113,7 +113,7 @@ namespace lattice::rhi {
 		}
 
 		/// Binding kinds a file may hold: the ones ShaderBindingKind defines.
-		constexpr std::uint8_t kBindingKindCount = static_cast<std::uint8_t>(ShaderBindingKind::StorageTexture) + 1;
+		constexpr std::uint8_t kBindingKindCount = static_cast<std::uint8_t>(ShaderBindingKind::StorageTextureArray) + 1;
 		/// The same for ShaderValueType.
 		constexpr std::uint8_t kValueTypeCount = static_cast<std::uint8_t>(ShaderValueType::Float4) + 1;
 

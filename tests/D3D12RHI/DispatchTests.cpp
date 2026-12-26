@@ -475,8 +475,8 @@ TEST_F(D3D12Dispatch, AWrongBufferIsNotSet)
 	const BufferHandle vertices = buffer({ 1, 2 }, 4, BufferUsage::Vertex);
 	const BufferHandle numbers = buffer({ 1, 2 });
 	frame([&] {
-		list->setBuffer(16, numbers);
-		expectError("slot t16: the last slot is t15");
+		list->setBuffer(24, numbers);
+		expectError("slot t24: the last slot is t23");
 		list->setBuffer(0, {});
 		expectError("slot t0 of a buffer that is null or destroyed");
 		list->setBuffer(0, vertices);

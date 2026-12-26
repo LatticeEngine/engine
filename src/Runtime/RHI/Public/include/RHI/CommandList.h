@@ -148,7 +148,7 @@ namespace lattice::rhi {
 			setConstants(slot, &value, static_cast<std::uint32_t>(sizeof(T)));
 		}
 		/// The following draws and dispatches read texture at texture slot slot (the HLSL Texture2D at
-		/// register(t<slot>)). Created with TextureUsage::Sampled, it needs no barrier; with
+		/// register(t<slot>), or TextureCube for a cube). Created with TextureUsage::Sampled, it needs no barrier; with
 		/// any other usage, it must be in the ShaderRead state. The binding stays across
 		/// setPipeline. A depth target gives its depth in the red channel: from 0, the farthest, to 1
 		/// (ADR-0019, section 4). Slots go from 0 to kMaxTextureSlots - 1 (ADR-0020, section 3).
@@ -196,7 +196,8 @@ namespace lattice::rhi {
 		virtual void drawIndexedIndirect(BufferHandle arguments, std::uint32_t offset, std::uint32_t maxDraws,
 			BufferHandle count = {}, std::uint32_t countOffset = 0) = 0;
 		/// The following dispatches write a level of texture, created with TextureUsage::Storage, at storage
-		/// slot slot (the HLSL RWTexture2D at register(u<slot>)). It must be in the ShaderWrite state. The
+		/// slot slot (the HLSL RWTexture2D at register(u<slot>), or RWTexture2DArray for the six
+		/// faces of a cube). It must be in the ShaderWrite state. The
 		/// storage buffers share these slots. The type in the HLSL must match the format: float4 for
 		/// RGBA8Unorm and RGBA16Float, float for R32Float, uint for R32Uint. The shader can read the last
 		/// two where it writes them, not the others (ADR-0022, section 3).
@@ -225,7 +226,7 @@ namespace lattice::rhi {
 		/// before. The format of texture must be one of those with 4 x 8 bits, RGBA16Float, RG16Float,
 		/// R32Float or R32Uint. A back buffer, a render target or a storage texture must be in the CopySource state; a
 		/// sampled texture needs no barrier.
-		/// @param level Which of its mipmaps to copy; 0 is the full image.
+		/// @param level Which of its mipmaps to copy; 0 is the full image. Of a cube, only the face +X is copied.
 		/// @return A null handle if it fails; the reason is in the log.
 		[[nodiscard]] virtual ReadbackHandle readTexture(TextureHandle texture, std::uint32_t level = 0) = 0;
 

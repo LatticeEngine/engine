@@ -92,8 +92,8 @@ float3 latticePointOrSpot(LatticeShading shading, LatticeLocalLight light, float
     return latticeLight(shading, toLight, light.intensity * (window * window * cone * cone / squareDistance));
 }
 
-// The light that comes from everywhere, scattered. It has no reflection: a metal stays dark until the
-// engine has an environment to reflect (section 13).
+// The light that comes from everywhere, scattered. It has no reflection: a metal stays dark under it.
+// Only a sky is reflected: SkyLighting.hlsli.
 float3 latticeAmbient(LatticeShading shading, float occlusion)
 {
     const float3 illuminance = lerp(latticeAmbientGround, latticeAmbientSky, shading.normal.y * 0.5 + 0.5);

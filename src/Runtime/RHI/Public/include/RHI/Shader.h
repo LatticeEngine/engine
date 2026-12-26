@@ -32,7 +32,9 @@ namespace lattice::rhi {
 		Sampler = 2,		///< a SamplerState at register sN
 		Buffer = 3,			///< a StructuredBuffer at register tN, read only
 		StorageBuffer = 4,	///< a RWStructuredBuffer at register uN, read and written
-		StorageTexture = 5	///< a RWTexture2D at register uN, written
+		StorageTexture = 5,	///< a RWTexture2D at register uN, written
+		TextureCube = 6,	///< a TextureCube at register tN, read by a direction (ADR-0025, section 6)
+		StorageTextureArray = 7	///< a RWTexture2DArray at register uN: the six faces of a cube, written
 	};
 
 	/// The type of a member of a constant buffer (ADR-0021, section 6): those a material can set by

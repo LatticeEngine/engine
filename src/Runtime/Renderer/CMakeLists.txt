@@ -2,9 +2,13 @@
 # in Shaders/, are compiled for each program by lattice_add_surfaces.
 lattice_add_module(Renderer
     SOURCES
+        Private/source/Renderer/Atmosphere.cpp
+        Private/source/Renderer/AtmosphereImages.cpp
         Private/source/Renderer/Camera.cpp
+        Private/source/Renderer/DepthPyramid.cpp
         Private/source/Renderer/Exposure.cpp
         Private/source/Renderer/GeometryBuffers.cpp
+        Private/source/Renderer/ImagePyramid.cpp
         Private/source/Renderer/Light.cpp
         Private/source/Renderer/Material.cpp
         Private/source/Renderer/Mesh.cpp
@@ -16,16 +20,24 @@ lattice_add_module(Renderer
         Private/source/Renderer/ShadowPages.cpp
         Private/source/Renderer/ShadowPool.cpp
         Private/source/Renderer/Shapes.cpp
+        Private/source/Renderer/Sky.cpp
+        Private/source/Renderer/SkyLight.cpp
         Private/source/Renderer/Surface.cpp
         Private/source/Renderer/Temporal.cpp
     HEADERS
+        Private/include/Renderer/Atmosphere.h
+        Private/include/Renderer/AtmosphereImages.h
+        Private/include/Renderer/DepthPyramid.h
         Private/include/Renderer/Exposure.h
         Private/include/Renderer/GeometryBuffers.h
+        Private/include/Renderer/ImagePyramid.h
         Private/include/Renderer/RangeAllocator.h
         Private/include/Renderer/ShadowChanges.h
         Private/include/Renderer/ShadowMaps.h
         Private/include/Renderer/ShadowPages.h
         Private/include/Renderer/ShadowPool.h
+        Private/include/Renderer/SkyConstants.h
+        Private/include/Renderer/SkyLight.h
         Private/include/Renderer/Surface.h
         Private/include/Renderer/SurfaceConstants.h
         Private/include/Renderer/Temporal.h
@@ -36,6 +48,7 @@ lattice_add_module(Renderer
         Public/include/Renderer/MeshRenderer.h
         Public/include/Renderer/Renderer.h
         Public/include/Renderer/Shapes.h
+        Public/include/Renderer/Sky.h
     PUBLIC_DEPS
         Lattice::Core
         Lattice::Geometry

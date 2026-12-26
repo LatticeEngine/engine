@@ -34,12 +34,17 @@ namespace lattice::scene {
 }
 
 namespace lattice::renderer {
+	class AtmosphereImages;
 	class Camera;
+	class DepthPyramid;
 	class GeometryBuffers;
+	class ImagePyramid;
 	class MeshRenderer;
 	class ShadowChanges;
 	class ShadowPages;
 	class ShadowPool;
+	class Sky;
+	class SkyLight;
 	struct Clipmap;
 	struct FrameConstants;
 	struct LocalLight;
@@ -49,6 +54,7 @@ namespace lattice::renderer {
 	struct ShadowBlock;
 	struct ShadowLightConstants;
 	struct ShadowObjectConstants;
+	struct SkyConstants;
 
 	/// The formats of the images the Renderer draws into.
 	struct RendererDesc {
@@ -62,7 +68,7 @@ namespace lattice::renderer {
 		rhi::TextureHandle depth;	///< of format RendererDesc::depthFormat, in the DepthWrite state; null if it is Unknown
 		std::uint32_t width{ 0 };	///< of both, in pixels
 		std::uint32_t height{ 0 };	///< of both, in pixels
-		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };	///< the background, linear
+		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };	///< the background, linear; not used with a Sky
 	};
 
 	/// How the shadows are drawn (ADR-0024, section 1).
@@ -79,6 +85,19 @@ namespace lattice::renderer {
 		/// Whether the parts of the shadows where nothing moved are kept from one frame to the next, instead of being drawn
 		/// again. To look for an error: the shadows must be the same without it, only slower.
 		bool cache{ true };
+	};
+
+	/// How the objects reflect the ones around them (ADR-0025, section 1). What they reflect of the sky is always there.
+	struct ReflectionSettings {
+		/// Whether a surface reflects the objects that are in the image, as they were in the image before: what is outside,
+		/// or hidden, is missing, and the sky is seen instead. Without it, its textures do not exist: they take about 9 MB at
+		/// 1280 x 720.
+		bool screen{ true };
+		/// Rougher surfaces only reflect the sky: from 0 to 1. The reflections fade before it.
+		float maxRoughness{ 0.5f };
+		/// How many times a ray can move through the image, for each pixel: from 1 to 256. With more of them, it goes further
+		/// among small objects.
+		std::uint32_t steps{ 48 };
 	};
 
 	/// What the last frame drew.
@@ -156,7 +175,8 @@ namespace lattice::renderer {
 		/// @name Lighting
 		/// @{
 
-		/// The light that comes from everywhere; the others are the Lights of the scene. None by default.
+		/// The light that comes from everywhere; the others are the Lights of the scene. None by default. It is added to the
+		/// one of a Sky.
 		[[nodiscard]] const AmbientLight& ambientLight() const noexcept { return _ambientLight; }
 		/// Takes effect at the next frame drawn.
 		void setAmbientLight(const AmbientLight& light) noexcept { _ambientLight = light; }
@@ -176,6 +196,23 @@ namespace lattice::renderer {
 		/// The depths seen by the lights, in the pages of shadowPageTable(): a D32Float texture, in the DepthWrite state. Null
 		/// if no light had shadows in the last frame.
 		[[nodiscard]] rhi::TextureHandle shadowPool() const noexcept { return _shadowTexture; }
+
+		/// @}
+
+		/// @name Reflections
+		/// @{
+
+		[[nodiscard]] const ReflectionSettings& reflectionSettings() const noexcept { return _reflectionSettings; }
+		/// Takes effect at the next frame drawn. After Camera::resetHistory(), a change of size or of camera, the first image
+		/// has no screen reflections.
+		/// @pre Each value is in the range ReflectionSettings gives.
+		void setReflectionSettings(const ReflectionSettings& settings) noexcept;
+		/// The depth of the last frame, smaller and smaller: an R32Float texture, in the ShaderRead state, whose first level has
+		/// the size of sceneTexture(). For the tests, and to look for an error. Null without ReflectionSettings::screen.
+		[[nodiscard]] rhi::TextureHandle depthPyramid() const noexcept;
+		/// The last image drawn, before the tone mapping, from half its size and smaller and smaller: an RGBA16Float texture, in
+		/// the ShaderRead state. Null without ReflectionSettings::screen.
+		[[nodiscard]] rhi::TextureHandle imagePyramid() const noexcept;
 
 		/// @}
 
@@ -222,10 +259,13 @@ namespace lattice::renderer {
 		friend class Camera;
 		friend class Light;
 		friend class MeshRenderer;
+		friend class Sky;
 		void add(Camera& camera);
 		void remove(Camera& camera);
 		void add(Light& light);
 		void remove(Light& light);
+		void add(Sky& sky);
+		void remove(Sky& sky);
 		void add(MeshRenderer& object);
 		void remove(MeshRenderer& object);
 		// Puts the box of the object where it is now, and where it was at the previous step if it is
@@ -249,17 +289,33 @@ namespace lattice::renderer {
 		// Creates what measureScene() needs, once. false if it failed, which is logged the first time.
 		bool createHistogram();
 		// Counts the pixels of _sceneTexture, in the ShaderRead state as its depth, by brightness. The CPU reads the result
-		// a few frames later.
-		void measureScene(rhi::CommandList& commandList, const Camera& camera);
+		// a few frames later. Without a sky, the background does not count.
+		void measureScene(rhi::CommandList& commandList, const Camera& camera, bool hasSky);
 		// The newest brightness measured for camera, in EV100, if one arrived since the last call. The
 		// images of other cameras, or older than its last resetExposure(), are forgotten.
 		std::optional<float> takeMeasure(const Camera& camera);
 
-		// The ambient light, and the strongest directional ones.
-		void fillLights(FrameConstants& frame, float alpha);
-		// What the draws of the frame need: the constants, the lights and the objects camera sees. jitter is in
+		// Gives the pyramids of the reflections the sizes of the scene and of the window, or destroys them if the settings
+		// say so. false if they cannot be used; a failure is logged once.
+		bool prepareReflections(const RenderTargets& targets);
+
+		// The Sky to draw, or nullptr: there is none, or what draws it cannot be created.
+		const Sky* findSky();
+		// Creates what draws the sky, once. false if it failed, which is logged the first time.
+		bool createSky();
+		// Where each pixel looks. frame is filled, jitter is in pixels of the scene.
+		void aimSky(SkyConstants& constants, const FrameConstants& frame, const Camera& camera, float aspect, float alpha, const math::Vec2& jitter) const;
+		// Covers what no object hides, in the target that is set, with the depth of the scene.
+		void drawSky(rhi::CommandList& commandList, const SkyConstants& constants);
+		void drawSkyMotion(rhi::CommandList& commandList, const SkyConstants& constants);
+
+		// The ambient light, and the strongest directional ones. With a sky, the strongest of all is the sun: its place goes
+		// to constants, and the air takes a part of its light.
+		void fillLights(FrameConstants& frame, const Sky* sky, SkyConstants& constants, float alpha);
+		// What the draws of the frame need: the constants, the lights, the sun in skyConstants if sky is not null, and the
+		// objects camera sees. jitter is in
 		// pixels of the scene. isNext: the previous image is the one before, from the same camera.
-		void prepareObjects(FrameConstants& frame, const Camera& camera, float aspect, float alpha, const math::Vec2& jitter, bool isNext);
+		void prepareObjects(FrameConstants& frame, const Sky* sky, SkyConstants& skyConstants, const Camera& camera, float aspect, float alpha, const math::Vec2& jitter, bool isNext);
 		// Creates what the shadows need, and gives the pool its size. false if it failed, which is logged the first time.
 		bool prepareShadows();
 		// Gives maps to the points and the spots of _localLights that cast shadows, in _shadowLights and _localMaps: the
@@ -272,7 +328,7 @@ namespace lattice::renderer {
 		// false if no light has shadows: nothing is changed. Otherwise the target, the viewport, the scissor and the
 		// slots of the frame must be set again; frame then says which maps each light has.
 		// isTemporal is whether the next images will hide the grain of this one.
-		bool updateShadows(rhi::CommandList& commandList, FrameConstants& frame, const math::Mat4& projection, float alpha, bool isTemporal);
+		bool updateShadows(rhi::CommandList& commandList, FrameConstants& frame, float alpha, bool isTemporal);
 		// The objects of the frame, into the target that is set: first their depth and their motion, then their
 		// colours where the depth is the same.
 		void drawMotion(rhi::CommandList& commandList);
@@ -312,6 +368,8 @@ namespace lattice::renderer {
 		const Surface* surface(std::string_view name);
 		// What every surface needs: the vertex shader, the default texture and sampler. Once.
 		bool createSurfaceResources();
+		// _skySampler, once. false if it failed.
+		bool createSkySampler();
 
 		rhi::Device& _device;
 		RendererDesc _desc;
@@ -322,7 +380,9 @@ namespace lattice::renderer {
 		rhi::TextureHandle _whiteTexture;
 		rhi::BufferHandle _noShadowTable;	// what the surfaces are given when there are no shadows: every slot must be set
 		rhi::BufferHandle _noShadowMaps;
+		rhi::TextureHandle _noSkyCube;		// the same without a sky
 		rhi::SamplerHandle _defaultSampler;
+		rhi::SamplerHandle _skySampler;		// linear and clamped
 		std::vector<std::unique_ptr<Surface>> _surfaces;	// a few: searched by name. Before _materials, which point to them
 		rhi::Pool<MaterialTag, std::unique_ptr<Material>> _materials;	// unique_ptr: a Material never moves
 
@@ -331,6 +391,8 @@ namespace lattice::renderer {
 		std::vector<const Light*> _directionalLights;	// of the frame; kept to avoid an allocation
 		bool _tooManyLightsLogged = false;
 		AmbientLight _ambientLight;
+		std::vector<const Sky*> _skies;		// enabled, in the order they were
+		bool _tooManySkiesLogged = false;
 		std::unordered_multimap<const scene::Node*, MeshRenderer*> _objects;	// enabled; found by node when one moves
 		geometry::DynamicBVH _tree;			// their boxes in the world; the user data is the MeshRenderer*
 		std::vector<Draw> _draws;			// kept to avoid an allocation per frame, like the next one
@@ -366,6 +428,20 @@ namespace lattice::renderer {
 		std::uint32_t _previousVersion = 0;			// Camera::_historyVersion
 		math::Mat4 _previousViewProjection;			// without the jitter
 		std::uint64_t _frameNumber = 0;				// of the images with a camera, from 1
+
+		// The sky (ADR-0025).
+		std::unique_ptr<AtmosphereImages> _atmosphere;	// null until there is a Sky
+		std::unique_ptr<SkyLight> _skyLight;	// null until there is a Sky, or screen reflections
+		rhi::PipelineHandle _skyPipeline;
+		rhi::PipelineHandle _skyMotionPipeline;
+		bool _skyFailed = false;			// not tried again
+
+		// The screen reflections (ADR-0025, section 5).
+		ReflectionSettings _reflectionSettings;
+		std::unique_ptr<DepthPyramid> _depthPyramid;	// null without them
+		std::unique_ptr<ImagePyramid> _imagePyramid;	// null like _depthPyramid
+		float _imageExposure = 1.0f;		// the one of the image in _imagePyramid
+		bool _reflectionsFailed = false;	// not tried again
 
 		// The shadows (ADR-0024).
 		ShadowSettings _shadowSettings;

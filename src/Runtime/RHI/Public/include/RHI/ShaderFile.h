@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file
-/// The .shader container (ADR-0018, section 4; ADR-0020, section 8; ADR-0021, section 6; ADR-0022, section 4): a header, the
+/// The .shader container (ADR-0018, section 4; ADR-0020, section 8; ADR-0021, section 6; ADR-0022, section 4; ADR-0025, section 6): a header, the
 /// bindings found by reflection with their names, then the bytecode. Written by lattice_shader_tool at build time, read by loadShader.
 ///
 /// Layout, little-endian, written field by field (never a memcpy of a struct, whose padding and
@@ -36,12 +36,12 @@ namespace lattice::rhi {
 	inline constexpr std::array<char, 4> kShaderFileMagic{'L', 'T', 'S', 'H'};
 
 	/// The layout version. Raised at every change of the layout: an older file is refused.
-	inline constexpr std::uint32_t kShaderFileVersion = 4;
+	inline constexpr std::uint32_t kShaderFileVersion = 5;
 
 	/// Constant buffer slots a shader may use: registers b0 to b7.
 	inline constexpr std::uint32_t kMaxConstantBufferSlots = 8;
-	/// Texture slots a shader may use, shared with the buffers it only reads: registers t0 to t15.
-	inline constexpr std::uint32_t kMaxTextureSlots = 16;
+	/// Texture slots a shader may use, shared with the buffers it only reads: registers t0 to t23.
+	inline constexpr std::uint32_t kMaxTextureSlots = 24;
 	/// Sampler slots a shader may use: registers s0 to s7.
 	inline constexpr std::uint32_t kMaxSamplerSlots = 8;
 	/// Slots of the buffers and textures a shader may write: registers u0 to u7.
@@ -57,6 +57,8 @@ namespace lattice::rhi {
 		case ShaderBindingKind::Buffer:         return kMaxTextureSlots;
 		case ShaderBindingKind::StorageBuffer:  return kMaxStorageSlots;
 		case ShaderBindingKind::StorageTexture: return kMaxStorageSlots;
+		case ShaderBindingKind::TextureCube:    return kMaxTextureSlots;
+		case ShaderBindingKind::StorageTextureArray: return kMaxStorageSlots;
 		}
 		return 0;
 	}
@@ -72,6 +74,8 @@ namespace lattice::rhi {
 		case ShaderBindingKind::Buffer:         return 't';
 		case ShaderBindingKind::StorageBuffer:  return 'u';
 		case ShaderBindingKind::StorageTexture: return 'u';
+		case ShaderBindingKind::TextureCube:    return 't';
+		case ShaderBindingKind::StorageTextureArray: return 'u';
 		}
 		return '?';
 	}

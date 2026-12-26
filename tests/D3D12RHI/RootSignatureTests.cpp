@@ -173,7 +173,7 @@ TEST_F(D3D12RootSignature, EveryTierRoundsUp)
 TEST_F(D3D12RootSignature, TexturesAndSamplersHaveTheirOwnTiers)
 {
 	struct Case { std::uint8_t highestSlot; std::uint32_t tier; };
-	const std::array<Case, 6> cases{ { {0, 1}, {1, 2}, {2, 4}, {4, 8}, {8, 16}, {15, 16} } };
+	const std::array<Case, 8> cases{ { {0, 1}, {1, 2}, {2, 4}, {4, 8}, {8, 16}, {15, 16}, {16, 24}, {23, 24} } };
 	for (const Case& c : cases) {
 		SCOPED_TRACE(int(c.highestSlot));
 		ShaderBytecode pixel = plainPixel;
@@ -205,15 +205,33 @@ TEST_F(D3D12RootSignature, BothStagesAddTheirTextures)
 	EXPECT_TRUE(errors.empty());
 }
 
+TEST_F(D3D12RootSignature, ACubeForOneShaderAndNotForTheOtherIsRefused)
+{
+	ShaderBytecode vertex = plainVertex;
+	ShaderBytecode pixel = plainPixel;
+	vertex.bindings = { ShaderBinding{ ShaderBindingKind::TextureCube, 2, 0 } };
+	pixel.bindings = { ShaderBinding{ ShaderBindingKind::TextureCube, 2, 0 }, ShaderBinding{ ShaderBindingKind::Texture, 3, 0 } };
+	const lattice::d3d12::Pipeline* pipeline = create(vertex, pixel);
+	ASSERT_NE(pipeline, nullptr);
+	EXPECT_EQ(pipeline->texturesRead, 0b1100u);
+	EXPECT_EQ(pipeline->cubesRead, 0b0100u);
+	EXPECT_TRUE(errors.empty());
+
+	pixel.bindings = { ShaderBinding{ ShaderBindingKind::Texture, 2, 0 } };
+	EXPECT_EQ(create(vertex, pixel), nullptr);
+	ASSERT_EQ(errors.size(), 1u);
+	EXPECT_NE(errors[0].find("slot t2 is a cube for one shader and a flat texture for the other"), std::string::npos) << errors[0];
+}
+
 TEST_F(D3D12RootSignature, ATextureOrSamplerSlotPastTheLastIsRefused)
 {
 	ShaderBytecode pixel = plainPixel;
-	pixel.bindings = { ShaderBinding{ ShaderBindingKind::Texture, 16, 0 } };
+	pixel.bindings = { ShaderBinding{ ShaderBindingKind::Texture, 24, 0 } };
 	EXPECT_EQ(create(plainVertex, pixel), nullptr);
 	pixel.bindings = { ShaderBinding{ ShaderBindingKind::Sampler, 8, 0 } };
 	EXPECT_EQ(create(plainVertex, pixel), nullptr);
 	ASSERT_EQ(errors.size(), 2u);
-	EXPECT_NE(errors[0].find("t16"), std::string::npos) << errors[0];
+	EXPECT_NE(errors[0].find("t24"), std::string::npos) << errors[0];
 	EXPECT_NE(errors[1].find("s8"), std::string::npos) << errors[1];
 }
 

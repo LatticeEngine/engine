@@ -231,7 +231,7 @@ namespace {
 		ASSERT_TRUE(decoded.has_value());
 		ASSERT_EQ(decoded->bindings.size(), 2u);
 		EXPECT_EQ(decoded->bindings[0].kind, ShaderBindingKind::Texture);
-		EXPECT_EQ(decoded->bindings[0].slot, 15);
+		EXPECT_EQ(decoded->bindings[0].slot, 23);
 		EXPECT_EQ(decoded->bindings[0].size, 0u);
 		EXPECT_EQ(decoded->bindings[1].kind, ShaderBindingKind::Sampler);
 		EXPECT_EQ(decoded->bindings[1].slot, 7);
@@ -258,6 +258,8 @@ namespace {
 			ShaderBinding{ShaderBindingKind::Buffer, kMaxTextureSlots - 1, 48, "objects", {}},
 			ShaderBinding{ShaderBindingKind::StorageBuffer, 0, 4, "visible", {}},
 			ShaderBinding{ShaderBindingKind::StorageTexture, kMaxStorageSlots - 1, 0, "image", {}},
+			ShaderBinding{ShaderBindingKind::TextureCube, 5, 0, "sky", {}},
+			ShaderBinding{ShaderBindingKind::StorageTextureArray, 3, 0, "faces", {}},
 			// The letters do not share their slots.
 			ShaderBinding{ShaderBindingKind::Texture, 0, 0, "source", {}},
 			ShaderBinding{ShaderBindingKind::ConstantBuffer, 0, 16, "Settings", {}},
@@ -289,6 +291,8 @@ namespace {
 		refused(ShaderBindingKind::Texture, ShaderBindingKind::Buffer, "texture-buffer.shader", "t2");
 		refused(ShaderBindingKind::Buffer, ShaderBindingKind::Texture, "buffer-texture.shader", "t2");
 		refused(ShaderBindingKind::StorageBuffer, ShaderBindingKind::StorageTexture, "storage-both.shader", "u2");
+		refused(ShaderBindingKind::Texture, ShaderBindingKind::TextureCube, "texture-cube.shader", "t2");
+		refused(ShaderBindingKind::StorageTexture, ShaderBindingKind::StorageTextureArray, "storage-cube.shader", "u2");
 	}
 
 	TEST_F(ShaderFile, ABufferOrAStoragePastTheLastSlotIsRefused)
@@ -301,9 +305,20 @@ namespace {
 			ASSERT_EQ(errors.size(), 1u) << name;
 			EXPECT_NE(errors[0].find(place), std::string::npos) << errors[0];
 		};
-		refused(ShaderBindingKind::Buffer, kMaxTextureSlots, "t16-buffer.shader", "t16");
+		refused(ShaderBindingKind::Buffer, kMaxTextureSlots, "t24-buffer.shader", "t24");
+		refused(ShaderBindingKind::TextureCube, kMaxTextureSlots, "t24-cube.shader", "t24");
+		refused(ShaderBindingKind::StorageTextureArray, kMaxStorageSlots, "u8-cube.shader", "u8");
 		refused(ShaderBindingKind::StorageBuffer, kMaxStorageSlots, "u8-buffer.shader", "u8");
 		refused(ShaderBindingKind::StorageTexture, kMaxStorageSlots, "u8-texture.shader", "u8");
+	}
+
+	TEST_F(ShaderFile, Version4IsRefused)
+	{
+		std::vector<std::byte> file = encodeShaderFile(sample(), ShaderFormat::DXIL);
+		file[4] = std::byte{4};
+		EXPECT_FALSE(decodeShaderFile(file, ShaderFormat::DXIL, "version4.shader").has_value());
+		ASSERT_EQ(errors.size(), 1u);
+		EXPECT_NE(errors[0].find("version4.shader"), std::string::npos);
 	}
 
 	TEST_F(ShaderFile, Version3IsRefused)
@@ -423,11 +438,11 @@ namespace {
 	{
 		ShaderBytecode shader = sample();
 		shader.bindings = {ShaderBinding{ShaderBindingKind::Texture, kMaxTextureSlots, 0}};
-		EXPECT_FALSE(decodeShaderFile(encodeShaderFile(shader, ShaderFormat::DXIL), ShaderFormat::DXIL, "t16.shader").has_value());
+		EXPECT_FALSE(decodeShaderFile(encodeShaderFile(shader, ShaderFormat::DXIL), ShaderFormat::DXIL, "t24.shader").has_value());
 		shader.bindings = {ShaderBinding{ShaderBindingKind::Sampler, kMaxSamplerSlots, 0}};
 		EXPECT_FALSE(decodeShaderFile(encodeShaderFile(shader, ShaderFormat::DXIL), ShaderFormat::DXIL, "s8.shader").has_value());
 		ASSERT_EQ(errors.size(), 2u);
-		EXPECT_NE(errors[0].find("slot t16, the last slot is t15"), std::string::npos) << errors[0];
+		EXPECT_NE(errors[0].find("slot t24, the last slot is t23"), std::string::npos) << errors[0];
 		EXPECT_NE(errors[1].find("slot s8, the last slot is s7"), std::string::npos) << errors[1];
 	}
 
@@ -518,7 +533,7 @@ namespace {
 	TEST_F(ShaderFile, AnUnknownBindingKindIsRefused)
 	{
 		std::vector<std::byte> file = encodeShaderFile(sample(), ShaderFormat::DXIL);
-		file[16] = std::byte{7};
+		file[16] = std::byte{static_cast<std::uint8_t>(ShaderBindingKind::StorageTextureArray) + 1};
 		EXPECT_FALSE(decodeShaderFile(file, ShaderFormat::DXIL, "kind.shader").has_value());
 		EXPECT_EQ(errors.size(), 1u);
 	}

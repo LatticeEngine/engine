@@ -53,7 +53,8 @@ namespace lattice::renderer {
 
 		/// For a directional light, in lux, on a surface that faces it: about 100 000 for the sun at noon,
 		/// 400 at sunset, 0.2 for the moon. 100 000 by default, which suits the default exposure of a
-		/// Camera.
+		/// Camera. With a Sky, the strongest one is the sun, and this is its light above the air: about 120 000, at any
+		/// hour.
 		///
 		/// For a point light or a spot, in lumens, as written on the box of a bulb: about 800 for 60 W,
 		/// the default. In full sun, it cannot be seen: lower the exposure of the Camera to 5 to 8.

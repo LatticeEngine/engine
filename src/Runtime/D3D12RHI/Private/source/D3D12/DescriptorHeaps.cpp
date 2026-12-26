@@ -70,7 +70,7 @@ namespace lattice::d3d12 {
 		return view;
 	}
 
-	D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeaps::addView(ID3D12Resource& texture, DXGI_FORMAT format)
+	D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeaps::addView(ID3D12Resource& texture, DXGI_FORMAT format, bool isCube)
 	{
 		const D3D12_CPU_DESCRIPTOR_HANDLE view = takeView();
 		if (view.ptr == 0)
@@ -78,9 +78,18 @@ namespace lattice::d3d12 {
 
 		D3D12_SHADER_RESOURCE_VIEW_DESC desc{};
 		desc.Format = format != DXGI_FORMAT_UNKNOWN ? format : texture.GetDesc().Format;
-		desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
 		desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-		desc.Texture2D.MipLevels = static_cast<UINT>(-1);	// all of them
+		// Each dimension has its own part of a union.
+		if (isCube)
+		{
+			desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+			desc.TextureCube.MipLevels = static_cast<UINT>(-1);
+		}
+		else
+		{
+			desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+			desc.Texture2D.MipLevels = static_cast<UINT>(-1);	// all of them
+		}
 		_device->CreateShaderResourceView(&texture, &desc, view);
 		return view;
 	}
@@ -117,7 +126,7 @@ namespace lattice::d3d12 {
 		return view;
 	}
 
-	D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeaps::addStorageTextureView(ID3D12Resource& texture, std::uint32_t level)
+	D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeaps::addStorageTextureView(ID3D12Resource& texture, std::uint32_t level, bool isCube)
 	{
 		const D3D12_CPU_DESCRIPTOR_HANDLE view = takeView();
 		if (view.ptr == 0)
@@ -125,8 +134,17 @@ namespace lattice::d3d12 {
 
 		D3D12_UNORDERED_ACCESS_VIEW_DESC desc{};
 		desc.Format = texture.GetDesc().Format;
-		desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-		desc.Texture2D.MipSlice = level;
+		if (isCube)	// there is no cube to write, only an array
+		{
+			desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+			desc.Texture2DArray.MipSlice = level;
+			desc.Texture2DArray.ArraySize = 6;
+		}
+		else
+		{
+			desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+			desc.Texture2D.MipSlice = level;
+		}
 		_device->CreateUnorderedAccessView(&texture, nullptr, &desc, view);
 		return view;
 	}

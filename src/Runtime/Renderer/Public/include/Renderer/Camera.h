@@ -66,7 +66,7 @@ namespace lattice::renderer {
 		/// Manual by default.
 		[[nodiscard]] ExposureMode exposureMode() const noexcept { return _exposureMode; }
 		/// In the Automatic mode, the Renderer measures the brightness of each image, without the
-		/// background, and the exposure follows it two or three frames later. Going to this mode is like
+		/// background if there is no Sky, and the exposure follows it two or three frames later. Going to this mode is like
 		/// resetExposure().
 		void setExposureMode(ExposureMode mode) noexcept;
 		/// The automatic exposure never leaves these limits, in EV100: a night stays dark. 0 and 16 by

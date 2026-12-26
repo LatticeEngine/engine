@@ -667,6 +667,7 @@ namespace lattice::d3d12 {
 
 		bool isCompute = false;
 		std::uint32_t constantsRead = 0;	// bit N for bN
+		std::uint32_t flatRead = 0;			// bit N for tN, read as a Texture2D
 		for (const rhi::ShaderBytecode* shader : shaders)
 		{
 			isCompute = shader->stage == rhi::ShaderStage::Compute;
@@ -688,6 +689,11 @@ namespace lattice::d3d12 {
 					break;
 				case rhi::ShaderBindingKind::Texture:
 					bindings.texturesRead |= bit;
+					flatRead |= bit;
+					break;
+				case rhi::ShaderBindingKind::TextureCube:
+					bindings.texturesRead |= bit;
+					bindings.cubesRead |= bit;
 					break;
 				case rhi::ShaderBindingKind::Buffer:
 					if (!setSize(bindings.bufferStrides[binding.slot], binding))
@@ -703,6 +709,10 @@ namespace lattice::d3d12 {
 					break;
 				case rhi::ShaderBindingKind::StorageTexture:
 					bindings.storageTexturesUsed |= bit;
+					break;
+				case rhi::ShaderBindingKind::StorageTextureArray:
+					bindings.storageTexturesUsed |= bit;
+					bindings.cubesWritten |= bit;
 					break;
 				}
 			}
@@ -721,9 +731,15 @@ namespace lattice::d3d12 {
 			return false;
 		}
 
+		if (const std::uint32_t both = flatRead & bindings.cubesRead; both != 0)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": slot t{} is a cube for one shader and a flat texture for the other", name, std::countr_zero(both));
+			return false;
+		}
+
 		// bit_width: the highest slot used + 1.
 		bindings.constantSlots = slotTier(std::bit_width(constantsRead));
-		bindings.textureSlots = slotTier(std::bit_width(bindings.texturesRead | bindings.buffersRead));
+		bindings.textureSlots = std::min(slotTier(std::bit_width(bindings.texturesRead | bindings.buffersRead)), rhi::kMaxTextureSlots);	// 24 is not a power of two
 		bindings.samplerSlots = slotTier(std::bit_width(bindings.samplersRead));
 		bindings.storageSlots = slotTier(std::bit_width(storageUsed));
 		bindings.rootSignature = rootSignature({ bindings.constantSlots, bindings.textureSlots, bindings.samplerSlots, bindings.storageSlots, isCompute });
@@ -851,6 +867,12 @@ namespace lattice::d3d12 {
 		if (desc.width == 0 || desc.height == 0 || desc.width > rhi::kMaxTextureSize || desc.height > rhi::kMaxTextureSize)
 		{
 			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": its size is {}x{}, each side must be from 1 to {}", desc.name, desc.width, desc.height, rhi::kMaxTextureSize);
+			return {};
+		}
+
+		if (desc.isCube && (desc.usage != rhi::TextureUsage::Storage || desc.width != desc.height))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": a cube must be a storage texture with square faces, not {}x{}", desc.name, desc.width, desc.height);
 			return {};
 		}
 
@@ -1106,7 +1128,7 @@ namespace lattice::d3d12 {
 		resourceDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
 		resourceDesc.Width = desc.width;
 		resourceDesc.Height = desc.height;
-		resourceDesc.DepthOrArraySize = 1;
+		resourceDesc.DepthOrArraySize = desc.isCube ? 6 : 1;
 		resourceDesc.MipLevels = static_cast<UINT16>(desc.levelCount);
 		resourceDesc.Format = toDxgi(desc.format);
 		resourceDesc.SampleDesc.Count = 1;
@@ -1126,11 +1148,12 @@ namespace lattice::d3d12 {
 			texture.resource->SetName(toWide(desc.name).c_str());
 
 		// One view to read every level, one to write each level.
-		texture.srv = _descriptors->addView(*texture.resource.Get());
+		texture.isCube = desc.isCube;
+		texture.srv = _descriptors->addView(*texture.resource.Get(), DXGI_FORMAT_UNKNOWN, desc.isCube);
 		bool hasViews = texture.srv.ptr != 0;
 		for (std::uint32_t level = 0; hasViews && level < desc.levelCount; ++level)
 		{
-			const D3D12_CPU_DESCRIPTOR_HANDLE view = _descriptors->addStorageTextureView(*texture.resource.Get(), level);
+			const D3D12_CPU_DESCRIPTOR_HANDLE view = _descriptors->addStorageTextureView(*texture.resource.Get(), level, desc.isCube);
 			hasViews = view.ptr != 0;
 			if (hasViews)
 				texture.uavs.push_back(view);

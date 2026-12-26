@@ -216,7 +216,7 @@ namespace {
 	constexpr std::string_view kEnginePrefix = "Lattice";
 
 	/// The kind of binding of a resource, or nothing for one the engine cannot bind: raw and typed
-	/// buffers, buffers with a counter, cube maps, volumes, texture arrays, textures of signed
+	/// buffers, buffers with a counter, volumes, texture arrays that are only read, textures of signed
 	/// integers, comparison samplers (ADR-0020, section 8; ADR-0022, sections 2 and 3).
 	std::optional<ShaderBindingKind> bindingKind(const D3D12_SHADER_INPUT_BIND_DESC& bind)
 	{
@@ -224,10 +224,15 @@ namespace {
 		case D3D_SIT_CBUFFER:
 			return ShaderBindingKind::ConstantBuffer;
 		case D3D_SIT_TEXTURE:
-			// Buffer<float4>, TextureCube and the others have this type too.
+			// Buffer<float4>, Texture3D and the others have this type too.
 			if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2D
 				&& bind.ReturnType != D3D_RETURN_TYPE_SINT) {	// uint: Format::R32Uint
 				return ShaderBindingKind::Texture;
+			}
+			// A cube is read through a sampler, which cannot read integers.
+			if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE
+				&& bind.ReturnType != D3D_RETURN_TYPE_SINT && bind.ReturnType != D3D_RETURN_TYPE_UINT) {
+				return ShaderBindingKind::TextureCube;
 			}
 			return std::nullopt;
 		case D3D_SIT_SAMPLER:
@@ -243,6 +248,9 @@ namespace {
 			// RWBuffer and RWTexture3D have this type too. Integers are allowed.
 			if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2D) {
 				return ShaderBindingKind::StorageTexture;
+			}
+			if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {	// the faces of a cube
+				return ShaderBindingKind::StorageTextureArray;
 			}
 			return std::nullopt;
 		default:
@@ -440,8 +448,8 @@ namespace {
 			const std::optional<ShaderBindingKind> kind = bindingKind(bind);
 			if (!kind) {
 				std::snprintf(message, sizeof(message),
-					"uses %s: the engine binds only cbuffer, Texture2D of floats or uint, SamplerState, StructuredBuffer, "
-					"RWStructuredBuffer without a counter and RWTexture2D (ADR-0022)", bind.Name);
+					"uses %s: the engine binds only cbuffer, Texture2D of floats or uint, TextureCube of floats, SamplerState, "
+					"StructuredBuffer, RWStructuredBuffer without a counter, RWTexture2D and RWTexture2DArray (ADR-0025)", bind.Name);
 				printError(input, message);
 				return std::nullopt;
 			}
@@ -463,7 +471,8 @@ namespace {
 				return std::nullopt;
 			}
 
-			const bool isStorage = *kind == ShaderBindingKind::StorageBuffer || *kind == ShaderBindingKind::StorageTexture;
+			const bool isStorage = *kind == ShaderBindingKind::StorageBuffer || *kind == ShaderBindingKind::StorageTexture
+				|| *kind == ShaderBindingKind::StorageTextureArray;
 			if (isStorage && stage != ShaderStage::Compute) {
 				std::snprintf(message, sizeof(message), "%s uses u%u: only a compute shader can write to a resource (ADR-0022)",
 					bind.Name, bind.BindPoint);
@@ -501,16 +510,17 @@ namespace {
 	constexpr std::uint32_t kSurfaceTextureSlots = 8;
 	constexpr std::uint32_t kSurfaceSamplerSlots = 4;
 
-	/// Whether a surface shader only reads its own slots, and no buffer, the engine's resources aside. Prints an
+	/// Whether a surface shader only reads its own slots, and no buffer nor cube, the engine's resources aside. Prints an
 	/// error naming the resource if not.
 	bool checkSurfaceSlots(const std::vector<ShaderBinding>& bindings, const std::filesystem::path& input)
 	{
 		char message[256];
 		for (const ShaderBinding& binding : bindings) {
 			const bool isEngine = binding.name.starts_with(kEnginePrefix);
-			if (binding.kind == ShaderBindingKind::Buffer && !isEngine) {
+			if ((binding.kind == ShaderBindingKind::Buffer || binding.kind == ShaderBindingKind::TextureCube) && !isEngine) {
 				std::snprintf(message, sizeof(message),
-					"%s is a StructuredBuffer: a surface has only a cbuffer Material, Texture2D and SamplerState (ADR-0022)", binding.name.c_str());
+					"%s is a %s: a surface has only a cbuffer Material, Texture2D and SamplerState (ADR-0022)", binding.name.c_str(),
+					binding.kind == ShaderBindingKind::Buffer ? "StructuredBuffer" : "TextureCube");
 				printError(input, message);
 				return false;
 			}
@@ -520,10 +530,12 @@ namespace {
 			case ShaderBindingKind::ConstantBuffer: isSurfaceSlot = binding.slot == kSurfaceConstantSlot; break;
 			case ShaderBindingKind::Texture:        isSurfaceSlot = binding.slot < kSurfaceTextureSlots; break;
 			case ShaderBindingKind::Sampler:        isSurfaceSlot = binding.slot < kSurfaceSamplerSlots; break;
-			// A surface is a pixel shader: collectBindings already refused the last two.
+			// A surface is a pixel shader: collectBindings already refused the last three.
 			case ShaderBindingKind::Buffer:
+			case ShaderBindingKind::TextureCube:
 			case ShaderBindingKind::StorageBuffer:
-			case ShaderBindingKind::StorageTexture: break;
+			case ShaderBindingKind::StorageTexture:
+			case ShaderBindingKind::StorageTextureArray: break;
 			}
 
 			if (!isSurfaceSlot && !isEngine) {

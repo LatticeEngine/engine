@@ -375,6 +375,70 @@ TEST_F(D3D12Exposure, TheShaderCountsEveryPixelOnce)
 	device->destroy(pipeline);
 }
 
+// Several steps in each group of 8 x 8 pixels, and groups that go past the edges of the image.
+TEST_F(D3D12Exposure, TheShaderCountsAMixedImage)
+{
+	constexpr std::uint32_t kImageWidth = 37;
+	constexpr std::uint32_t kImageHeight = 21;
+	constexpr std::array<std::uint8_t, 6> kGreys{ 0, 10, 23, 57, 120, 200 };	// far from the edges of their steps
+	std::vector<std::byte> pixels;
+	Histogram expected{};
+	for (std::uint32_t y = 0; y < kImageHeight; ++y)
+		for (std::uint32_t x = 0; x < kImageWidth; ++x) {
+			const std::uint8_t grey = kGreys[(x * x + 3 * y) % kGreys.size()];
+			pixels.insert(pixels.end(), { std::byte{ grey }, std::byte{ grey }, std::byte{ grey }, std::byte{ 255 } });
+			++expected[grey == 0 ? 0 : stepAt(std::log2(static_cast<float>(grey) / 255.0f * 8.0f))];
+		}
+
+	const std::optional<lattice::rhi::ShaderBytecode> shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, "LatticeHistogram", lattice::rhi::ShaderStage::Compute);
+	ASSERT_TRUE(shader.has_value());
+	lattice::rhi::ComputePipelineDesc pipelineDesc;
+	pipelineDesc.computeShader = &*shader;
+	const lattice::rhi::ComputePipelineHandle pipeline = device->createComputePipeline(pipelineDesc);
+	const Histogram zeros{};
+	lattice::rhi::BufferDesc bufferDesc;
+	bufferDesc.usage = lattice::rhi::BufferUsage::Storage;
+	bufferDesc.size = sizeof(zeros);
+	bufferDesc.stride = 4;
+	bufferDesc.initialData = zeros.data();
+	const lattice::rhi::BufferHandle histogram = device->createBuffer(bufferDesc);
+	const std::array levels{ lattice::rhi::TextureLevel{ pixels.data() } };
+	lattice::rhi::TextureDesc imageDesc;
+	imageDesc.usage = lattice::rhi::TextureUsage::Sampled;
+	imageDesc.format = Format::RGBA8Unorm;
+	imageDesc.width = kImageWidth;
+	imageDesc.height = kImageHeight;
+	imageDesc.levels = levels;
+	const TextureHandle image = device->createTexture(imageDesc);
+	HistogramConstants constants;
+	constants.width = kImageWidth;
+	constants.height = kImageHeight;
+
+	device->beginFrame();
+	list->begin();
+	list->setComputePipeline(pipeline);
+	list->setTexture(0, image);
+	list->setTexture(1, image);	// not read: hasDepth is 0
+	list->setStorageBuffer(0, histogram);
+	list->setConstants(0, constants);
+	list->dispatch((kImageWidth + 7) / 8, (kImageHeight + 7) / 8);
+	list->barrier(histogram, ResourceState::ShaderWrite, ResourceState::CopySource);
+	const ReadbackHandle readback = list->readBuffer(histogram, 0, sizeof(Histogram));
+	list->end();
+	device->submit(*list);
+	device->endFrame();
+	device->waitIdle();
+
+	const std::optional<ReadbackData> data = device->takeReadback(readback);
+	ASSERT_TRUE(data.has_value());
+	Histogram counts{};
+	std::memcpy(counts.data(), data->pixels.data(), sizeof(counts));
+	EXPECT_EQ(counts, expected);
+	device->destroy(pipeline);
+	device->destroy(histogram);
+	device->destroy(image);
+}
+
 TEST_F(D3D12Exposure, TheFirstMeasureIsAppliedAtOnce)
 {
 	Camera& camera = makeCamera();
