@@ -320,13 +320,14 @@ endfunction()
 # lattice_add_motifs(<target>
 #     FILES <file.gltf|file.glb> ...
 #     SCALE <metres>    optional: the size of one unit of these files, for the ones not in metres
+#     FLIP_GREEN        optional: their normal maps were made for DirectX or Unreal, whose green goes down
 # )
 #
 # Turns each model into assets/<Name>.motif next to <target>'s executable (ADR-0026, section 2), with
-# lattice_asset_tool. It runs again when the model, one of the files it reads (.bin) or the tool changes, and
+# lattice_asset_tool. It runs again when the model, one of the files it reads (.bin, images) or the tool changes, and
 # a model that cannot be read fails the build. Call it once per set of options.
 function(lattice_add_motifs target)
-    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "SCALE" "FILES")
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "FLIP_GREEN" "SCALE" "FILES")
 
     if(ARG_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "lattice_add_motifs(${target}): unknown arguments ${ARG_UNPARSED_ARGUMENTS}")
@@ -341,6 +342,9 @@ function(lattice_add_motifs target)
     set(options "")
     if(DEFINED ARG_SCALE)
         list(APPEND options --scale ${ARG_SCALE})
+    endif()
+    if(ARG_FLIP_GREEN)
+        list(APPEND options --flip-green)
     endif()
 
     _lattice_executable_dir(${target} binaryDir executableDir)

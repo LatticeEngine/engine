@@ -243,7 +243,7 @@ namespace lattice::assettool {
 					addNode(node);
 				if (_motif.meshes.empty())
 					_report.warnings.push_back("it has no triangles to show");
-				if (!convertMaterials(_model, _motif, _report))
+				if (!convertMaterials(_model, _options.flipGreen, _motif, _report))
 					return std::nullopt;
 				return std::move(_motif);
 			}

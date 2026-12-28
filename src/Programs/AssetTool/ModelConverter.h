@@ -11,6 +11,7 @@
 namespace lattice::assettool {
 	struct ConvertOptions {
 		float scale{ 1.0f };	///< metres in one unit of the file
+		bool flipGreen{ false };	///< the green of its normal maps goes down, as for DirectX and Unreal
 	};
 
 	/// The motif of a model, in the conventions of the engine (ADR-0007): left-handed, triangles clockwise.

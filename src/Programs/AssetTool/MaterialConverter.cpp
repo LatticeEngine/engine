@@ -43,9 +43,18 @@ namespace lattice::assettool {
 			}
 		}
 
+		/// Turns the relief of a normal map upside down.
+		void flipGreen(Image& image)
+		{
+			std::vector<std::byte>& pixels = image.levels[0];
+			for (std::size_t i = 1; i < pixels.size(); i += 4)
+				pixels[i] = kFull ^ pixels[i];	// 255 minus it
+		}
+
 		class MaterialConverter {
 		public:
-			MaterialConverter(const SourceModel& model, asset::MotifData& motif, Report& report) : _model(model), _motif(motif), _report(report) {}
+			MaterialConverter(const SourceModel& model, bool flipsGreen, asset::MotifData& motif, Report& report)
+				: _model(model), _flipsGreen(flipsGreen), _motif(motif), _report(report) {}
 
 			bool convert()
 			{
@@ -107,6 +116,8 @@ namespace lattice::assettool {
 				std::optional<Image> image = use == Use::Orm ? packOrm(first, second, strength) : decode(first, use == Use::Color ? ColorSpace::Srgb : ColorSpace::Linear);
 				if (!image)
 					return false;
+				if (use == Use::Normals && _flipsGreen)
+					flipGreen(*image);
 				if (use == Use::Normals && strength != 1.0f)
 					scaleRelief(*image, strength);
 
@@ -175,15 +186,16 @@ namespace lattice::assettool {
 			}
 
 			const SourceModel& _model;
+			bool _flipsGreen;
 			asset::MotifData& _motif;
 			Report& _report;
 			std::map<Key, std::uint32_t> _textures;	///< those of the motif
 		};
 	}
 
-	bool convertMaterials(const SourceModel& model, asset::MotifData& motif, Report& report)
+	bool convertMaterials(const SourceModel& model, bool flipGreen, asset::MotifData& motif, Report& report)
 	{
-		return MaterialConverter(model, motif, report).convert();
+		return MaterialConverter(model, flipGreen, motif, report).convert();
 	}
 
 	std::string shorten(const std::string& name)

@@ -69,11 +69,13 @@ TEST(Motifs, AModelIsConvertedByTheBuild)
 	expectNear(box.max, Vec3(0.0f, 1.0f, 0.0f));
 }
 
-TEST(Motifs, TheScaleOfItsUnitIsApplied)
+TEST(Motifs, TheOptionsOfTheBuildAreApplied)
 {
 	const std::optional<MotifData> motif = load("Centimetres.motif");
 	ASSERT_TRUE(motif.has_value());
 	expectNear(motif->nodes.at(0).position, Vec3(-1.0f, 0.0f, 0.0f));	// 100 cm
 	EXPECT_EQ(motif->nodes[0].scale, Vec3(1.0f, 1.0f, 1.0f));
 	expectNear(lattice::renderer::computeBounds(motif->meshes.at(0).parts.at(0).triangles).max, Vec3(0.0f, 0.01f, 0.0f));
+	// The second half of a BC5 block is its green, and starts with its value when it is the same everywhere.
+	EXPECT_NEAR(std::to_integer<int>(motif->textures.at(motif->materials.at(0).normalMap).levels.at(0).at(8)), 255 - 200, 1);
 }

@@ -38,6 +38,9 @@ foreach(expected "Out.motif:" "a\\ folder/Car.gltf" "a\\ folder/Car.bin" "a\\ fo
     endif()
 endforeach()
 
+# An option without a value, between two that have one.
+run(FlipGreen "" --input ${car} --flip-green --output ${output})
+
 # The error names the model.
 file(WRITE "${WORK_DIR}/a folder/Paint.png" "not an image")
 run(DamagedImage "a folder/Car.gltf: error: image \"Paint.png\" cannot be read" --input ${car} --output ${output})

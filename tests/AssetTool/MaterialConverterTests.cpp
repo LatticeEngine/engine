@@ -88,7 +88,7 @@ namespace {
 		{
 			report = {};
 			MotifData motif = motifWith({ 0 });
-			EXPECT_TRUE(convertMaterials(model, motif, report)) << report.error;
+			EXPECT_TRUE(convertMaterials(model, false, motif, report)) << report.error;
 			return motif;
 		}
 
@@ -106,7 +106,7 @@ TEST_F(MaterialConverter, OnlyWhatIsUsedIsKept)
 	model.materials[0].baseColorMap = 0;
 	model.images.push_back({ "Damaged", {} });	// never read
 	MotifData motif = motifWith({ 3, kNoIndex, 1, 3 });
-	ASSERT_TRUE(convertMaterials(model, motif, report)) << report.error;
+	ASSERT_TRUE(convertMaterials(model, false, motif, report)) << report.error;
 
 	ASSERT_EQ(motif.materials.size(), 2u);
 	const auto& parts = motif.meshes[0].parts;
@@ -152,7 +152,7 @@ TEST_F(MaterialConverter, MaterialsShareTheirImages)
 	model.images = { file("Wood", 4, 4, slopes) };
 	model.materials = { { .normalMap = 0 }, { .roughness = 1.0f, .normalMap = 0 }, { .normalMap = 0, .normalScale = 2.0f } };
 	MotifData motif = motifWith({ 0, 1, 2 });
-	ASSERT_TRUE(convertMaterials(model, motif, report)) << report.error;
+	ASSERT_TRUE(convertMaterials(model, false, motif, report)) << report.error;
 	EXPECT_EQ(motif.textures.size(), 2u);
 	EXPECT_EQ(motif.materials[0].normalMap, motif.materials[1].normalMap);
 	EXPECT_NE(motif.materials[0].normalMap, motif.materials[2].normalMap);	// another relief
@@ -213,6 +213,21 @@ TEST_F(MaterialConverter, TheScaleOfTheReliefGoesIntoTheImage)
 	EXPECT_NEAR(std::to_integer<int>(texture.levels[0][8]), 128, 1);
 }
 
+TEST_F(MaterialConverter, TheGreenOfTheReliefCanBeFlipped)
+{
+	SourceModel model;
+	model.images = { file("Relief", 8, 8, slopes) };
+	model.materials = { { .baseColorMap = 0, .normalMap = 0, .metallicRoughnessMap = 0 } };
+	const MotifData same = convert(model);
+	MotifData flipped = motifWith({ 0 });
+	ASSERT_TRUE(convertMaterials(model, true, flipped, report)) << report.error;
+	const Image expected = paint(8, 8, ColorSpace::Linear, [](auto x, auto y) { const Pixel color = slopes(x, y); return Pixel{ color[0], 255 - color[1], color[2], 255 }; });
+	EXPECT_EQ(flipped.textures.at(flipped.materials.at(0).normalMap).hash, hashOf(expected, ImageContent::Normals));
+	// Only the relief.
+	EXPECT_EQ(flipped.textures.at(flipped.materials[0].baseColorMap).hash, same.textures.at(same.materials.at(0).baseColorMap).hash);
+	EXPECT_EQ(flipped.textures.at(flipped.materials[0].ormMap).hash, same.textures.at(same.materials[0].ormMap).hash);
+}
+
 // --- What is said ---
 
 TEST_F(MaterialConverter, SaysThatAnImageIsResized)
@@ -235,11 +250,11 @@ TEST_F(MaterialConverter, RefusesADamagedImageOrValue)
 	for (const SourceMaterial& material : { SourceMaterial{ .baseColorMap = 0 }, SourceMaterial{ .normalMap = 0 }, SourceMaterial{ .metallicRoughnessMap = 0 }, SourceMaterial{ .occlusionMap = 0 } }) {
 		model.materials = { material };
 		MotifData motif = motifWith({ 0 });
-		EXPECT_FALSE(convertMaterials(model, motif, report));
+		EXPECT_FALSE(convertMaterials(model, false, motif, report));
 		EXPECT_NE(report.error.find("image \"Wood\" cannot be read"), std::string::npos) << report.error;
 	}
 	model.materials = { { .name = "Lamp", .emissive = Vec3(0.0f, std::numeric_limits<float>::infinity(), 0.0f) } };
 	MotifData motif = motifWith({ 0 });
-	EXPECT_FALSE(convertMaterials(model, motif, report));
+	EXPECT_FALSE(convertMaterials(model, false, motif, report));
 	EXPECT_NE(report.error.find("material \"Lamp\""), std::string::npos) << report.error;
 }

@@ -31,7 +31,8 @@
             "POSITION": 0,
             "TEXCOORD_0": 1
           },
-          "indices": 2
+          "indices": 2,
+          "material": 0
         }
       ]
     }
@@ -87,6 +88,24 @@
     {
       "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAQAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAIA/AACAPwAAgD8AAAAAAAAAAAAAAAAAAAEAAgAAAAIAAwA=",
       "byteLength": 92
+    }
+  ],
+  "materials": [
+    {
+      "name": "Relief",
+      "normalTexture": {
+        "index": 0
+      }
+    }
+  ],
+  "textures": [
+    {
+      "source": 0
+    }
+  ],
+  "images": [
+    {
+      "uri": "Relief.png"
     }
   ]
 }

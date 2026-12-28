@@ -182,6 +182,7 @@ lattice_add_motifs(lattice_tests FILES
 lattice_add_motifs(lattice_tests FILES
     Motifs/Centimetres.gltf
     SCALE 0.01
+    FLIP_GREEN
 )
 
 include(GoogleTest)

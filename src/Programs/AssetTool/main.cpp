@@ -4,9 +4,13 @@
 ///
 ///     lattice_asset_tool --input <file.gltf|file.glb> --output <file.motif>
 ///                        [--depfile <file.d>] [--scale <metres in one unit of the file>]
+///                        [--flip-green]
 ///
 /// --depfile receives the list of the files it read, in the format of make: the build then runs the tool
 /// again when one of them changes.
+///
+/// --flip-green is for a model whose normal maps were made for DirectX or Unreal: their relief looks inside out
+/// without it.
 ///
 /// It runs inside the build: errors go to stderr as "<file>: error: <message>", which Visual Studio shows
 /// in its error list, and the exit code 1 fails the build.
@@ -56,6 +60,11 @@ namespace {
 		ToolOptions options;
 		for (std::size_t i = 1; i < arguments.size(); i += 2) {
 			const std::string_view name = arguments[i];
+			if (name == "--flip-green") {
+				options.convert.flipGreen = true;
+				--i;	// the only one without a value
+				continue;
+			}
 			if (i + 1 == arguments.size()) {
 				std::fprintf(stderr, "lattice_asset_tool: error: %s has no value\n", arguments[i]);
 				return std::nullopt;

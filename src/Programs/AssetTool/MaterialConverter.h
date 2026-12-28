@@ -16,9 +16,12 @@ namespace lattice::assettool {
 	/// of a normal map and the strength of an occlusion go into their pixels. An image used the same way by
 	/// several materials is only written once.
 	///
+	/// flipGreen turns the green of the normal maps upside down: the engine wants it up, as glTF does, but maps
+	/// made for DirectX or Unreal have it down.
+	///
 	/// Returns false if an image cannot be read, or a value is infinite or not a number: report.error then says
 	/// which.
-	[[nodiscard]] bool convertMaterials(const SourceModel& model, asset::MotifData& motif, Report& report);
+	[[nodiscard]] bool convertMaterials(const SourceModel& model, bool flipGreen, asset::MotifData& motif, Report& report);
 
 	/// name, cut if it is too long for a .motif file, which writes its length on 16 bits.
 	[[nodiscard]] std::string shorten(const std::string& name);
