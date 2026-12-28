@@ -69,10 +69,11 @@ namespace lattice::renderer {
 		constexpr rhi::Format kMotionFormat = rhi::Format::RG16Float;
 
 		/// How the pipelines read a Vertex, as VertexInput in Shaders/LatticeSurface.vs.hlsl.
-		constexpr std::array<rhi::VertexAttribute, 3> kVertexLayout{ {
+		constexpr std::array<rhi::VertexAttribute, 4> kVertexLayout{ {
 			{ "POSITION", rhi::Format::RGB32Float, offsetof(Vertex, position) },
 			{ "NORMAL",   rhi::Format::RGB32Float, offsetof(Vertex, normal) },
 			{ "TEXCOORD", rhi::Format::RG32Float,  offsetof(Vertex, uv) },
+			{ "TANGENT",  rhi::Format::RGBA32Float, offsetof(Vertex, tangent) },
 		} };
 
 		/// The matrix that turns the normals of an object placed by world: the inverse transpose of its

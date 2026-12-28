@@ -170,8 +170,9 @@ namespace {
 		}
 
 		// A plane turned towards the viewer, which fills a target of 8 x 8 pixels, drawn with material.
-		// With skyLight, it is only lit by it, and seen from eye.
-		std::optional<ReadbackData> draw(const Material& material, const lattice::renderer::SkyLight* skyLight = nullptr, const Vec3& eye = Vec3(0.0f))
+		// With skyLight, it is only lit by it, and seen from eye. isTurned: twice as wide, then a quarter turn to the
+		// left, so that the right of its image is at the top.
+		std::optional<ReadbackData> draw(const Material& material, const lattice::renderer::SkyLight* skyLight = nullptr, const Vec3& eye = Vec3(0.0f), bool isTurned = false)
 		{
 			lattice::rhi::TextureDesc desc;
 			desc.usage = lattice::rhi::TextureUsage::RenderTarget;
@@ -189,6 +190,11 @@ namespace {
 			ObjectConstants object;
 			object.world = Mat4::rotationX(-1.57079633f);
 			object.normalMatrix = object.world;	// a rotation is its own inverse transpose
+			if (isTurned) {
+				const Mat4 turn = Mat4::rotationZ(1.57079633f);
+				object.normalMatrix = turn * object.world;	// the stretch does not change this normal
+				object.world = turn * Mat4::scaling(Vec3(2.0f, 1.0f, 1.0f)) * object.world;
+			}
 			FrameConstants frame;
 			frame.viewProjection = Mat4::translation(Vec3(0.0f, 0.0f, 0.5f));	// no perspective
 			// This light alone shows the base colour as it is, if the surface is not a metal.
@@ -408,6 +414,21 @@ TEST_F(D3D12Surface, ASurfaceReceivesThePointInTheWorld)
 	expectColor(pixelAt(*data, 0, 0), Vec3(0.0f, 0.0f, -1.0f));	// left: the normal, turned with the plane
 	expectColor(pixelAt(*data, 7, 0), Vec3(0.875f, 0.875f, 0.0f));	// right: the position, u to the right
 	expectColor(pixelAt(*data, 7, 7), Vec3(0.875f, -0.875f, 0.0f));
+}
+
+TEST_F(D3D12Surface, ASurfaceReceivesTheTangent)
+{
+	const Material& material = make("Tangents");
+	std::optional<ReadbackData> data = draw(material);
+	ASSERT_TRUE(data.has_value());
+	expectColor(pixelAt(*data, 0, 4), Vec3(1.0f, 0.0f, 0.0f));
+	expectColor(pixelAt(*data, 7, 4), Vec3(-1.0f, -1.0f, -1.0f));
+
+	// It turns and stretches with the surface; its side does not change.
+	data = draw(material, nullptr, Vec3(0.0f), true);
+	ASSERT_TRUE(data.has_value());
+	expectColor(pixelAt(*data, 0, 4), Vec3(0.0f, 2.0f, 0.0f));
+	expectColor(pixelAt(*data, 7, 4), Vec3(-1.0f, -1.0f, -1.0f));
 }
 
 // --- The surface of the engine ---

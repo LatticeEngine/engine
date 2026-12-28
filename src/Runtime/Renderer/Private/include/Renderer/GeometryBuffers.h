@@ -18,7 +18,7 @@ namespace lattice::rhi {
 }
 
 namespace lattice::renderer {
-	/// How much a block holds: 16 MB of vertices and 8 MB of indices.
+	/// How much a block holds: 24 MB of vertices and 8 MB of indices.
 	struct GeometryBlockSize {
 		std::uint32_t vertices{ 524'288 };
 		std::uint32_t indices{ 2'097'152 };

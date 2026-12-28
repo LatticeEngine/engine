@@ -922,7 +922,7 @@ TEST_F(D3D12Lighting, TheReliefFollowsAMirroredOrTiledImage)
 	const Light& light = makeLight(Vec3(-0.3f, -0.4f, 1.0f), 5.0f);
 	const MaterialHandle material = renderer->createStandardMaterial();
 	setLook(material, look);
-	renderer->material(material)->setTexture("normalMap", flatImage(192, 160, 238));
+	renderer->material(material)->setTexture("normalMap", flatImage(192, 160, 233));
 	// A wall that faces the camera, whose image goes from right to left, 4 times.
 	lattice::renderer::MeshData data;
 	data.vertices = {
@@ -932,7 +932,7 @@ TEST_F(D3D12Lighting, TheReliefFollowsAMirroredOrTiledImage)
 	MeshRenderer& object = scene->createNode("wall").addComponent<MeshRenderer>(renderer->createMesh(data, "Mirrored"), material);
 	update();
 	render();
-	expectNormal(look, Vec3(-64.0f, 32.0f, -110.0f).normalisedCopy(), -light.direction(), 5.0f);
+	expectNormal(look, Vec3(-64.0f, 32.0f, -105.0f).normalisedCopy(), -light.direction(), 5.0f);
 
 	// Without coordinates, there is no right nor top: the map is ignored.
 	for (lattice::renderer::Vertex& vertex : data.vertices)
@@ -940,6 +940,84 @@ TEST_F(D3D12Lighting, TheReliefFollowsAMirroredOrTiledImage)
 	object.setMesh(renderer->createMesh(data, "No coordinates"));
 	render();
 	expectNormal(look, kWallNormal, -light.direction(), 5.0f);
+}
+
+TEST_F(D3D12Lighting, TheReliefFollowsTheTangents)
+{
+	// The wall of the test above, with the tangents of its mirrored image, but without coordinates: only the
+	// tangents can tell where the right and the top are (ADR-0026, section 4).
+	makeCamera();
+	const Look look{ kWhite, 0.0f, 0.6f };
+	const Light& light = makeLight(Vec3(-0.3f, -0.4f, 1.0f), 5.0f);
+	const MaterialHandle material = renderer->createStandardMaterial();
+	setLook(material, look);
+	renderer->material(material)->setTexture("normalMap", flatImage(192, 160, 233));
+	MeshRenderer& object = scene->createNode("wall").addComponent<MeshRenderer>(MeshHandle{}, material);
+	for (const float side : { 1.0f, -1.0f }) {
+		// The one of the last two corners is not on the surface: only its part along it counts.
+		const Vec4 tangent(-1.0f, 0.0f, 0.0f, side);
+		const Vec4 tilted(-3.0f, 0.0f, 2.0f, side);
+		lattice::renderer::MeshData data;
+		data.vertices = { { Vec3(-9.0f, 9.0f, 0.0f), kWallNormal, {}, tangent }, { Vec3(9.0f, 9.0f, 0.0f), kWallNormal, {}, tangent },
+			{ Vec3(9.0f, -9.0f, 0.0f), kWallNormal, {}, tilted }, { Vec3(-9.0f, -9.0f, 0.0f), kWallNormal, {}, tilted } };
+		data.indices = { 0, 1, 2, 0, 2, 3 };
+		object.setMesh(renderer->createMesh(data, "Tangents"));
+		update();
+		render();
+		SCOPED_TRACE(testing::Message() << "side " << side);
+		expectNormal(look, Vec3(-64.0f, 32.0f * side, -105.0f).normalisedCopy(), -light.direction(), 5.0f);
+	}
+}
+
+TEST_F(D3D12Lighting, TheReliefIsTheSameWithAndWithoutTangents)
+{
+	// Each face of a cube, turned towards the camera.
+	makeCamera();
+	makeLight(Vec3(-0.3f, -0.4f, 1.0f), 5.0f);
+	const MaterialHandle material = renderer->createStandardMaterial();
+	setLook(material, { kWhite, 0.0f, 0.6f });
+	lattice::renderer::MeshData data = lattice::renderer::makeCube(10.0f);
+	const MeshHandle with = renderer->createMesh(data, "With");
+	for (lattice::renderer::Vertex& vertex : data.vertices)
+		vertex.tangent = {};
+	const MeshHandle without = renderer->createMesh(data, "Without");
+	Node& node = scene->createNode("cube");
+	Transform& transform = node.addComponent<Transform>(Vec3(0.0f, 0.0f, 5.0f));
+	MeshRenderer& object = node.addComponent<MeshRenderer>(with, material);
+	int face = 0;
+	for (const Quat& rotation : { Quat::IDENTITY, Quat::fromAxisAngle(Vec3::UNIT_Y, kPi), Quat::fromAxisAngle(Vec3::UNIT_Y, kPi / 2.0f),
+			Quat::fromAxisAngle(Vec3::UNIT_Y, -kPi / 2.0f), Quat::fromAxisAngle(Vec3::UNIT_X, kPi / 2.0f), Quat::fromAxisAngle(Vec3::UNIT_X, -kPi / 2.0f) }) {
+		SCOPED_TRACE(testing::Message() << "face " << face++);
+		transform.setRotation(rotation);
+		object.setMesh(with);
+		renderer->material(material)->setTexture("normalMap", {});
+		update();
+		render();
+		const Vec3 flat = middle();
+		renderer->material(material)->setTexture("normalMap", flatImage(192, 160, 233));
+		render();
+		const Vec3 expected = middle();
+		EXPECT_GT(std::abs(expected.x - flat.x), 0.02f);
+		object.setMesh(without);
+		update();
+		render();
+		expectNear(middle(), expected, 0.002f);
+	}
+}
+
+TEST_F(D3D12Lighting, TheBlueOfANormalMapIsNotNeeded)
+{
+	// A map of two channels gives 0 there.
+	makeCamera();
+	const MaterialHandle wall = makeWall({ kWhite, 0.0f, 0.6f });
+	makeLight(Vec3(-0.3f, -0.4f, 1.0f), 5.0f);
+	update();
+	renderer->material(wall)->setTexture("normalMap", flatImage(192, 160, 233));
+	render();
+	const ReadbackData with = image;
+	renderer->material(wall)->setTexture("normalMap", flatImage(192, 160, 0));
+	render();
+	EXPECT_EQ(image.pixels, with.pixels);
 }
 
 // --- Interpolation ---

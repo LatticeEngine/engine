@@ -13,6 +13,7 @@ float4 main(LatticeInterpolants interpolants) : SV_Target
     input.worldPosition = interpolants.worldPosition;
     input.normal        = normalize(interpolants.normal);   // shorter than 1 between two vertices
     input.uv            = interpolants.uv;
+    input.tangent       = interpolants.tangent;
 
     const Surface result = surface(input);
     const LatticeShading shading = latticeShading(result, input.worldPosition);

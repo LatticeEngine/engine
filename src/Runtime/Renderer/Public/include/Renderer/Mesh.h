@@ -17,8 +17,13 @@ namespace lattice::renderer {
 		math::Vec3 position;	///< in the object's own space, in metres, y up
 		math::Vec3 normal;		///< the direction the surface faces, of length 1
 		math::Vec2 uv;			///< where in the image: (0, 0) is its top left corner, (1, 1) its bottom right one
+		/// What a normal map leans along (ADR-0026, section 4): in xyz the direction of the right of the
+		/// image on the surface, of length 1. The one of its top is cross(normal, tangent) * w, where w is 1
+		/// or -1: some meshes show the image mirrored. All 0 if there is none: the shaders then find both
+		/// from the neighbouring pixels.
+		math::Vec4 tangent;
 	};
-	static_assert(sizeof(Vertex) == 32, "the vertex shaders read 8 floats with nothing between them");
+	static_assert(sizeof(Vertex) == 48, "the vertex shaders read 12 floats with nothing between them");
 
 	/// The triangles of a mesh, in CPU memory. Three indices make a triangle; its vertices go clockwise
 	/// seen from the side to draw (ADR-0019, section 5).

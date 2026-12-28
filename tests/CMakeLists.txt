@@ -161,6 +161,7 @@ lattice_add_shaders(lattice_tests FILES
 lattice_add_surfaces(lattice_tests FILES
     Surfaces/Values.surface.hlsl
     Surfaces/Normals.surface.hlsl
+    Surfaces/Tangents.surface.hlsl
 )
 
 include(GoogleTest)

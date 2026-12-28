@@ -163,6 +163,46 @@ TEST(RendererShapes, TheImageIsNeverMirrored)
 
 // --- Each shape ---
 
+TEST(RendererShapes, TangentsAreOnTheSurface)
+{
+	for (const Shape& shape : shapes()) {
+		for (const Vertex& vertex : shape.data.vertices) {
+			const Vec3 tangent(vertex.tangent.x, vertex.tangent.y, vertex.tangent.z);
+			EXPECT_NEAR(tangent.length(), 1.0f, 1e-5f) << shape.name;
+			EXPECT_NEAR(tangent.dotProduct(vertex.normal), 0.0f, 1e-5f) << shape.name;
+			EXPECT_EQ(std::abs(vertex.tangent.w), 1.0f) << shape.name;
+		}
+	}
+}
+
+TEST(RendererShapes, TangentsFollowTheImage)
+{
+	// The directions of the image on each triangle, from its places and its coordinates (ADR-0026, section 4).
+	for (const Shape& shape : shapes()) {
+		const bool isCurved = shape.name.find("sphere") != std::string::npos;
+		for (std::size_t i = 0; i < shape.data.indices.size(); i += 3) {
+			std::array<Vertex, 3> corners;
+			for (std::size_t corner = 0; corner < 3; ++corner)
+				corners[corner] = shape.data.vertices[shape.data.indices[i + corner]];
+			const Vec3 edge1 = corners[1].position - corners[0].position;
+			const Vec3 edge2 = corners[2].position - corners[0].position;
+			const Vec2 uv1 = corners[1].uv - corners[0].uv;
+			const Vec2 uv2 = corners[2].uv - corners[0].uv;
+			const float area = uv1.x * uv2.y - uv2.x * uv1.y;
+			ASSERT_NE(area, 0.0f) << shape.name;
+			const Vec3 right = ((edge1 * uv2.y - edge2 * uv1.y) / area).normalisedCopy();
+			const Vec3 top = ((edge1 * uv2.x - edge2 * uv1.x) / area).normalisedCopy();	// v goes down
+			for (const Vertex& vertex : corners) {
+				const Vec3 tangent(vertex.tangent.x, vertex.tangent.y, vertex.tangent.z);
+				const Vec3 third = vertex.normal.crossProduct(tangent) * vertex.tangent.w;
+				// Exactly the same on a flat face; on a sphere, the triangle is only near the surface.
+				EXPECT_GT(tangent.dotProduct(right), isCurved ? 0.1f : 0.9999f) << shape.name << ", triangle " << i / 3;
+				EXPECT_GT(third.dotProduct(top), isCurved ? 0.1f : 0.9999f) << shape.name << ", triangle " << i / 3;
+			}
+		}
+	}
+}
+
 TEST(RendererShapes, CubeHasSixFacesOfFourVertices)
 {
 	const MeshData cube = makeCube();

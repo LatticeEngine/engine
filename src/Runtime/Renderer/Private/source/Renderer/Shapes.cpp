@@ -9,6 +9,10 @@ namespace lattice::renderer {
 	namespace {
 		using math::Vec2;
 		using math::Vec3;
+		using math::Vec4;
+
+		/// The w of every tangent: no shape shows the image mirrored, and cross(normal, tangent) then goes down in it.
+		constexpr float kTangentSide = -1.0f;
 
 		/// Two triangles for the corners a, b, c, d, given clockwise.
 		void addQuad(MeshData& data, std::uint32_t a, std::uint32_t b, std::uint32_t c, std::uint32_t d)
@@ -21,10 +25,11 @@ namespace lattice::renderer {
 		void addFace(MeshData& data, const Vec3& center, const Vec3& right, const Vec3& up, const Vec3& normal)
 		{
 			const std::uint32_t first = static_cast<std::uint32_t>(data.vertices.size());
-			data.vertices.push_back({ center - right + up, normal, Vec2(0.0f, 0.0f) });
-			data.vertices.push_back({ center + right + up, normal, Vec2(1.0f, 0.0f) });
-			data.vertices.push_back({ center + right - up, normal, Vec2(1.0f, 1.0f) });
-			data.vertices.push_back({ center - right - up, normal, Vec2(0.0f, 1.0f) });
+			const Vec4 tangent(right.normalisedCopy(), kTangentSide);
+			data.vertices.push_back({ center - right + up, normal, Vec2(0.0f, 0.0f), tangent });
+			data.vertices.push_back({ center + right + up, normal, Vec2(1.0f, 0.0f), tangent });
+			data.vertices.push_back({ center + right - up, normal, Vec2(1.0f, 1.0f), tangent });
+			data.vertices.push_back({ center - right - up, normal, Vec2(0.0f, 1.0f), tangent });
 			addQuad(data, first, first + 1, first + 2, first + 3);
 		}
 	}
@@ -72,7 +77,9 @@ namespace lattice::renderer {
 				// The last column takes the angle of the first: exactly the same place, no gap.
 				const float angle = 2.0f * pi * static_cast<float>(column % segments) / static_cast<float>(segments);
 				const Vec3 normal(-std::sin(angle) * distance, y, std::cos(angle) * distance);
-				data.vertices.push_back({ normal * radius, normal, Vec2(u, v) });
+				// Where the vertices go when angle grows. Without distance: a pole has one per column too.
+				const Vec4 tangent(-std::cos(angle), 0.0f, -std::sin(angle), kTangentSide);
+				data.vertices.push_back({ normal * radius, normal, Vec2(u, v), tangent });
 			}
 		}
 

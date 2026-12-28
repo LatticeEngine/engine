@@ -204,7 +204,7 @@ TEST_F(D3D12Mesh, HasItsBuffersAndItsBox)
 
 	const lattice::d3d12::Buffer* vertices = device->buffer(mesh->vertices);
 	ASSERT_NE(vertices, nullptr);
-	EXPECT_EQ(vertices->stride, 32u);
+	EXPECT_EQ(vertices->stride, 48u);	// 12 floats (ADR-0026, section 4)
 	const lattice::d3d12::Buffer* indices = device->buffer(mesh->indices);
 	ASSERT_NE(indices, nullptr);
 	EXPECT_EQ(indices->stride, 4u);	// 32 bits

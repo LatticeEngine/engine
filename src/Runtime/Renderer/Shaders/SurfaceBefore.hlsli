@@ -96,6 +96,7 @@ struct LatticeInterpolants
     float3 worldPosition : WORLDPOSITION;
     float3 normal        : NORMAL;
     float2 uv            : TEXCOORD;
+    float4 tangent       : TANGENT;
     float4 position      : SV_Position;
 };
 
@@ -105,6 +106,8 @@ struct SurfaceInput
     float3 worldPosition;   // in metres
     float3 normal;          // of the mesh, in the world, of length 1
     float2 uv;              // where in the image: (0, 0) is its top left corner
+    float4 tangent;         // of the mesh, in the world, of any length: xyz is the right of the image, w the side of
+                            // its top, 1 or -1 (ADR-0026, section 4). All 0 if the mesh has none
 };
 
 // What a surface describes: the material at this point, not its lighting.
@@ -138,37 +141,55 @@ Surface defaultSurface(SurfaceInput input)
 //
 // The map is loaded as linear data. Its red leans the normal to the right of the image and its green to
 // the top, as for glTF, Blender and Unity; the green of a map made for Unreal or DirectX is upside down.
+// Its blue is not read: a normal has a length of 1, so the two others give it. A map of two channels
+// (BC5) is then enough (ADR-0026, section 5).
 // Without a map, the default texture is white, which is not a normal: the one of the mesh is kept.
 //
-// The vertices hold no tangent (ADR-0021, section 8): the directions of the image on the surface come
-// from how the position and the coordinates change from one pixel to the next. After Morten Mikkelsen,
-// "Bump Mapping Unparametrized Surfaces on the GPU" (2010).
+// The directions of the image come from the tangent of the mesh, the ones the map was made with
+// (ADR-0026, section 4). Without one, they come from how the position and the coordinates change from one
+// pixel to the next. After Morten Mikkelsen, "Bump Mapping Unparametrized Surfaces on the GPU" (2010).
 float3 normalFromMap(SurfaceInput input, float3 texel)
 {
+    // Before any if: they compare neighbouring pixels, which must all compute them.
     const float3 positionX = ddx(input.worldPosition);
     const float3 positionY = ddy(input.worldPosition);
     const float2 uvX = ddx(input.uv);
     const float2 uvY = ddy(input.uv);
 
-    // The directions in which u and v grow the fastest along the surface. The sign makes them right
-    // for a mirrored image as well.
-    const float3 acrossY = cross(positionY, input.normal);
-    const float3 acrossX = cross(input.normal, positionX);
-    const float side = dot(positionX, acrossY) < 0.0 ? -1.0 : 1.0;
-    const float3 alongU = (acrossY * uvX.x + acrossX * uvY.x) * side;
-    const float3 alongV = (acrossY * uvX.y + acrossX * uvY.y) * side;
-    const float squareU = dot(alongU, alongU);
-    const float squareV = dot(alongV, alongV);
-
-    // A mesh without coordinates has no directions either.
-    if (all(texel > 0.999) || squareU == 0.0 || squareV == 0.0)
+    if (all(texel.xy > 0.999))
         return input.normal;
 
+    float3 right;
+    float3 top;
+    if (any(input.tangent.xyz != 0.0))
+    {
+        // Between two vertices, it is no longer exactly on the surface.
+        right = normalize(input.tangent.xyz - input.normal * dot(input.normal, input.tangent.xyz));
+        top = cross(input.normal, right) * input.tangent.w;
+    }
+    else
+    {
+        // The directions in which u and v grow the fastest along the surface. The sign makes them right
+        // for a mirrored image as well.
+        const float3 acrossY = cross(positionY, input.normal);
+        const float3 acrossX = cross(input.normal, positionX);
+        const float side = dot(positionX, acrossY) < 0.0 ? -1.0 : 1.0;
+        const float3 alongU = (acrossY * uvX.x + acrossX * uvY.x) * side;
+        const float3 alongV = (acrossY * uvX.y + acrossX * uvY.y) * side;
+        const float squareU = dot(alongU, alongU);
+        const float squareV = dot(alongV, alongV);
+
+        // A mesh without coordinates has no directions either.
+        if (squareU == 0.0 || squareV == 0.0)
+            return input.normal;
+        right = alongU * rsqrt(squareU);
+        top = -alongV * rsqrt(squareV);     // v goes down in the image
+    }
+
     // From [0, 1] to [-1, 1], with 128 out of 255 as an exact 0: a flat map then changes nothing.
-    const float3 leaning = texel * (255.0 / 127.0) - 128.0 / 127.0;
-    return normalize(alongU * rsqrt(squareU) * leaning.x
-        - alongV * rsqrt(squareV) * leaning.y   // v goes down in the image
-        + input.normal * leaning.z);
+    const float2 leaning = texel.xy * (255.0 / 127.0) - 128.0 / 127.0;
+    const float straight = sqrt(saturate(1.0 - dot(leaning, leaning)));
+    return normalize(right * leaning.x + top * leaning.y + input.normal * straight);
 }
 
 #endif
