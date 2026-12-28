@@ -50,7 +50,7 @@ namespace lattice::engine {
 		// Before onStartup, for the components the game adds there.
 		_renderer = std::make_unique<renderer::Renderer>(*_device, renderer::RendererDesc{ _swapChain->format(), depthFormat() });
 		_scene.addSystem(*_renderer);
-		_assets = std::make_unique<asset::AssetManager>(*_renderer, platform::executableDirectory() / "assets");
+		_assets = std::make_unique<asset::AssetManager>(*_device, *_renderer, platform::executableDirectory() / "assets");
 	}
 
 	Application::~Application()

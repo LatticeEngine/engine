@@ -5,13 +5,19 @@
 /// (ADR-0026, section 8).
 
 #include <cstddef>
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
 #include <unordered_map>
 
 #include "Asset/Motif.h"
+#include "RHI/Handle.h"
 #include "Renderer/Material.h"
+
+namespace lattice::rhi {
+	class Device;
+}
 
 namespace lattice::renderer {
 	class Renderer;
@@ -21,8 +27,9 @@ namespace lattice::asset {
 	/// Application owns one, given by assets().
 	class AssetManager {
 	public:
-		/// Loads from folder, and puts the meshes and the materials in renderer, which must outlive it.
-		AssetManager(renderer::Renderer& renderer, std::filesystem::path folder);
+		/// Loads from folder, and puts the textures in device, the meshes and the materials in renderer. Both
+		/// must outlive it.
+		AssetManager(rhi::Device& device, renderer::Renderer& renderer, std::filesystem::path folder);
 		/// Destroys what the motifs have on the GPU, used or not: the scenes that show them must go first.
 		~AssetManager();
 
@@ -34,6 +41,9 @@ namespace lattice::asset {
 		///
 		/// It stays as long as a MotifRef or one of its instances does. Keep the MotifRef of a model that comes
 		/// and goes, such as a projectile, or it is read again each time.
+		///
+		/// Its materials are shared by its instances: changing one, found with MeshRenderer::material, changes
+		/// them all.
 		[[nodiscard]] MotifRef loadMotif(const std::filesystem::path& path);
 
 		/// Destroys the motifs that have neither a MotifRef nor an instance left. Application calls it at the end
@@ -42,17 +52,33 @@ namespace lattice::asset {
 
 		/// How many motifs are loaded.
 		[[nodiscard]] std::size_t motifCount() const noexcept { return _motifs.size(); }
+		/// How many textures they have. An image that several motifs use counts once.
+		[[nodiscard]] std::size_t textureCount() const noexcept { return _textures.size(); }
 
 	private:
-		/// Reads the file and sends its meshes to the GPU. Null if it fails, after logging why.
+		/// A texture, and how many times the motifs use it.
+		struct SharedTexture {
+			rhi::TextureHandle handle;
+			std::uint32_t uses{ 0 };
+		};
+
+		/// Reads the file and sends what it holds to the GPU. Null if it fails, after logging why.
 		std::shared_ptr<const Motif> readMotif(const std::filesystem::path& path);
+		/// Fill motif from data. False if the GPU refuses something, after logging why: motif then has what was
+		/// made before, for destroy.
+		bool createTextures(const MotifData& data, Motif& motif);
+		bool createMaterials(const MotifData& data, Motif& motif);
+		bool createMeshes(const MotifData& data, Motif& motif);
 		void destroy(const Motif& motif);
-		/// What every mesh is drawn with, until the motifs have their own materials. Made the first time.
+		/// For the parts without a material. Made the first time.
 		renderer::MaterialHandle greyMaterial();
 
+		rhi::Device& _device;
 		renderer::Renderer& _renderer;
 		std::filesystem::path _folder;
 		renderer::MaterialHandle _grey;
+		/// By MotifTexture::hash.
+		std::unordered_map<std::uint64_t, SharedTexture> _textures;
 		/// By path. A motif is unused when this reference is the only one.
 		std::unordered_map<std::string, std::shared_ptr<const Motif>> _motifs;
 	};

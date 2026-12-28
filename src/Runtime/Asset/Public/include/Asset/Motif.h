@@ -62,6 +62,8 @@ namespace lattice::asset {
 		Motif(std::string name, std::vector<MotifNode> nodes) noexcept : _name(std::move(name)), _nodes(std::move(nodes)) {}
 
 		std::string _name;
+		std::vector<renderer::MaterialHandle> _materials;
+		std::vector<std::uint64_t> _textures;	///< their hashes: AssetManager owns them, shared with the other motifs
 		std::vector<MotifNode> _nodes;
 		std::vector<std::vector<Part>> _meshes;	///< the parts of each mesh; MotifNode::mesh points here
 	};

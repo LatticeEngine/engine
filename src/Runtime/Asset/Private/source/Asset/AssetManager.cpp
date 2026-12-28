@@ -4,12 +4,15 @@
 #include <format>
 #include <fstream>
 #include <optional>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
 
 #include "Asset/MotifFile.h"
 #include "Logging/Logger.h"
+#include "RHI/Device.h"
+#include "RHI/Texture.h"
 #include "Renderer/Renderer.h"
 
 namespace lattice::asset {
@@ -36,8 +39,9 @@ namespace lattice::asset {
 		}
 	}
 
-	AssetManager::AssetManager(renderer::Renderer& renderer, std::filesystem::path folder)
-		: _renderer(renderer)
+	AssetManager::AssetManager(rhi::Device& device, renderer::Renderer& renderer, std::filesystem::path folder)
+		: _device(device)
+		, _renderer(renderer)
 		, _folder(std::move(folder))
 	{
 	}
@@ -87,20 +91,81 @@ namespace lattice::asset {
 
 		// Not make_shared: only this class can call the constructor.
 		const std::shared_ptr<Motif> motif(new Motif(toText(path.stem()), std::move(data->nodes)));
-		motif->_meshes.reserve(data->meshes.size());
-		for (const MotifMesh& mesh : data->meshes) {
-			std::vector<Motif::Part>& parts = motif->_meshes.emplace_back();
-			parts.reserve(mesh.parts.size());
-			for (const MotifPart& part : mesh.parts) {
-				const renderer::MeshHandle handle = _renderer.createMesh(part.triangles, std::format("{}/{}", motif->name(), mesh.name));
-				if (handle.isNull()) {
-					destroy(*motif);	// the ones made before; the renderer logged why
-					return nullptr;
-				}
-				parts.push_back({ handle, greyMaterial() });
-			}
+		if (!createTextures(*data, *motif) || !createMaterials(*data, *motif) || !createMeshes(*data, *motif)) {
+			destroy(*motif);
+			return nullptr;
 		}
 		return motif;
+	}
+
+	bool AssetManager::createTextures(const MotifData& data, Motif& motif)
+	{
+		motif._textures.reserve(data.textures.size());
+		for (const MotifTexture& source : data.textures) {
+			SharedTexture& texture = _textures[source.hash];
+			++texture.uses;
+			motif._textures.push_back(source.hash);
+			if (!texture.handle.isNull())
+				continue;	// another motif has it
+
+			std::vector<rhi::TextureLevel> levels;
+			levels.reserve(source.levels.size());
+			for (const std::vector<std::byte>& blocks : source.levels)
+				levels.push_back({ blocks.data() });
+			const std::string name = std::format("{}/{}", motif.name(), source.name);
+			rhi::TextureDesc desc;
+			desc.usage = rhi::TextureUsage::Sampled;
+			desc.format = source.format;
+			desc.width = source.width;
+			desc.height = source.height;
+			desc.levels = levels;
+			desc.name = name;
+			texture.handle = _device.createTexture(desc);
+			if (texture.handle.isNull())
+				return false;
+		}
+		return true;
+	}
+
+	bool AssetManager::createMaterials(const MotifData& data, Motif& motif)
+	{
+		motif._materials.reserve(data.materials.size());
+		for (const MotifMaterial& source : data.materials) {
+			const renderer::MaterialHandle handle = _renderer.createStandardMaterial(std::format("{}/{}", motif.name(), source.name));
+			renderer::Material* material = _renderer.material(handle);
+			if (material == nullptr)
+				return false;
+			motif._materials.push_back(handle);
+			material->set("baseColor", source.baseColor);
+			material->set("emissive", source.emissive);
+			material->set("metallic", source.metallic);
+			material->set("roughness", source.roughness);
+			const auto setMap = [&](std::string_view name, std::uint32_t index) {
+				if (index != kNoIndex)
+					material->setTexture(name, _textures.at(data.textures[index].hash).handle);
+			};
+			setMap("baseColorMap", source.baseColorMap);
+			setMap("normalMap", source.normalMap);
+			setMap("ormMap", source.ormMap);
+			setMap("emissiveMap", source.emissiveMap);
+		}
+		return true;
+	}
+
+	bool AssetManager::createMeshes(const MotifData& data, Motif& motif)
+	{
+		motif._meshes.reserve(data.meshes.size());
+		for (const MotifMesh& mesh : data.meshes) {
+			std::vector<Motif::Part>& parts = motif._meshes.emplace_back();
+			parts.reserve(mesh.parts.size());
+			for (const MotifPart& part : mesh.parts) {
+				const renderer::MeshHandle handle = _renderer.createMesh(part.triangles, std::format("{}/{}", motif.name(), mesh.name));
+				if (handle.isNull())
+					return false;
+				parts.push_back({ handle, part.material == kNoIndex ? greyMaterial() : motif._materials[part.material] });
+			}
+		}
+		return true;
 	}
 
 	void AssetManager::destroy(const Motif& motif)
@@ -108,12 +173,22 @@ namespace lattice::asset {
 		for (const std::vector<Motif::Part>& parts : motif._meshes)
 			for (const Motif::Part& part : parts)
 				_renderer.destroy(part.mesh);
+		// Before the textures they read.
+		for (const renderer::MaterialHandle material : motif._materials)
+			_renderer.destroy(material);
+		for (const std::uint64_t hash : motif._textures) {
+			const auto found = _textures.find(hash);
+			if (--found->second.uses > 0)
+				continue;
+			_device.destroy(found->second.handle);
+			_textures.erase(found);
+		}
 	}
 
 	renderer::MaterialHandle AssetManager::greyMaterial()
 	{
 		if (_grey.isNull()) {
-			_grey = _renderer.createStandardMaterial("Motif");
+			_grey = _renderer.createStandardMaterial("No material");
 			if (renderer::Material* material = _renderer.material(_grey))
 				material->set("baseColor", math::Vec4(0.5f, 0.5f, 0.5f, 1.0f));
 		}

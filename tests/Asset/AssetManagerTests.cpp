@@ -1,22 +1,34 @@
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <system_error>
 #include <vector>
 
 #include "Asset/AssetManager.h"
 #include "Asset/Motif.h"
 #include "Asset/MotifFile.h"
+#include "AssetTool/ImageCompression.h"
 #include "D3D12/Device.h"
 #include "Engine/Application.h"
 #include "Logging/Logger.h"
+#include "Image/Image.h"
+#include "RHI/CommandList.h"
+#include "RHI/Readback.h"
+#include "RHI/Texture.h"
 #include "Renderer/Camera.h"
+#include "Renderer/Light.h"
 #include "Renderer/MeshRenderer.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
@@ -32,11 +44,16 @@ namespace {
 	using lattice::asset::Motif;
 	using lattice::asset::MotifData;
 	using lattice::asset::MotifInstance;
+	using lattice::asset::MotifMaterial;
+	using lattice::asset::MotifTexture;
+	using lattice::asset::kNoIndex;
 	using lattice::asset::MotifRef;
 	using lattice::logging::Category;
 	using lattice::logging::Level;
 	using lattice::math::Quat;
 	using lattice::math::Vec3;
+	using lattice::math::Vec4;
+	using lattice::renderer::MaterialHandle;
 	using lattice::renderer::MeshHandle;
 	using lattice::renderer::MeshRenderer;
 	using lattice::renderer::Renderer;
@@ -72,7 +89,7 @@ namespace {
 			folder = std::filesystem::path(testing::TempDir()) / "lattice assets" / testing::UnitTest::GetInstance()->current_test_info()->name();
 			std::filesystem::create_directories(folder);
 			renderer = std::make_unique<Renderer>(*device);
-			assets = std::make_unique<AssetManager>(*renderer, folder);
+			assets = std::make_unique<AssetManager>(*device, *renderer, folder);
 			scene = std::make_unique<Scene>();
 			scene->addSystem(*renderer);
 			write("Car.motif", car());
@@ -122,6 +139,67 @@ namespace {
 			ASSERT_EQ(errors.size(), 1u);
 			EXPECT_NE(errors[0].find(what), std::string::npos) << errors[0];
 			errors.clear();
+		}
+
+		// An image of 4 x 4 pixels, all the same, as the tool writes it.
+		static MotifTexture flatTexture(const std::array<int, 3>& color, bool isColor = false, bool isNormal = false)
+		{
+			lattice::image::Image image{ 4, 4, isColor ? lattice::image::ColorSpace::Srgb : lattice::image::ColorSpace::Linear, { {} } };
+			for (int i = 0; i < 16; ++i)
+				for (const int channel : { color[0], color[1], color[2], 255 })
+					image.levels[0].push_back(static_cast<std::byte>(channel));
+			MotifTexture texture = lattice::assettool::compressImage(image, isNormal ? lattice::assettool::ImageContent::Normals : lattice::assettool::ImageContent::Values);
+			texture.name = "Flat";
+			return texture;
+		}
+
+		// A cube of one material, whose images are textures.
+		static MotifData cube(const MotifMaterial& material, std::vector<MotifTexture> textures)
+		{
+			MotifData motif;
+			motif.meshes = { { "Cube", { { lattice::renderer::makeCube(1.0f), 0 } } } };
+			motif.nodes = { { .name = "Cube", .mesh = 0 } };
+			motif.materials = { material };
+			motif.textures = std::move(textures);
+			return motif;
+		}
+
+		// The light that comes from the middle of the image, before the tone mapping.
+		Vec3 drawMiddle()
+		{
+			constexpr std::uint32_t kSize = 16;
+			scene->update(0.02f);
+			renderer->updateBoxes(*scene);
+			const std::unique_ptr<lattice::rhi::CommandList> list = device->createCommandList();
+			lattice::rhi::TextureDesc desc;
+			desc.usage = lattice::rhi::TextureUsage::RenderTarget;
+			desc.format = lattice::rhi::Format::RGBA8UnormSrgb;
+			desc.width = kSize;
+			desc.height = kSize;
+			const lattice::rhi::TextureHandle target = device->createTexture(desc);
+			desc.usage = lattice::rhi::TextureUsage::DepthTarget;
+			desc.format = lattice::rhi::Format::D32Float;
+			const lattice::rhi::TextureHandle depth = device->createTexture(desc);
+			device->beginFrame();
+			list->begin();
+			renderer->render(*list, { target, depth, kSize, kSize });
+			using lattice::rhi::ResourceState;
+			list->barrier(renderer->sceneTexture(), ResourceState::RenderTarget, ResourceState::CopySource);
+			const lattice::rhi::ReadbackHandle readback = list->readTexture(renderer->sceneTexture());
+			list->barrier(renderer->sceneTexture(), ResourceState::CopySource, ResourceState::RenderTarget);
+			list->end();
+			device->submit(*list);
+			device->endFrame();
+			device->waitIdle();
+			device->destroy(target);
+			device->destroy(depth);
+			const std::optional<lattice::rhi::ReadbackData> data = device->takeReadback(readback);
+			if (!data)
+				return Vec3(-1.0f, -1.0f, -1.0f);
+			std::array<std::uint16_t, 3> half{};
+			std::memcpy(half.data(), data->pixels.data() + (kSize / 2 * kSize + kSize / 2) * 8, sizeof(half));
+			const auto toFloat = [](std::uint16_t value) { return std::ldexp(static_cast<float>((value & 0x3FF) | ((value >> 10) != 0 ? 0x400 : 0)), std::max(value >> 10, 1) - 25); };
+			return Vec3(toFloat(half[0]), toFloat(half[1]), toFloat(half[2]));
 		}
 
 		// What the main loop does at the end of a frame.
@@ -224,6 +302,135 @@ TEST_F(AssetManagerTest, AFileThatCannotBeReadGivesNullAndSaysWhy)
 	EXPECT_EQ(assets->loadMotif("Empty.motif"), nullptr);
 	expectError("Empty/Wheel");
 	EXPECT_EQ(assets->motifCount(), 0u);
+}
+
+// --- Materials ---
+
+TEST_F(AssetManagerTest, EachPartHasItsMaterial)
+{
+	MotifData data = car();
+	data.materials = { { .name = "Glass" }, { .name = "Paint" } };
+	data.meshes[0].parts[0].material = 1;
+	data.meshes[0].parts[1].material = 0;
+	write("Car.motif", data);
+	const MotifRef motif = assets->loadMotif("Car.motif");
+	ASSERT_NE(motif, nullptr);
+	Node& first = motif->instantiate(*scene);
+	const std::vector<MeshRenderer*> parts = first.findChild("Body")->getComponents<MeshRenderer>();
+	ASSERT_EQ(parts.size(), 2u);
+	EXPECT_EQ(renderer->material(parts[0]->material())->name(), "Car/Paint");
+	EXPECT_EQ(renderer->material(parts[1]->material())->name(), "Car/Glass");
+	EXPECT_EQ(renderer->material(wheelOf(first, "Left").getComponent<MeshRenderer>()->material())->name(), "No material");
+	// Shared by the instances.
+	EXPECT_EQ(motif->instantiate(*scene).findChild("Body")->getComponent<MeshRenderer>()->material(), parts[0]->material());
+}
+
+TEST_F(AssetManagerTest, AMaterialLooksLikeTheOneMadeByHand)
+{
+	Node& camera = scene->createNode("camera");
+	camera.addComponent<Transform>(Vec3(0.0f, 0.0f, -2.0f));
+	camera.addComponent<lattice::renderer::Camera>().setAntiAliasing(lattice::renderer::AntiAliasing::None);
+	camera.getComponent<lattice::renderer::Camera>()->setExposure(-std::log2(1.2f));	// light is multiplied by 1
+	Node& sun = scene->createNode("sun");
+	sun.addComponent<Transform>(Vec3(0.0f, 0.0f, 0.0f), Quat::fromAxisAngle(Vec3::UNIT_Y, 0.6f));
+	sun.addComponent<lattice::renderer::Light>(lattice::renderer::LightType::Directional).setIntensity(4.0f);
+	renderer->setAmbientLight({ Vec3(1.0f, 1.0f, 1.0f), Vec3(1.0f, 1.0f, 1.0f) });
+
+	struct Case {
+		const char* map;
+		std::uint32_t MotifMaterial::* index;
+		std::array<int, 3> color;
+		bool isColor;
+		bool isNormal;
+	};
+	const std::vector<Case> cases = {
+		{ "baseColorMap", &MotifMaterial::baseColorMap, { 200, 60, 20 }, true, false },
+		{ "normalMap", &MotifMaterial::normalMap, { 220, 128, 200 }, false, true },
+		{ "ormMap", &MotifMaterial::ormMap, { 60, 90, 200 }, false, false },
+		{ "emissiveMap", &MotifMaterial::emissiveMap, { 20, 200, 90 }, true, false },
+	};
+	const MotifMaterial plain{ .name = "Paint", .baseColor = Vec4(0.9f, 0.5f, 0.7f, 1.0f), .emissive = Vec3(1.0f, 2.0f, 3.0f), .metallic = 0.75f, .roughness = 0.9f };
+	for (const Case& test : cases) {
+		SCOPED_TRACE(test.map);
+		MotifMaterial material = plain;
+		material.*test.index = 1;	// the first texture is not used
+		const std::string file = std::string(test.map) + ".motif";
+		write(file.c_str(), cube(material, { flatTexture({ 1, 2, 3 }), flatTexture(test.color, test.isColor, test.isNormal) }));
+		const MotifRef motif = assets->loadMotif(file);
+		ASSERT_NE(motif, nullptr);
+		Node& node = motif->instantiate(*scene);
+		const Vec3 drawn = drawMiddle();
+
+		// The same without compression.
+		std::vector<std::uint8_t> pixel{ static_cast<std::uint8_t>(test.color[0]), static_cast<std::uint8_t>(test.color[1]), static_cast<std::uint8_t>(test.color[2]), 255 };
+		const lattice::rhi::TextureLevel level{ pixel.data() };
+		lattice::rhi::TextureDesc desc;
+		desc.usage = lattice::rhi::TextureUsage::Sampled;
+		desc.format = test.isColor ? lattice::rhi::Format::RGBA8UnormSrgb : lattice::rhi::Format::RGBA8Unorm;
+		desc.width = 1;
+		desc.height = 1;
+		desc.levels = { &level, 1 };
+		const lattice::rhi::TextureHandle texture = device->createTexture(desc);
+		const MaterialHandle handle = renderer->createStandardMaterial("By hand");
+		lattice::renderer::Material& byHand = *renderer->material(handle);
+		byHand.set("baseColor", plain.baseColor);
+		byHand.set("emissive", plain.emissive);
+		byHand.set("metallic", plain.metallic);
+		byHand.set("roughness", plain.roughness);
+		node.child(0).getComponent<MeshRenderer>()->setMaterial(handle);
+		const Vec3 withoutMap = drawMiddle();
+		byHand.setTexture(test.map, texture);
+		const Vec3 expected = drawMiddle();
+
+		EXPECT_NEAR(drawn.x, expected.x, 0.02f);
+		EXPECT_NEAR(drawn.y, expected.y, 0.02f);
+		EXPECT_NEAR(drawn.z, expected.z, 0.02f);
+		EXPECT_GT((drawn - withoutMap).length(), 0.1f);	// the image is seen
+		scene->destroy(node);
+		scene->update(0.02f);
+		renderer->destroy(handle);
+		device->destroy(texture);
+	}
+}
+
+TEST_F(AssetManagerTest, TheSameImageInTwoMotifsIsOneTexture)
+{
+	const MotifTexture wood = flatTexture({ 200, 100, 50 }, true);
+	const MotifTexture metal = flatTexture({ 255, 90, 200 });
+	write("Table.motif", cube({ .name = "Wood", .baseColorMap = 0 }, { wood }));
+	write("Lamp.motif", cube({ .name = "Wood", .baseColorMap = 1, .ormMap = 0 }, { metal, wood }));
+	MotifRef table = assets->loadMotif("Table.motif");
+	EXPECT_EQ(assets->textureCount(), 1u);
+	MotifRef lamp = assets->loadMotif("Lamp.motif");
+	ASSERT_NE(table, nullptr);
+	ASSERT_NE(lamp, nullptr);
+	EXPECT_EQ(assets->textureCount(), 2u);
+
+	const MaterialHandle material = lamp->instantiate(*scene).child(0).getComponent<MeshRenderer>()->material();
+	scene->update(0.02f);
+	table.reset();
+	endFrame();
+	EXPECT_EQ(assets->motifCount(), 1u);
+	EXPECT_EQ(assets->textureCount(), 2u);	// the lamp still has the wood
+	scene->destroy(*scene->root().findChild("Lamp"));
+	lamp.reset();
+	endFrame();
+	EXPECT_EQ(assets->textureCount(), 0u);
+	EXPECT_EQ(renderer->material(material), nullptr);
+}
+
+TEST_F(AssetManagerTest, AMotifThatFailsLeavesNothing)
+{
+	const MotifTexture wood = flatTexture({ 200, 100, 50 }, true);
+	write("Table.motif", cube({ .name = "Wood", .baseColorMap = 0 }, { wood }));
+	MotifData broken = cube({ .name = "Wood", .baseColorMap = 0 }, { wood, flatTexture({ 1, 2, 3 }) });
+	broken.meshes[0].parts.push_back({});	// a mesh the renderer refuses, after all the rest
+	write("Broken.motif", broken);
+	const MotifRef table = assets->loadMotif("Table.motif");
+	ASSERT_NE(table, nullptr);
+	EXPECT_EQ(assets->loadMotif("Broken.motif"), nullptr);
+	expectError("Broken/Cube");
+	EXPECT_EQ(assets->textureCount(), 1u);
 }
 
 // --- Lifetime ---
