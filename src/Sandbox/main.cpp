@@ -35,7 +35,7 @@
 
 // The demo of ADR-0021, step 12: a floor, a crate and spheres from polished to matte, lit by
 // the sun, a bulb that goes around and a torch that sweeps; the last two are
-// seen once the sun is down. A toy car, the first model loaded from a file (ADR-0026), drives around them. It describes a scene and draws nothing.
+// seen once the sun is down. A toy car, a model loaded from a file with its materials (ADR-0026), drives around them. It describes a scene and draws nothing.
 //
 // Drag with the left button to turn around the scene, wheel to come closer, 1, 2 and 3 to turn
 // the sun, the bulb and the torch on or off, 4 to stop and start the automatic exposure, 5 to turn the
