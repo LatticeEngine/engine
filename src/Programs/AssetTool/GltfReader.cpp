@@ -196,6 +196,7 @@ namespace lattice::assettool {
 					material.baseColor = { values.base_color_factor[0], values.base_color_factor[1], values.base_color_factor[2], values.base_color_factor[3] };
 					material.metallic = values.metallic_factor;
 					material.roughness = values.roughness_factor;
+					material.twoSided = source.double_sided != 0;
 					const float strength = source.has_emissive_strength ? source.emissive_strength.emissive_strength : 1.0f;
 					material.emissive = math::Vec3(source.emissive_factor[0], source.emissive_factor[1], source.emissive_factor[2]) * strength;
 					if (!readMap(values.base_color_texture, material.baseColorMap) || !readMap(values.metallic_roughness_texture, material.metallicRoughnessMap)
@@ -208,7 +209,6 @@ namespace lattice::assettool {
 						material.occlusionStrength = source.occlusion_texture.scale;	// cgltf gives both the same name
 
 					_hasHoles |= source.alpha_mode != cgltf_alpha_mode_opaque;
-					_hasTwoSided |= source.double_sided != 0;
 					_hasOldMaterials |= source.has_pbr_specular_glossiness && !source.has_pbr_metallic_roughness;
 					_materials[number] = static_cast<std::uint32_t>(_model.materials.size());
 					_model.materials.push_back(std::move(material));
@@ -369,7 +369,6 @@ namespace lattice::assettool {
 				warnIf(_hasOtherImages, "its images that are neither PNG nor JPEG are");
 				warnIf(_hasOldMaterials, "its materials made of specular and glossiness are");
 				warnIf(_hasHoles, "the holes and the transparency of its materials are");
-				warnIf(_hasTwoSided, "the back of its two-sided materials is");
 			}
 
 			const cgltf_data& _data;
@@ -391,7 +390,6 @@ namespace lattice::assettool {
 			bool _hasOtherImages = false;
 			bool _hasOldMaterials = false;
 			bool _hasHoles = false;
-			bool _hasTwoSided = false;
 		};
 	}
 

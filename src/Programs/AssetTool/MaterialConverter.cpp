@@ -91,6 +91,7 @@ namespace lattice::assettool {
 				material.emissive = source.emissive;
 				material.metallic = source.metallic;
 				material.roughness = source.roughness;
+				material.twoSided = source.twoSided;
 				if (!addTexture({ Use::Color, source.baseColorMap, kNoIndex, 1.0f }, material.baseColorMap)
 						|| !addTexture({ Use::Color, source.emissiveMap, kNoIndex, 1.0f }, material.emissiveMap)
 						|| !addTexture({ Use::Normals, source.normalMap, kNoIndex, source.normalScale }, material.normalMap)

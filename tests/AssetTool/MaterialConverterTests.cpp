@@ -101,7 +101,7 @@ TEST_F(MaterialConverter, OnlyWhatIsUsedIsKept)
 	SourceModel model;
 	model.materials.resize(4);
 	model.materials[0].name = "Unused";
-	model.materials[1] = { .name = "Paint", .baseColor = Vec4(0.1f, 0.2f, 0.3f, 0.4f), .emissive = Vec3(5.0f, 6.0f, 7.0f), .metallic = 0.8f, .roughness = 0.9f };
+	model.materials[1] = { .name = "Paint", .baseColor = Vec4(0.1f, 0.2f, 0.3f, 0.4f), .emissive = Vec3(5.0f, 6.0f, 7.0f), .metallic = 0.8f, .roughness = 0.9f, .twoSided = true };
 	model.materials[3].name = std::string(70000, 'x');	// longer than a .motif file can say
 	model.materials[0].baseColorMap = 0;
 	model.images.push_back({ "Damaged", {} });	// never read
@@ -121,6 +121,8 @@ TEST_F(MaterialConverter, OnlyWhatIsUsedIsKept)
 	EXPECT_EQ(paint.emissive, Vec3(5.0f, 6.0f, 7.0f));
 	EXPECT_EQ(paint.metallic, 0.8f);
 	EXPECT_EQ(paint.roughness, 0.9f);
+	EXPECT_TRUE(paint.twoSided);
+	EXPECT_FALSE(motif.materials[0].twoSided);
 	for (const std::uint32_t map : { paint.baseColorMap, paint.normalMap, paint.ormMap, paint.emissiveMap })
 		EXPECT_EQ(map, kNoIndex);
 	EXPECT_TRUE(motif.textures.empty());

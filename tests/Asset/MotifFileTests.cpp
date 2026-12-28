@@ -126,7 +126,7 @@ namespace {
 			};
 			motif.materials = {
 				{ .name = "Glass", .baseColor = Vec4(0.1f, 0.2f, 0.3f, 0.4f), .roughness = 0.0f },
-				{ .name = "Paint", .emissive = Vec3(1.0f, 2.0f, 3.0f), .metallic = 1.0f, .baseColorMap = 0, .normalMap = 1, .ormMap = 0 },
+				{ .name = "Paint", .emissive = Vec3(1.0f, 2.0f, 3.0f), .metallic = 1.0f, .baseColorMap = 0, .normalMap = 1, .ormMap = 0, .twoSided = true },
 			};
 			motif.textures = {
 				{ "Paint", 0x0123456789ABCDEF, Format::BC7UnormSrgb, 8, 4, { blocks(2, 0), blocks(1, 50), blocks(1, 90), blocks(1, 130) } },
@@ -246,7 +246,7 @@ TEST(MotifFile, TheMaterialsAndTheTexturesAreWrittenLast)
 {
 	MotifData motif;
 	motif.materials.push_back({ .name = "Paint", .baseColor = Vec4(1.0f, 2.0f, 3.0f, 4.0f), .emissive = Vec3(5.0f, 6.0f, 7.0f), .metallic = 8.0f, .roughness = 9.0f,
-		.baseColorMap = 10, .normalMap = 11, .ormMap = 12, .emissiveMap = 13 });
+		.baseColorMap = 10, .normalMap = 11, .ormMap = 12, .emissiveMap = 13, .twoSided = true });
 	motif.materials.push_back({ .name = "Plain" });
 	motif.textures.push_back({ "Wood", 0x0123456789ABCDEF, Format::BC7Unorm, 8, 4, { blocks(2, 3), blocks(1, 70) } });
 	const std::vector<std::byte> bytes = encodeMotifFile(motif);
@@ -257,10 +257,12 @@ TEST(MotifFile, TheMaterialsAndTheTexturesAreWrittenLast)
 	expectFloats(reader, { 1, 2, 3, 4, 5, 6, 7, 8, 9 });
 	for (const std::uint32_t map : { 10u, 11u, 12u, 13u })
 		EXPECT_EQ(reader.readU32(), map);
+	EXPECT_EQ(reader.readU32(), 1u);	// two-sided
 	EXPECT_EQ(reader.readName(), "Plain");
 	expectFloats(reader, { 1, 1, 1, 1, 0, 0, 0, 0, 0.5f });
 	for (int i = 0; i < 4; ++i)
 		EXPECT_EQ(reader.readU32(), kNoIndex);
+	EXPECT_EQ(reader.readU32(), 0u);
 	EXPECT_EQ(reader.readName(), "Wood");
 	EXPECT_EQ(reader.readU64(), 0x0123456789ABCDEFu);
 	EXPECT_EQ(reader.readU32(), 12u);	// BC7Unorm: the number of a format never changes
@@ -316,6 +318,8 @@ TEST_F(MotifFileDecoding, GivesBackWhatWasEncoded)
 	EXPECT_EQ(motif->materials[1].name, "Paint");
 	EXPECT_EQ(motif->materials[1].normalMap, 1u);
 	EXPECT_EQ(motif->materials[1].emissiveMap, kNoIndex);
+	EXPECT_TRUE(motif->materials[1].twoSided);
+	EXPECT_FALSE(motif->materials[0].twoSided);
 	ASSERT_EQ(motif->textures.size(), 2u);
 	EXPECT_EQ(motif->textures[0].format, Format::BC7UnormSrgb);
 	EXPECT_EQ(motif->textures[0].hash, expected.textures[0].hash);
@@ -396,6 +400,15 @@ TEST_F(MotifFileDecoding, AMaterialOrATextureMustExist)
 		motif.materials[0].*map = 2;
 		expectRefused(encodeMotifFile(motif), "Texture" + std::to_string(++number), "material 0 (Glass) uses texture 2");
 	}
+}
+
+TEST_F(MotifFileDecoding, AnUnknownFlagIsRefused)
+{
+	MotifData motif;
+	motif.materials = { { .name = "Wood" } };
+	std::vector<std::byte> file = encodeMotifFile(motif);
+	setU32(file, file.size() - 4, 2);
+	expectRefused(file, "Flags.motif", "material 0 (Wood) has flags 2");
 }
 
 TEST_F(MotifFileDecoding, ATextureTheGpuWouldRefuseIsRefused)

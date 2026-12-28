@@ -348,9 +348,11 @@ TEST_F(GltfReader, SaysWhatItIgnoresInTheMaterials)
 		"textures": [{ "source": 0 }, { "extensions": { "EXT_texture_webp": { "source": 0 } } }], "images": [{ "uri": "Wood.png" }])"));
 	ASSERT_TRUE(model.has_value()) << report.error;
 	EXPECT_EQ(model->materials.at(1).normalMap, kNoIndex);
+	EXPECT_TRUE(model->materials[0].twoSided);
+	EXPECT_FALSE(model->materials[1].twoSided);
 	EXPECT_EQ(report.warnings, (std::vector<std::string>{ "its second set of texture coordinates is ignored", "the moves and the scales of its images are ignored",
 		"its images that are neither PNG nor JPEG are ignored", "its materials made of specular and glossiness are ignored",
-		"the holes and the transparency of its materials are ignored", "the back of its two-sided materials is ignored" }));
+		"the holes and the transparency of its materials are ignored" }));
 }
 
 TEST_F(GltfReader, SaysWhatItIgnores)

@@ -19,8 +19,9 @@ namespace lattice::asset {
 		constexpr std::size_t kPartSize = 12;	///< without the vertices nor the indices
 		constexpr std::size_t kVertexSize = 48;
 		constexpr std::size_t kIndexSize = 4;
-		constexpr std::size_t kMaterialSize = 52;	///< without the name
+		constexpr std::size_t kMaterialSize = 56;	///< without the name
 		constexpr std::size_t kTextureSize = 24;	///< without the name nor the levels
+		constexpr std::uint32_t kTwoSided = 1;		///< a flag of a material
 		constexpr std::uint32_t kBlockSide = 4;		///< of a compressed block, in pixels
 
 		void writeCount(io::ByteWriter& out, std::size_t count)
@@ -86,6 +87,7 @@ namespace lattice::asset {
 			out.writeU32(material.normalMap);
 			out.writeU32(material.ormMap);
 			out.writeU32(material.emissiveMap);
+			out.writeU32(material.twoSided ? kTwoSided : 0);
 		}
 
 		void writeTexture(io::ByteWriter& out, const MotifTexture& texture)
@@ -283,6 +285,8 @@ namespace lattice::asset {
 				material.roughness = reader.readFloat();
 				for (std::uint32_t* map : { &material.baseColorMap, &material.normalMap, &material.ormMap, &material.emissiveMap })
 					*map = reader.readU32();
+				const std::uint32_t flags = reader.readU32();
+				material.twoSided = (flags & kTwoSided) != 0;
 				if (reader.isPastEnd()) {
 					LATTICE_LOG_ERROR(Asset, "Motif file {} ends in the middle of material {} of {}", sourceName, i, count);
 					return false;
@@ -293,6 +297,10 @@ namespace lattice::asset {
 							sourceName, i, material.name, map, textureCount);
 						return false;
 					}
+				if ((flags & ~kTwoSided) != 0) {
+					LATTICE_LOG_ERROR(Asset, "Motif file {}: material {} ({}) has flags {}, some of which do not exist", sourceName, i, material.name, flags);
+					return false;
+				}
 				motif.materials.push_back(std::move(material));
 			}
 			return true;

@@ -52,6 +52,7 @@ namespace lattice::assettool {
 		std::uint32_t occlusionMap{ asset::kNoIndex };			///< in red; can be the same image as the one before
 		float normalScale{ 1.0f };			///< how steep the relief of normalMap is
 		float occlusionStrength{ 1.0f };	///< 0: occlusionMap does nothing, 1: all it says
+		bool twoSided{ false };				///< its triangles are seen from behind too
 	};
 
 	struct SourceNode {
