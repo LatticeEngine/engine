@@ -65,6 +65,7 @@ add_executable(lattice_tests
     Geometry/TriangleTests.cpp
     Image/LoadImageTests.cpp
     Image/MipmapTests.cpp
+    IO/ByteTests.cpp
     Logging/LoggerTests.cpp
     Math/ColorTests.cpp
     Math/MathsGeneralTests.cpp

@@ -6,105 +6,14 @@
 #include <string>
 #include <utility>
 
+#include "IO/ByteReader.h"
+#include "IO/ByteWriter.h"
 #include "Logging/Logger.h"
 
 namespace lattice::rhi {
 	namespace {
 		/// Size of the fixed part of the layout (see ShaderFile.h).
 		constexpr std::size_t kHeaderSize = 16;
-
-		void appendU8(std::vector<std::byte>& out, std::uint8_t value)
-		{
-			out.push_back(std::byte{value});
-		}
-
-		/// Little-endian: the low byte first.
-		void appendU16(std::vector<std::byte>& out, std::uint16_t value)
-		{
-			appendU8(out, static_cast<std::uint8_t>(value & 0xFF));
-			appendU8(out, static_cast<std::uint8_t>((value >> 8) & 0xFF));
-		}
-
-		/// Little-endian: the low byte first.
-		void appendU32(std::vector<std::byte>& out, std::uint32_t value)
-		{
-			for (int shift = 0; shift < 32; shift += 8) {
-				appendU8(out, static_cast<std::uint8_t>((value >> shift) & 0xFF));
-			}
-		}
-
-		/// A name: its length, then its characters.
-		void appendName(std::vector<std::byte>& out, std::string_view name)
-		{
-			assert(name.size() <= std::numeric_limits<std::uint16_t>::max());
-			appendU16(out, static_cast<std::uint16_t>(name.size()));
-			for (char c : name) {
-				appendU8(out, static_cast<std::uint8_t>(c));
-			}
-		}
-
-		/// Reads the layout's fields one after the other. Past the end, a read gives zeros and
-		/// isPastEnd() becomes true for good: the caller checks it once after several reads.
-		class ByteReader {
-		public:
-			explicit ByteReader(std::span<const std::byte> bytes) noexcept : _bytes(bytes) {}
-
-			std::uint8_t readU8() noexcept
-			{
-				if (_offset >= _bytes.size()) {
-					_isPastEnd = true;
-					return 0;
-				}
-				return std::to_integer<std::uint8_t>(_bytes[_offset++]);
-			}
-
-			/// Little-endian: the low byte first.
-			std::uint16_t readU16() noexcept
-			{
-				const std::uint16_t low = readU8();
-				const std::uint16_t high = readU8();
-				return static_cast<std::uint16_t>(low | (high << 8));
-			}
-
-			/// Little-endian: the low byte first.
-			std::uint32_t readU32() noexcept
-			{
-				std::uint32_t value = 0;
-				for (int shift = 0; shift < 32; shift += 8) {
-					value |= static_cast<std::uint32_t>(readU8()) << shift;
-				}
-				return value;
-			}
-
-			/// The next count bytes, as a view into the buffer; none if fewer are left.
-			std::span<const std::byte> readBytes(std::size_t count) noexcept
-			{
-				if (count > remaining()) {
-					_isPastEnd = true;
-					return {};
-				}
-				const std::span<const std::byte> part = _bytes.subspan(_offset, count);
-				_offset += count;
-				return part;
-			}
-
-			/// Its length, then its characters.
-			std::string readName()
-			{
-				const std::span<const std::byte> characters = readBytes(readU16());
-				return std::string(reinterpret_cast<const char*>(characters.data()), characters.size());
-			}
-
-			/// The bytes not read yet.
-			std::size_t remaining() const noexcept { return _bytes.size() - _offset; }
-			/// Whether a read asked for more bytes than there were.
-			bool isPastEnd() const noexcept { return _isPastEnd; }
-
-		private:
-			std::span<const std::byte> _bytes;
-			std::size_t _offset = 0;
-			bool _isPastEnd = false;
-		};
 
 		/// Stage values a file may hold: the ones ShaderStage defines.
 		bool isKnownStage(std::uint8_t value) noexcept
@@ -118,7 +27,7 @@ namespace lattice::rhi {
 		constexpr std::uint8_t kValueTypeCount = static_cast<std::uint8_t>(ShaderValueType::Float4) + 1;
 
 		/// Reads the members of a binding into it. Logs an error and returns false if one is wrong.
-		bool readMembers(ByteReader& reader, std::uint16_t count, ShaderBinding& binding, std::string_view sourceName)
+		bool readMembers(io::ByteReader& reader, std::uint16_t count, ShaderBinding& binding, std::string_view sourceName)
 		{
 			for (std::uint16_t i = 0; i < count; ++i) {
 				const std::uint8_t typeValue = reader.readU8();
@@ -153,37 +62,37 @@ namespace lattice::rhi {
 		assert(shader.bindings.size() <= std::numeric_limits<std::uint16_t>::max());
 		assert(shader.code.size() <= std::numeric_limits<std::uint32_t>::max());
 
-		std::vector<std::byte> out;
+		io::ByteWriter out;
 		out.reserve(kHeaderSize + shader.code.size());	// the bindings are small next to the bytecode
 
 		// Header
 		for (char c : kShaderFileMagic) {
-			appendU8(out, static_cast<std::uint8_t>(c));
+			out.writeU8(static_cast<std::uint8_t>(c));
 		}
-		appendU32(out, kShaderFileVersion);
-		appendU8(out, static_cast<std::uint8_t>(shader.stage));
-		appendU8(out, static_cast<std::uint8_t>(format));
-		appendU16(out, static_cast<std::uint16_t>(shader.bindings.size()));
-		appendU32(out, static_cast<std::uint32_t>(shader.code.size()));
+		out.writeU32(kShaderFileVersion);
+		out.writeU8(static_cast<std::uint8_t>(shader.stage));
+		out.writeU8(static_cast<std::uint8_t>(format));
+		out.writeU16(static_cast<std::uint16_t>(shader.bindings.size()));
+		out.writeU32(static_cast<std::uint32_t>(shader.code.size()));
 
 		// Bindings
 		for (const ShaderBinding& binding : shader.bindings) {
-			appendU8(out, static_cast<std::uint8_t>(binding.kind));
-			appendU8(out, binding.slot);
+			out.writeU8(static_cast<std::uint8_t>(binding.kind));
+			out.writeU8(binding.slot);
 			assert(binding.members.size() <= std::numeric_limits<std::uint16_t>::max());
-			appendU16(out, static_cast<std::uint16_t>(binding.members.size()));
-			appendU32(out, binding.size);
-			appendName(out, binding.name);
+			out.writeU16(static_cast<std::uint16_t>(binding.members.size()));
+			out.writeU32(binding.size);
+			out.writeName(binding.name);
 			for (const ShaderMember& member : binding.members) {
-				appendU8(out, static_cast<std::uint8_t>(member.type));
-				appendU32(out, member.offset);
-				appendName(out, member.name);
+				out.writeU8(static_cast<std::uint8_t>(member.type));
+				out.writeU32(member.offset);
+				out.writeName(member.name);
 			}
 		}
 
 		// Bytecode
-		out.insert(out.end(), shader.code.begin(), shader.code.end());
-		return out;
+		out.writeBytes(shader.code);
+		return out.take();
 	}
 
 	std::optional<ShaderBytecode> decodeShaderFile(std::span<const std::byte> bytes, ShaderFormat expected, std::string_view sourceName)
@@ -194,7 +103,7 @@ namespace lattice::rhi {
 			return std::nullopt;
 		}
 
-		ByteReader reader{bytes};
+		io::ByteReader reader{bytes};
 
 		// Header
 		for (char c : kShaderFileMagic) {

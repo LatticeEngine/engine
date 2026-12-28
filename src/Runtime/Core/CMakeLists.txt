@@ -1,4 +1,4 @@
-# Core: asserts, singleton, logging, math, time. Depends on nothing (ADR-0014).
+# Core: asserts, singleton, logging, math, time, reading and writing bytes. Depends on nothing (ADR-0014).
 lattice_add_module(Core
     SOURCES
         Private/source/Logging/Logger.cpp
@@ -8,6 +8,8 @@ lattice_add_module(Core
     HEADERS
         Public/include/LatticeAssert.h
         Public/include/LatticeSingleton.h
+        Public/include/IO/ByteReader.h
+        Public/include/IO/ByteWriter.h
         Public/include/Time/Clock.h
         Public/include/Time/FixedStepper.h
         Public/include/Time/Time.h
