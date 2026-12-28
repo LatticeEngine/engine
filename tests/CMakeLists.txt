@@ -12,6 +12,7 @@ set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
 add_executable(lattice_tests
+    Asset/MotifFileTests.cpp
     Core/ClockTests.cpp
     Core/FixedStepperTests.cpp
     Core/TimeTests.cpp
@@ -106,6 +107,7 @@ add_executable(lattice_tests
     Scene/UpdateTests.cpp
 )
 target_link_libraries(lattice_tests PRIVATE
+    Lattice::Asset
     Lattice::Core
     Lattice::Engine
     Lattice::Geometry

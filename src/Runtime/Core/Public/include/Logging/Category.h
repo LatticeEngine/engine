@@ -14,7 +14,8 @@ namespace lattice::logging {
 		Math,
 		Renderer,
 		Audio,
-		Physics
+		Physics,
+		Asset
 	};
 
 	/// The category as shown in the log: "CORE", "MATH"...
@@ -27,6 +28,7 @@ namespace lattice::logging {
 		case Category::Renderer: return "RENDERER";
 		case Category::Audio:    return "AUDIO";
 		case Category::Physics:  return "PHYSICS";
+		case Category::Asset:    return "ASSET";
 		}
 		return "UNKNOWN";
 	}

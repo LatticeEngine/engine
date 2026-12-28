@@ -71,6 +71,7 @@ TEST(LogToString, CoversLevelsAndCategories)
 	EXPECT_EQ(toString(logging::Level::Critical), "CRITICAL");
 	EXPECT_EQ(toString(logging::Category::Core), "CORE");
 	EXPECT_EQ(toString(logging::Category::Physics), "PHYSICS");
+	EXPECT_EQ(toString(logging::Category::Asset), "ASSET");
 }
 
 TEST_F(LoggerTest, ForwardsMessagesToSinks)
