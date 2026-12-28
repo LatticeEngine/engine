@@ -1,0 +1,4 @@
+newmtl Spot
+Kd 1 1 1
+Pr 0.45
+map_Kd Spot.png

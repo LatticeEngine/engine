@@ -35,7 +35,9 @@
 
 // The demo of ADR-0021, step 12: a floor, a crate and spheres from polished to matte, lit by
 // the sun, a bulb that goes around and a torch that sweeps; the last two are
-// seen once the sun is down. A toy car, a model loaded from a file with its materials (ADR-0026), drives around them. It describes a scene and draws nothing.
+// seen once the sun is down. Three models loaded from files with their materials (ADR-0026), one per format: a toy
+// car (glTF) drives around them, between a cow (OBJ) and ferns (FBX), whose leaves are holes in an image. It describes
+// a scene and draws nothing.
 //
 // Drag with the left button to turn around the scene, wheel to come closer, 1, 2 and 3 to turn
 // the sun, the bulb and the torch on or off, 4 to stop and start the automatic exposure, 5 to turn the
@@ -274,6 +276,8 @@ namespace
 			_camera->node().addComponent<TitleStats>(window(), *_camera, renderer());
 			makeObjects(crateImage, tileNormals);
 			makeCar();
+			placeModel("Spot.motif", Vec3(-2.6f, 0.368f, 1.7f), 150.0f, 1.0f);	// its origin is at its middle
+			placeModel("Fern.motif", Vec3(2.4f, 0.0f, 1.8f), 0.0f, 0.8f);
 			makeLights();
 		}
 
@@ -374,6 +378,18 @@ namespace
 			for (const std::string_view name : { "WheelFrontLeft", "WheelFrontRight", "WheelBackLeft", "WheelBackRight" })
 				if (Node* wheel = car.findChild(name))
 					wheel->addComponent<Roll>(kSecondsPerLap * kWheelRadius / kLapRadius);	// without sliding
+		}
+
+		// A model that does not move. yaw is in degrees.
+		void placeModel(const char* file, const Vec3& position, float yaw, float scale)
+		{
+			const lattice::asset::MotifRef motif = assets().loadMotif(file);
+			if (motif == nullptr)
+				return;	// the reason is in the log
+			Transform& transform = *motif->instantiate(scene()).transform();
+			transform.setPosition(position);
+			transform.setRotation(Quat::fromAxisAngle(Vec3::UNIT_Y, toRadians(yaw)));
+			transform.setScale(Vec3(scale, scale, scale));
 		}
 
 		void makeLights()
