@@ -82,6 +82,26 @@ namespace lattice::assettool {
 			}
 		}
 
+		/// Writes the lines "s 0" of an OBJ file as "s off". Both mean flat faces, but ufbx takes the first one for
+		/// a smooth group.
+		std::vector<std::byte> withoutGroupZero(const std::vector<std::byte>& bytes)
+		{
+			constexpr std::string_view kGroupZero = "s 0";
+			const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+			std::string result;
+			std::size_t copied = 0;
+			for (std::size_t at = text.find(kGroupZero); at != std::string_view::npos; at = text.find(kGroupZero, at + 1)) {
+				const std::size_t end = at + kGroupZero.size();
+				if ((at > 0 && text[at - 1] != '\n') || (end < text.size() && std::string_view(" \t\r\n").find(text[end]) == std::string_view::npos))
+					continue;
+				result.append(text.substr(copied, at - copied)).append("s off");
+				copied = end;
+			}
+			result.append(text.substr(copied));
+			const auto* data = reinterpret_cast<const std::byte*>(result.data());
+			return { data, data + result.size() };
+		}
+
 		std::string describe(const ufbx_error& error)
 		{
 			switch (error.type) {
@@ -552,11 +572,13 @@ namespace lattice::assettool {
 
 	std::optional<SourceModel> readFbx(const std::filesystem::path& path, std::vector<std::filesystem::path>& files, Report& report)
 	{
-		const std::optional<std::vector<std::byte>> bytes = readFile(path, files);
+		std::optional<std::vector<std::byte>> bytes = readFile(path, files);
 		if (!bytes) {
 			report.error = "the file does not exist, or cannot be read";
 			return std::nullopt;
 		}
+		if (path.extension() == ".obj" || path.extension() == ".OBJ")
+			bytes = withoutGroupZero(*bytes);
 
 		const std::string name = toUtf8(path);
 		ufbx_load_opts options{};
@@ -571,6 +593,8 @@ namespace lattice::assettool {
 		// Our nodes have no transform for their mesh alone, and all pass their whole scale to their children.
 		options.geometry_transform_handling = UFBX_GEOMETRY_TRANSFORM_HANDLING_MODIFY_GEOMETRY;
 		options.inherit_mode_handling = UFBX_INHERIT_MODE_HANDLING_COMPENSATE;
+		// Without normals, these formats can still say which edges are smooth: the others get flat ones.
+		options.generate_missing_normals = true;
 		options.index_error_handling = UFBX_INDEX_ERROR_HANDLING_NO_INDEX;
 
 		ufbx_error error{};

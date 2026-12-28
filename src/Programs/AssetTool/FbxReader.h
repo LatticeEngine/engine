@@ -17,6 +17,7 @@ namespace lattice::assettool {
 	///   say its own, and is taken as it is.
 	/// - Artists' files often name images by a path of their computer. An image that is not where the file
 	///   says is taken beside the model.
+	/// - Missing normals are computed: smooth where the file asks for it (the s lines of an OBJ), flat elsewhere.
 	/// - A material without metal and roughness is converted to them.
 	///
 	/// Returns nothing if the file is damaged, or misses its .mtl or an image: report.error then says why.

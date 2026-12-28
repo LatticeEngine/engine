@@ -493,10 +493,36 @@ TEST_F(FbxReader, ReadsTheObjectsOfAnObjFile)
 	EXPECT_EQ(square.material, kNoIndex);
 	const SourcePart& bare = read->meshes.at(read->nodes[1].mesh).parts.at(0);
 	EXPECT_EQ(bare.triangles.vertices.at(1).position, Vec3(1.0f, 0.0f, 0.0f));	// one unit is one metre
-	EXPECT_FALSE(bare.hasNormals);
+	EXPECT_EQ(bare.triangles.vertices[1].normal, Vec3(0.0f, 0.0f, 1.0f));	// computed
 	EXPECT_FALSE(bare.hasUvs);
 	EXPECT_EQ(files.size(), 1u);
 	EXPECT_TRUE(report.warnings.empty());
+}
+
+// Two triangles that share an edge, one flat on the floor and one upright.
+TEST_F(FbxReader, MissingNormalsAreSmoothWhereTheFileSaysSo)
+{
+	const auto normals = [&](std::string_view smoothing) {
+		const std::optional<SourceModel> read = readObj(std::format("v 0 0 0\nv 1 0 0\nv 0 0 1\nv 0 1 0\n{}\nf 1 3 2\nf 1 2 4\n", smoothing));
+		std::vector<Vec3> found;
+		if (read)
+			for (const auto& vertex : read->meshes.at(0).parts.at(0).triangles.vertices)
+				if (vertex.position == Vec3(1.0f, 0.0f, 0.0f))	// on the edge
+					found.push_back(vertex.normal);
+		return found;
+	};
+	for (const std::string_view hard : { "", "s off", "s 0", "s 1\ns 0", "s 0\r" }) {
+		SCOPED_TRACE(hard);
+		const std::vector<Vec3> found = normals(hard);
+		ASSERT_EQ(found.size(), 2u);
+		expectNear(found[0], Vec3(0.0f, 1.0f, 0.0f));
+		expectNear(found[1], Vec3(0.0f, 0.0f, 1.0f));
+	}
+	const std::vector<Vec3> found = normals("s 1");
+	ASSERT_EQ(found.size(), 2u);
+	const float half = std::sqrt(0.5f);
+	expectNear(found[0], Vec3(0.0f, half, half));
+	expectNear(found[1], Vec3(0.0f, half, half));
 }
 
 TEST_F(FbxReader, AShininessBecomesARoughness)
