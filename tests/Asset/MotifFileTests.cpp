@@ -18,7 +18,10 @@ namespace {
 	using lattice::Logger;
 	using lattice::asset::MotifData;
 	using lattice::asset::MotifMesh;
+	using lattice::asset::MotifMaterial;
 	using lattice::asset::MotifNode;
+	using lattice::asset::MotifPart;
+	using lattice::asset::MotifTexture;
 	using lattice::asset::decodeMotifFile;
 	using lattice::asset::encodeMotifFile;
 	using lattice::asset::kMotifFileVersion;
@@ -32,6 +35,16 @@ namespace {
 	using lattice::math::Vec4;
 	using lattice::renderer::MeshData;
 	using lattice::renderer::Vertex;
+	using lattice::rhi::Format;
+
+	// Each byte tells its place.
+	std::vector<std::byte> blocks(std::size_t count, int first)
+	{
+		std::vector<std::byte> bytes(count * 16);
+		for (std::size_t i = 0; i < bytes.size(); ++i)
+			bytes[i] = static_cast<std::byte>((first + static_cast<int>(i)) & 0xFF);
+		return bytes;
+	}
 
 	void expectFloats(ByteReader& reader, const std::vector<float>& expected)
 	{
@@ -40,13 +53,15 @@ namespace {
 	}
 
 	// The fields every file starts with.
-	void expectHeader(ByteReader& reader, std::uint32_t nodes, std::uint32_t meshes)
+	void expectHeader(ByteReader& reader, std::uint32_t nodes, std::uint32_t meshes, std::uint32_t materials = 0, std::uint32_t textures = 0)
 	{
 		for (const char c : { 'L', 'T', 'M', 'O' })
 			EXPECT_EQ(reader.readU8(), static_cast<std::uint8_t>(c));
 		EXPECT_EQ(reader.readU32(), kMotifFileVersion);
 		EXPECT_EQ(reader.readU32(), nodes);
 		EXPECT_EQ(reader.readU32(), meshes);
+		EXPECT_EQ(reader.readU32(), materials);
+		EXPECT_EQ(reader.readU32(), textures);
 	}
 
 	void expectEnd(const ByteReader& reader)
@@ -102,12 +117,20 @@ namespace {
 			window.vertices = { vertex(100.0f), vertex(120.0f), vertex(140.0f) };
 			window.indices = { 2, 1, 0 };
 			MotifData motif;
-			motif.meshes = { { "Body", { body, window } }, { "Wheel", { window } } };
+			motif.meshes = { { "Body", { { body, 1 }, { window, 0 } } }, { "Wheel", { { window } } } };
 			motif.nodes = {
 				{ .name = "Car", .mesh = 0 },
 				{ .name = "Left", .parent = 0, .mesh = 1, .position = Vec3(-1.0f, 0.5f, 2.0f), .rotation = Quat(0.0f, 1.0f, 0.0f, 0.0f), .scale = Vec3(-1.0f, 1.0f, 2.0f) },
 				{ .name = "Right", .parent = 0, .mesh = 1, .position = Vec3(1.0f, 0.5f, 2.0f) },
 				{ .name = "", .parent = 2 },
+			};
+			motif.materials = {
+				{ .name = "Glass", .baseColor = Vec4(0.1f, 0.2f, 0.3f, 0.4f), .roughness = 0.0f },
+				{ .name = "Paint", .emissive = Vec3(1.0f, 2.0f, 3.0f), .metallic = 1.0f, .baseColorMap = 0, .normalMap = 1, .ormMap = 0 },
+			};
+			motif.textures = {
+				{ "Paint", 0x0123456789ABCDEF, Format::BC7UnormSrgb, 8, 4, { blocks(2, 0), blocks(1, 50), blocks(1, 90), blocks(1, 130) } },
+				{ "Relief", 7, Format::BC5Unorm, 4, 4, { blocks(1, 200) } },	// the levels can stop early
 			};
 			return motif;
 		}
@@ -157,7 +180,7 @@ TEST(MotifFile, ANodeIsAtTheTopAndShowsNothingByDefault)
 TEST(MotifFile, AnEmptyMotifIsOnlyAHeader)
 {
 	const std::vector<std::byte> bytes = encodeMotifFile({});
-	EXPECT_EQ(bytes.size(), 16u);
+	EXPECT_EQ(bytes.size(), 24u);
 	ByteReader reader{ bytes };
 	expectHeader(reader, 0, 0);
 	expectEnd(reader);
@@ -170,7 +193,7 @@ TEST(MotifFile, TheNodesAreWrittenInOrder)
 	motif.nodes.push_back({ .name = "Wheel", .parent = 0, .mesh = 7, .position = Vec3(1.0f, 2.0f, 3.0f),
 		.rotation = Quat(4.0f, 5.0f, 6.0f, 8.0f), .scale = Vec3(9.0f, 10.0f, 11.0f) });
 	const std::vector<std::byte> bytes = encodeMotifFile(motif);
-	EXPECT_EQ(bytes.size(), 16u + (2 + 3 + 48) + (2 + 5 + 48));
+	EXPECT_EQ(bytes.size(), 24u + (2 + 3 + 48) + (2 + 5 + 48));
 
 	ByteReader reader{ bytes };
 	expectHeader(reader, 2, 0);
@@ -194,7 +217,7 @@ TEST(MotifFile, TheMeshesAreWrittenPartByPart)
 	MeshData window;
 	window.vertices.push_back({ Vec3(23.0f, 24.0f, 25.0f), Vec3(26.0f, 27.0f, 28.0f), Vec2(29.0f, 30.0f), {} });
 	MotifData motif;
-	motif.meshes.push_back({ "Body", { body, window } });
+	motif.meshes.push_back({ "Body", { { body, 9 }, { window } } });
 	motif.meshes.push_back({ "Nothing", {} });
 	const std::vector<std::byte> bytes = encodeMotifFile(motif);
 
@@ -202,6 +225,7 @@ TEST(MotifFile, TheMeshesAreWrittenPartByPart)
 	expectHeader(reader, 0, 2);
 	EXPECT_EQ(reader.readName(), "Body");
 	EXPECT_EQ(reader.readU32(), 2u);	// parts
+	EXPECT_EQ(reader.readU32(), 9u);	// the material
 	EXPECT_EQ(reader.readU32(), 2u);	// vertices, then indices
 	EXPECT_EQ(reader.readU32(), 3u);
 	expectFloats(reader, { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, -1 });
@@ -209,11 +233,43 @@ TEST(MotifFile, TheMeshesAreWrittenPartByPart)
 	EXPECT_EQ(reader.readU32(), 0u);
 	EXPECT_EQ(reader.readU32(), 1u);
 	EXPECT_EQ(reader.readU32(), 70000u);
+	EXPECT_EQ(reader.readU32(), kNoIndex);
 	EXPECT_EQ(reader.readU32(), 1u);
 	EXPECT_EQ(reader.readU32(), 0u);
 	expectFloats(reader, { 23, 24, 25, 26, 27, 28, 29, 30, 0, 0, 0, 0 });
 	EXPECT_EQ(reader.readName(), "Nothing");
 	EXPECT_EQ(reader.readU32(), 0u);
+	expectEnd(reader);
+}
+
+TEST(MotifFile, TheMaterialsAndTheTexturesAreWrittenLast)
+{
+	MotifData motif;
+	motif.materials.push_back({ .name = "Paint", .baseColor = Vec4(1.0f, 2.0f, 3.0f, 4.0f), .emissive = Vec3(5.0f, 6.0f, 7.0f), .metallic = 8.0f, .roughness = 9.0f,
+		.baseColorMap = 10, .normalMap = 11, .ormMap = 12, .emissiveMap = 13 });
+	motif.materials.push_back({ .name = "Plain" });
+	motif.textures.push_back({ "Wood", 0x0123456789ABCDEF, Format::BC7Unorm, 8, 4, { blocks(2, 3), blocks(1, 70) } });
+	const std::vector<std::byte> bytes = encodeMotifFile(motif);
+
+	ByteReader reader{ bytes };
+	expectHeader(reader, 0, 0, 2, 1);
+	EXPECT_EQ(reader.readName(), "Paint");
+	expectFloats(reader, { 1, 2, 3, 4, 5, 6, 7, 8, 9 });
+	for (const std::uint32_t map : { 10u, 11u, 12u, 13u })
+		EXPECT_EQ(reader.readU32(), map);
+	EXPECT_EQ(reader.readName(), "Plain");
+	expectFloats(reader, { 1, 1, 1, 1, 0, 0, 0, 0, 0.5f });
+	for (int i = 0; i < 4; ++i)
+		EXPECT_EQ(reader.readU32(), kNoIndex);
+	EXPECT_EQ(reader.readName(), "Wood");
+	EXPECT_EQ(reader.readU64(), 0x0123456789ABCDEFu);
+	EXPECT_EQ(reader.readU32(), 12u);	// BC7Unorm: the number of a format never changes
+	EXPECT_EQ(reader.readU32(), 8u);
+	EXPECT_EQ(reader.readU32(), 4u);
+	EXPECT_EQ(reader.readU32(), 2u);
+	for (const std::vector<std::byte>& level : motif.textures[0].levels)
+		for (const std::byte expected : level)
+			EXPECT_EQ(reader.readU8(), std::to_integer<std::uint8_t>(expected));
 	expectEnd(reader);
 }
 
@@ -243,8 +299,9 @@ TEST_F(MotifFileDecoding, GivesBackWhatWasEncoded)
 		ASSERT_EQ(motif->meshes[i].parts.size(), expected.meshes[i].parts.size());
 		for (std::size_t j = 0; j < expected.meshes[i].parts.size(); ++j) {
 			SCOPED_TRACE(testing::Message() << "mesh " << i << ", part " << j);
-			const MeshData& part = motif->meshes[i].parts[j];
-			const MeshData& other = expected.meshes[i].parts[j];
+			EXPECT_EQ(motif->meshes[i].parts[j].material, expected.meshes[i].parts[j].material);
+			const MeshData& part = motif->meshes[i].parts[j].triangles;
+			const MeshData& other = expected.meshes[i].parts[j].triangles;
 			EXPECT_EQ(part.indices, other.indices);
 			ASSERT_EQ(part.vertices.size(), other.vertices.size());
 			for (std::size_t k = 0; k < other.vertices.size(); ++k) {
@@ -255,7 +312,15 @@ TEST_F(MotifFileDecoding, GivesBackWhatWasEncoded)
 			}
 		}
 	}
-	EXPECT_EQ(encodeMotifFile(*motif), file);
+	ASSERT_EQ(motif->materials.size(), 2u);
+	EXPECT_EQ(motif->materials[1].name, "Paint");
+	EXPECT_EQ(motif->materials[1].normalMap, 1u);
+	EXPECT_EQ(motif->materials[1].emissiveMap, kNoIndex);
+	ASSERT_EQ(motif->textures.size(), 2u);
+	EXPECT_EQ(motif->textures[0].format, Format::BC7UnormSrgb);
+	EXPECT_EQ(motif->textures[0].hash, expected.textures[0].hash);
+	EXPECT_EQ(motif->textures[0].levels, expected.textures[0].levels);
+	EXPECT_EQ(encodeMotifFile(*motif), file);	// all the rest
 }
 
 TEST_F(MotifFileDecoding, AnEmptyMotifIsValid)
@@ -293,7 +358,7 @@ TEST_F(MotifFileDecoding, BytesAfterTheEndAreRefused)
 {
 	std::vector<std::byte> file = encodeMotifFile(car());
 	file.push_back(std::byte{ 0 });
-	expectRefused(file, "Long.motif", "1 bytes after");
+	expectRefused(file, "Long.motif", "1 bytes after its end");
 }
 
 TEST_F(MotifFileDecoding, AParentMustBeBeforeItsChild)
@@ -312,12 +377,41 @@ TEST_F(MotifFileDecoding, AMeshOrAVertexMustExist)
 	expectRefused(encodeMotifFile(motif), "Mesh.motif", "node 2 (Right) shows mesh 2");
 
 	motif = car();
-	motif.meshes[0].parts[1].indices[1] = 3;
+	motif.meshes[0].parts[1].triangles.indices[1] = 3;
 	expectRefused(encodeMotifFile(motif), "Vertex.motif", "part 1 of mesh Body uses vertex 3");
 
 	motif = car();
-	motif.meshes[1].parts[0].indices.pop_back();
+	motif.meshes[1].parts[0].triangles.indices.pop_back();
 	expectRefused(encodeMotifFile(motif), "Triangles.motif", "whole triangles");
+}
+
+TEST_F(MotifFileDecoding, AMaterialOrATextureMustExist)
+{
+	MotifData motif = car();
+	motif.meshes[1].parts[0].material = 2;
+	expectRefused(encodeMotifFile(motif), "Material.motif", "part 0 of mesh Wheel has material 2");
+	int number = 0;	// the log says the same thing only once in a row
+	for (std::uint32_t MotifMaterial::* map : { &MotifMaterial::baseColorMap, &MotifMaterial::normalMap, &MotifMaterial::ormMap, &MotifMaterial::emissiveMap }) {
+		motif = car();
+		motif.materials[0].*map = 2;
+		expectRefused(encodeMotifFile(motif), "Texture" + std::to_string(++number), "material 0 (Glass) uses texture 2");
+	}
+}
+
+TEST_F(MotifFileDecoding, ATextureTheGpuWouldRefuseIsRefused)
+{
+	const auto expectTextureRefused = [this](const MotifTexture& texture) {
+		MotifData motif;
+		motif.textures = { texture };
+		expectRefused(encodeMotifFile(motif), "Texture.motif", "texture 0 (Wood)");
+	};
+	expectTextureRefused({ "Wood", 0, Format::RGBA8Unorm, 4, 4, { blocks(4, 0) } });
+	expectTextureRefused({ "Wood", 0, static_cast<Format>(200), 4, 4, { blocks(1, 0) } });
+	expectTextureRefused({ "Wood", 0, Format::BC7Unorm, 6, 4, { blocks(2, 0) } });
+	expectTextureRefused({ "Wood", 0, Format::BC7Unorm, 4, 0, { blocks(1, 0) } });
+	expectTextureRefused({ "Wood", 0, Format::BC7Unorm, 16388, 4, { blocks(4097, 0) } });
+	expectTextureRefused({ "Wood", 0, Format::BC7Unorm, 4, 4, {} });
+	expectTextureRefused({ "Wood", 0, Format::BC7Unorm, 4, 4, { blocks(1, 0), blocks(1, 0), blocks(1, 0), blocks(1, 0) } });	// 4, 2, 1, and then?
 }
 
 TEST_F(MotifFileDecoding, HugeCountsDoNotTakeTheMemory)
@@ -330,18 +424,25 @@ TEST_F(MotifFileDecoding, HugeCountsDoNotTakeTheMemory)
 	setU32(file, 12, kHuge);
 	expectRefused(file, "Meshes.motif", "meshes it announces");
 
-	// After the header: a name of 0 bytes, the parts, then the vertices and the indices of the first one.
+	file = encodeMotifFile({});
+	setU32(file, 16, kHuge);
+	expectRefused(file, "Materials.motif", "materials it announces");
+	file = encodeMotifFile({});
+	setU32(file, 20, kHuge);
+	expectRefused(file, "Textures.motif", "textures it announces");
+
+	// After the header: a name of 0 bytes, the parts, then the material, the vertices and the indices of the first one.
 	MotifData motif;
-	motif.meshes.push_back({ "", { MeshData{} } });
-	for (const std::size_t offset : { 18, 22, 26 }) {
+	motif.meshes.push_back({ "", { MotifPart{} } });
+	for (const std::size_t offset : { 26, 34, 38 }) {
 		file = encodeMotifFile(motif);
 		setU32(file, offset, kHuge);
 		expectRefused(file, "Huge" + std::to_string(offset), "ends in the middle");
 	}
 	// 48 x 0x55555555 + 4 x 4 is 0 on 32 bits.
 	file = encodeMotifFile(motif);
-	setU32(file, 22, 0x55555555);
-	setU32(file, 26, 4);
+	setU32(file, 34, 0x55555555);
+	setU32(file, 38, 4);
 	expectRefused(file, "Overflow.motif", "ends in the middle");
 }
 
@@ -364,9 +465,14 @@ TEST_F(MotifFileDecoding, AWrongByteNeverGivesAWrongIndex)
 				EXPECT_TRUE(motif->nodes[n].mesh == kNoIndex || motif->nodes[n].mesh < motif->meshes.size());
 			}
 			for (const MotifMesh& mesh : motif->meshes)
-				for (const MeshData& part : mesh.parts)
-					for (const std::uint32_t index : part.indices)
-						EXPECT_LT(index, part.vertices.size());
+				for (const MotifPart& part : mesh.parts) {
+					EXPECT_TRUE(part.material == kNoIndex || part.material < motif->materials.size());
+					for (const std::uint32_t index : part.triangles.indices)
+						EXPECT_LT(index, part.triangles.vertices.size());
+				}
+			for (const MotifMaterial& material : motif->materials)
+				for (const std::uint32_t map : { material.baseColorMap, material.normalMap, material.ormMap, material.emissiveMap })
+					EXPECT_TRUE(map == kNoIndex || map < motif->textures.size());
 		}
 	EXPECT_GT(accepted, 100);	// a wrong coordinate is still a coordinate
 }

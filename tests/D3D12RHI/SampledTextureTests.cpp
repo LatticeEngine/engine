@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -13,7 +14,9 @@
 
 #include <d3d12sdklayers.h>
 
+#include "AssetTool/ImageCompression.h"
 #include "D3D12/Device.h"
+#include "Image/Image.h"
 #include "Logging/Logger.h"
 #include "RHI/CommandList.h"
 #include "RHI/Device.h"
@@ -581,4 +584,74 @@ TEST_F(D3D12CompressedTexture, CannotBeReadBack)
 	ASSERT_EQ(errors.size(), 1u);
 	EXPECT_NE(errors[0].find("format"), std::string::npos) << errors[0];
 	errors.clear();
+}
+
+// --- The compression of lattice_asset_tool (ADR-0026, step 6) ---
+
+namespace {
+	using lattice::asset::MotifTexture;
+	using lattice::assettool::ImageContent;
+	using lattice::image::ColorSpace;
+	using lattice::image::Image;
+
+	// Slopes, sharp edges and grain, as in a photograph.
+	Image picture(std::uint32_t size, ColorSpace colorSpace, bool hasAlpha)
+	{
+		Image image{ size, size, colorSpace, {} };
+		std::vector<std::byte>& pixels = image.levels.emplace_back();
+		std::uint32_t random = 1;
+		for (std::uint32_t y = 0; y < size; ++y)
+			for (std::uint32_t x = 0; x < size; ++x) {
+				random = random * 1664525 + 1013904223;
+				const float grain = static_cast<float>(random >> 28) - 7.5f;
+				const float u = static_cast<float>(x) / 32.0f;
+				const float v = static_cast<float>(y) / 32.0f;
+				const float edge = (x / 13 + y / 17) % 2 == 0 ? 40.0f : -40.0f;
+				const std::array<float, 4> channels{ 128.0f + 60.0f * std::sin(u) + edge + grain, 110.0f + 50.0f * std::sin(v + u) + edge + grain,
+					90.0f + 40.0f * std::cos(v) + edge * 0.5f + grain, hasAlpha ? 128.0f + 120.0f * std::sin(u * 2.0f) : 255.0f };
+				for (const float channel : channels)
+					pixels.push_back(static_cast<std::byte>(std::clamp(channel, 0.0f, 255.0f)));
+			}
+		return image;
+	}
+
+	// The average error of the channels from 0 to count - 1: the root of the mean of the squares, out of 255.
+	double errorOf(const std::vector<std::byte>& expected, const std::vector<Pixel>& actual, std::size_t count)
+	{
+		double sum = 0.0;
+		for (std::size_t i = 0; i < actual.size(); ++i)
+			for (std::size_t channel = 0; channel < count; ++channel)
+				sum += std::pow(std::to_integer<int>(expected[i * 4 + channel]) - actual[i][channel], 2.0);
+		return std::sqrt(sum / static_cast<double>(actual.size() * count));
+	}
+}
+
+TEST_F(D3D12CompressedTexture, TheImagesOfTheToolStayCloseToTheOriginal)
+{
+	struct Case {
+		const char* name;
+		ColorSpace colorSpace;
+		ImageContent content;
+		bool hasAlpha;
+		std::size_t channels;
+		double limit;	// of level 0
+	};
+	for (const Case& test : { Case{ "colour", ColorSpace::Srgb, ImageContent::Values, false, 4, 1.5 }, Case{ "colour and alpha", ColorSpace::Srgb, ImageContent::Values, true, 4, 3.0 },
+			Case{ "data", ColorSpace::Linear, ImageContent::Values, false, 4, 1.5 }, Case{ "normals", ColorSpace::Linear, ImageContent::Normals, false, 2, 2.5 } }) {
+		const Image source = lattice::assettool::prepareImage(picture(64, test.colorSpace, test.hasAlpha), { .content = test.content });
+		const MotifTexture compressed = lattice::assettool::compressImage(source, test.content);
+		std::vector<TextureLevel> levels;
+		for (const std::vector<std::byte>& level : compressed.levels)
+			levels.push_back({ level.data() });
+		// Not as sRGB: the shader would give linear values.
+		const Format format = compressed.format == Format::BC7UnormSrgb ? Format::BC7Unorm : compressed.format;
+		const TextureHandle texture = device->createTexture(compressedDesc(format, 64, 64, levels));
+		for (std::uint32_t level = 0; level < levels.size(); ++level) {
+			const std::vector<Pixel> pixels = decode(texture, source.levelWidth(level), source.levelHeight(level), level);
+			ASSERT_EQ(pixels.size() * 4, source.levels[level].size());
+			// Each level has the same shapes in half as many pixels: a block has twice as much to hold.
+			const double limit = std::min(test.limit * std::exp2(level), 20.0);
+			EXPECT_LT(errorOf(source.levels[level], pixels, test.channels), limit) << test.name << ", level " << level;
+		}
+	}
 }

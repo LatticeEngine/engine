@@ -43,6 +43,14 @@ namespace lattice::io {
 			return value;
 		}
 
+		/// Little-endian: the low byte first.
+		std::uint64_t readU64() noexcept
+		{
+			const std::uint64_t low = readU32();
+			const std::uint64_t high = readU32();
+			return low | (high << 32);
+		}
+
 		/// Its 32 bits unchanged, as they were written.
 		float readFloat() noexcept { return std::bit_cast<float>(readU32()); }
 

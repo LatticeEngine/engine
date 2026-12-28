@@ -98,7 +98,7 @@ namespace {
 		static MotifData car()
 		{
 			MotifData motif;
-			motif.meshes = { { "Body", { lattice::renderer::makeCube(2.0f), lattice::renderer::makeCube(1.0f) } }, { "Wheel", { lattice::renderer::makeSphere(0.5f) } } };
+			motif.meshes = { { "Body", { { lattice::renderer::makeCube(2.0f) }, { lattice::renderer::makeCube(1.0f) } } }, { "Wheel", { { lattice::renderer::makeSphere(0.5f) } } } };
 			motif.nodes = {
 				{ .name = "Body", .mesh = 0, .position = Vec3(0.0f, 1.0f, 0.0f) },
 				{ .name = "Axle", .parent = 0, .position = Vec3(0.0f, -1.0f, 2.0f), .scale = Vec3(2.0f, 1.0f, 1.0f) },

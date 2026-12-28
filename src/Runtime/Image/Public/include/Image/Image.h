@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
+#include <string_view>
 #include <vector>
 
 namespace lattice::image {
@@ -38,6 +40,9 @@ namespace lattice::image {
 	/// @param colorSpace What the file holds; nothing in it says so reliably.
 	/// @return Nothing if it fails; the reason is in the log, in category Core.
 	[[nodiscard]] std::optional<Image> loadImage(const std::filesystem::path& path, ColorSpace colorSpace);
+
+	/// The same from the bytes of such a file, already in memory. name is for the log.
+	[[nodiscard]] std::optional<Image> decodeImage(std::span<const std::byte> file, std::string_view name, ColorSpace colorSpace);
 
 	/// Makes every level below the first, down to 1 x 1, from level 0. Those the image had are
 	/// replaced. Each pixel is the average of the ones it covers in the level above, computed on linear

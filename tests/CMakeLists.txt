@@ -15,6 +15,9 @@ add_executable(lattice_tests
     Asset/AssetManagerTests.cpp
     Asset/MotifFileTests.cpp
     AssetTool/GltfReaderTests.cpp
+    AssetTool/ImageCompressionTests.cpp
+    AssetTool/ImagePreparationTests.cpp
+    AssetTool/MaterialConverterTests.cpp
     AssetTool/ModelConverterTests.cpp
     AssetTool/MotifsTests.cpp
     Core/ClockTests.cpp

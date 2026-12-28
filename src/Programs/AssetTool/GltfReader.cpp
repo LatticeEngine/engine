@@ -17,7 +17,7 @@ namespace lattice::assettool {
 		using asset::kNoIndex;
 
 		/// The extensions a file may require: the others would change what it shows.
-		constexpr std::array<std::string_view, 1> kKnownExtensions{ "KHR_mesh_quantization" };
+		constexpr std::array<std::string_view, 2> kKnownExtensions{ "KHR_mesh_quantization", "KHR_materials_emissive_strength" };
 
 		struct GltfDeleter {
 			void operator()(cgltf_data* data) const noexcept { cgltf_free(data); }
@@ -82,7 +82,9 @@ namespace lattice::assettool {
 
 		class SceneReader {
 		public:
-			SceneReader(const cgltf_data& data, Report& report) : _data(data), _report(report) {}
+			/// path is the one of the model: the images beside it are found from there.
+			SceneReader(const cgltf_data& data, const cgltf_options& options, const std::filesystem::path& path, Report& report)
+				: _data(data), _options(options), _folder(path.parent_path()), _report(report), _materials(data.materials_count), _images(data.images_count) {}
 
 			std::optional<SourceModel> read()
 			{
@@ -171,11 +173,123 @@ namespace lattice::assettool {
 				if (!readIndices(source, part.triangles))
 					return fail(std::format("part {} of mesh \"{}\" uses vertices it does not have, or does not make whole triangles", number, mesh.name));
 
+				if (source.material != nullptr && !readMaterial(*source.material, part.material))
+					return false;
 				_hasTargets |= source.targets_count > 0;
 				_hasOtherUvs |= cgltf_find_accessor(&source, cgltf_attribute_type_texcoord, 1) != nullptr;
 				_hasColors |= cgltf_find_accessor(&source, cgltf_attribute_type_color, 0) != nullptr;
 				mesh.parts.push_back(std::move(part));
 				return true;
+			}
+
+			// --- Materials ---
+
+			/// Gives in index the place of a material in the model, read the first time: the ones no mesh uses are
+			/// never read.
+			bool readMaterial(const cgltf_material& source, std::uint32_t& index)
+			{
+				const std::size_t number = static_cast<std::size_t>(&source - _data.materials);
+				if (!_materials[number]) {
+					const cgltf_pbr_metallic_roughness& values = source.pbr_metallic_roughness;	// 1 for all that the file does not say
+					SourceMaterial material;
+					material.name = nameOr(source.name, std::format("Material {}", number));
+					material.baseColor = { values.base_color_factor[0], values.base_color_factor[1], values.base_color_factor[2], values.base_color_factor[3] };
+					material.metallic = values.metallic_factor;
+					material.roughness = values.roughness_factor;
+					const float strength = source.has_emissive_strength ? source.emissive_strength.emissive_strength : 1.0f;
+					material.emissive = math::Vec3(source.emissive_factor[0], source.emissive_factor[1], source.emissive_factor[2]) * strength;
+					if (!readMap(values.base_color_texture, material.baseColorMap) || !readMap(values.metallic_roughness_texture, material.metallicRoughnessMap)
+							|| !readMap(source.normal_texture, material.normalMap) || !readMap(source.occlusion_texture, material.occlusionMap)
+							|| !readMap(source.emissive_texture, material.emissiveMap))
+						return false;
+					if (material.normalMap != kNoIndex)
+						material.normalScale = source.normal_texture.scale;
+					if (material.occlusionMap != kNoIndex)
+						material.occlusionStrength = source.occlusion_texture.scale;	// cgltf gives both the same name
+
+					_hasHoles |= source.alpha_mode != cgltf_alpha_mode_opaque;
+					_hasTwoSided |= source.double_sided != 0;
+					_hasOldMaterials |= source.has_pbr_specular_glossiness && !source.has_pbr_metallic_roughness;
+					_materials[number] = static_cast<std::uint32_t>(_model.materials.size());
+					_model.materials.push_back(std::move(material));
+				}
+				index = *_materials[number];
+				return true;
+			}
+
+			/// Gives in index the place of an image in the model, read the first time; kNoIndex if there is none.
+			bool readMap(const cgltf_texture_view& view, std::uint32_t& index)
+			{
+				if (view.texture == nullptr)
+					return true;
+				if (view.texture->image == nullptr) {
+					_hasOtherImages = true;	// WebP or KTX2, without a PNG or a JPEG beside it
+					return true;
+				}
+				_hasMovedImages |= view.has_transform != 0;
+				_hasOtherUvs |= view.texcoord != 0;
+
+				const std::size_t number = static_cast<std::size_t>(view.texture->image - _data.images);
+				if (!_images[number]) {
+					SourceImage image;
+					if (!readImage(_data.images[number], number, image))
+						return false;
+					_images[number] = static_cast<std::uint32_t>(_model.images.size());
+					_model.images.push_back(std::move(image));
+				}
+				index = *_images[number];
+				return true;
+			}
+
+			/// An image is inside the .glb or the .bin, in the JSON as text, or in a file of its own.
+			bool readImage(const cgltf_image& source, std::size_t number, SourceImage& image)
+			{
+				const std::string_view uri = source.uri != nullptr ? std::string_view(source.uri) : std::string_view();
+				const bool isText = uri.starts_with("data:");
+				image.name = nameOr(source.name, !uri.empty() && !isText ? decodeUri(uri) : std::format("Image {}", number));
+
+				if (source.buffer_view != nullptr) {
+					const auto* bytes = reinterpret_cast<const std::byte*>(cgltf_buffer_view_data(source.buffer_view));
+					if (bytes == nullptr)
+						return fail(std::format("image \"{}\" has no data", image.name));
+					image.file.assign(bytes, bytes + source.buffer_view->size);
+					return true;
+				}
+				if (uri.empty())
+					return fail(std::format("image \"{}\" has no data", image.name));
+
+				cgltf_size size = 0;
+				void* data = nullptr;
+				cgltf_result result = cgltf_result_unknown_format;
+				if (isText) {
+					constexpr std::string_view kBase64 = ";base64,";
+					const std::size_t start = uri.find(kBase64);
+					if (start != std::string_view::npos) {
+						// 4 characters for 3 bytes; the = at the end only fill the last four.
+						const std::string_view text = uri.substr(start + kBase64.size());
+						size = text.substr(0, text.find('=')).size() * 3 / 4;
+						result = cgltf_load_buffer_base64(&_options, size, text.data(), &data);
+					}
+				} else {
+					const std::string relative = decodeUri(uri);
+					const std::u8string file = (_folder / std::u8string(relative.begin(), relative.end())).u8string();
+					result = readFile(nullptr, &_options.file, reinterpret_cast<const char*>(file.c_str()), &size, &data);
+				}
+				if (result != cgltf_result_success)
+					return fail(std::format("image \"{}\": {}", image.name, describe(result)));
+				const auto* bytes = static_cast<const std::byte*>(data);
+				image.file.assign(bytes, bytes + size);
+				std::free(data);
+				return true;
+			}
+
+			/// "Bois%20clair.png" is "Bois clair.png".
+			static std::string decodeUri(std::string_view uri)
+			{
+				std::string decoded(uri);
+				decoded.resize(cgltf_decode_string(decoded.data()));
+				decoded.resize(cgltf_decode_uri(decoded.data()));
+				return decoded;
 			}
 
 			/// Three indices per triangle, whatever the way the file lists them.
@@ -251,11 +365,21 @@ namespace lattice::assettool {
 				warnIf(_hasLines, "its points and lines are");
 				warnIf(_hasOtherUvs, "its second set of texture coordinates is");
 				warnIf(_hasColors, "the colours of its vertices are");
+				warnIf(_hasMovedImages, "the moves and the scales of its images are");
+				warnIf(_hasOtherImages, "its images that are neither PNG nor JPEG are");
+				warnIf(_hasOldMaterials, "its materials made of specular and glossiness are");
+				warnIf(_hasHoles, "the holes and the transparency of its materials are");
+				warnIf(_hasTwoSided, "the back of its two-sided materials is");
 			}
 
 			const cgltf_data& _data;
+			const cgltf_options& _options;
+			std::filesystem::path _folder;
 			Report& _report;
 			SourceModel _model;
+			// Per material and per image of the file, its place in the model once read.
+			std::vector<std::optional<std::uint32_t>> _materials;
+			std::vector<std::optional<std::uint32_t>> _images;
 			bool _hasSkins = false;
 			bool _hasTargets = false;
 			bool _hasCameras = false;
@@ -263,6 +387,11 @@ namespace lattice::assettool {
 			bool _hasLines = false;
 			bool _hasOtherUvs = false;
 			bool _hasColors = false;
+			bool _hasMovedImages = false;
+			bool _hasOtherImages = false;
+			bool _hasOldMaterials = false;
+			bool _hasHoles = false;
+			bool _hasTwoSided = false;
 		};
 	}
 
@@ -308,6 +437,6 @@ namespace lattice::assettool {
 			report.error = describe(result);
 			return std::nullopt;
 		}
-		return SceneReader(*data, report).read();
+		return SceneReader(*data, options, path, report).read();
 	}
 }

@@ -35,6 +35,12 @@ namespace lattice::io {
 				writeU8(static_cast<std::uint8_t>((value >> shift) & 0xFF));
 		}
 
+		void writeU64(std::uint64_t value)
+		{
+			writeU32(static_cast<std::uint32_t>(value & 0xFFFFFFFF));
+			writeU32(static_cast<std::uint32_t>(value >> 32));
+		}
+
 		/// Its 32 bits unchanged: it is read back exactly the same.
 		void writeFloat(float value) { writeU32(std::bit_cast<std::uint32_t>(value)); }
 

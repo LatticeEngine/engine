@@ -11,6 +11,7 @@ lattice_add_module(Asset
         Public/include/Asset/MotifFile.h
     PUBLIC_DEPS
         Lattice::Core
+        Lattice::RHI
         Lattice::Renderer
         Lattice::Scene
 )

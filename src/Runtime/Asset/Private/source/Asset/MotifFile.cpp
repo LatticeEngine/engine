@@ -7,17 +7,21 @@
 #include "IO/ByteReader.h"
 #include "IO/ByteWriter.h"
 #include "Logging/Logger.h"
+#include "RHI/Texture.h"
 
 namespace lattice::asset {
 	namespace {
 		// Sizes of the fixed parts of the layout (see MotifFile.h).
-		constexpr std::size_t kHeaderSize = 16;
+		constexpr std::size_t kHeaderSize = 24;
 		constexpr std::size_t kNameSize = 2;	///< of an empty name: its length
 		constexpr std::size_t kNodeSize = 48;	///< without the name
 		constexpr std::size_t kMeshSize = 4;	///< without the name nor the parts
-		constexpr std::size_t kPartSize = 8;	///< without the vertices nor the indices
+		constexpr std::size_t kPartSize = 12;	///< without the vertices nor the indices
 		constexpr std::size_t kVertexSize = 48;
 		constexpr std::size_t kIndexSize = 4;
+		constexpr std::size_t kMaterialSize = 52;	///< without the name
+		constexpr std::size_t kTextureSize = 24;	///< without the name nor the levels
+		constexpr std::uint32_t kBlockSide = 4;		///< of a compressed block, in pixels
 
 		void writeCount(io::ByteWriter& out, std::size_t count)
 		{
@@ -57,23 +61,63 @@ namespace lattice::asset {
 			out.writeFloat(vertex.tangent.w);
 		}
 
-		void writePart(io::ByteWriter& out, const renderer::MeshData& part)
+		void writePart(io::ByteWriter& out, const MotifPart& part)
 		{
-			writeCount(out, part.vertices.size());
-			writeCount(out, part.indices.size());
-			for (const renderer::Vertex& vertex : part.vertices)
+			out.writeU32(part.material);
+			writeCount(out, part.triangles.vertices.size());
+			writeCount(out, part.triangles.indices.size());
+			for (const renderer::Vertex& vertex : part.triangles.vertices)
 				writeVertex(out, vertex);
-			for (const std::uint32_t index : part.indices)
+			for (const std::uint32_t index : part.triangles.indices)
 				out.writeU32(index);
 		}
 
-		/// About the size of the file: everything but the names and the counts of the meshes, which are small.
+		void writeMaterial(io::ByteWriter& out, const MotifMaterial& material)
+		{
+			out.writeName(material.name);
+			out.writeFloat(material.baseColor.x);
+			out.writeFloat(material.baseColor.y);
+			out.writeFloat(material.baseColor.z);
+			out.writeFloat(material.baseColor.w);
+			writeVec3(out, material.emissive);
+			out.writeFloat(material.metallic);
+			out.writeFloat(material.roughness);
+			out.writeU32(material.baseColorMap);
+			out.writeU32(material.normalMap);
+			out.writeU32(material.ormMap);
+			out.writeU32(material.emissiveMap);
+		}
+
+		void writeTexture(io::ByteWriter& out, const MotifTexture& texture)
+		{
+			out.writeName(texture.name);
+			out.writeU64(texture.hash);
+			out.writeU32(static_cast<std::uint32_t>(texture.format));
+			out.writeU32(texture.width);
+			out.writeU32(texture.height);
+			writeCount(out, texture.levels.size());
+			for (const std::vector<std::byte>& level : texture.levels)
+				out.writeBytes(level);	// its size comes from the one of the texture
+		}
+
+		/// The bytes of a level of a compressed texture. On 64 bits: a damaged file can give any size.
+		std::uint64_t levelSize(rhi::Format format, std::uint32_t width, std::uint32_t height, std::uint32_t level) noexcept
+		{
+			const std::uint64_t columns = (std::max(1u, width >> level) + kBlockSide - 1) / kBlockSide;
+			const std::uint64_t rows = (std::max(1u, height >> level) + kBlockSide - 1) / kBlockSide;
+			return columns * rows * rhi::blockSize(format);
+		}
+
+		/// About the size of the file: everything but the names and a few counts, which are small.
 		std::size_t estimateSize(const MotifData& motif) noexcept
 		{
 			std::size_t size = kHeaderSize + motif.nodes.size() * kNodeSize;
 			for (const MotifMesh& mesh : motif.meshes)
-				for (const renderer::MeshData& part : mesh.parts)
-					size += part.vertices.size() * kVertexSize + part.indices.size() * kIndexSize;
+				for (const MotifPart& part : mesh.parts)
+					size += part.triangles.vertices.size() * kVertexSize + part.triangles.indices.size() * kIndexSize;
+			for (const MotifTexture& texture : motif.textures)
+				for (const std::vector<std::byte>& level : texture.levels)
+					size += level.size();
 			return size;
 		}
 
@@ -152,9 +196,10 @@ namespace lattice::asset {
 		}
 
 		/// Reads the next part of mesh. Logs an error and returns false if it is wrong.
-		bool readPart(io::ByteReader& reader, MotifMesh& mesh, std::string_view sourceName)
+		bool readPart(io::ByteReader& reader, std::uint32_t materialCount, MotifMesh& mesh, std::string_view sourceName)
 		{
 			const std::size_t number = mesh.parts.size();
+			const std::uint32_t material = reader.readU32();
 			const std::uint32_t vertexCount = reader.readU32();
 			const std::uint32_t indexCount = reader.readU32();
 			// On 64 bits: two large counts would otherwise come back to a small size.
@@ -166,6 +211,12 @@ namespace lattice::asset {
 			if (indexCount % 3 != 0) {
 				LATTICE_LOG_ERROR(Asset, "Motif file {}: part {} of mesh {} has {} indices, which do not make whole triangles",
 					sourceName, number, mesh.name, indexCount);
+				return false;
+			}
+
+			if (material != kNoIndex && material >= materialCount) {
+				LATTICE_LOG_ERROR(Asset, "Motif file {}: part {} of mesh {} has material {}, the file has {}",
+					sourceName, number, mesh.name, material, materialCount);
 				return false;
 			}
 
@@ -183,12 +234,12 @@ namespace lattice::asset {
 					sourceName, number, mesh.name, *largest, vertexCount);
 				return false;
 			}
-			mesh.parts.push_back(std::move(part));
+			mesh.parts.push_back({ std::move(part), material });
 			return true;
 		}
 
 		/// Reads the meshes into motif. Logs an error and returns false if one is wrong.
-		bool readMeshes(io::ByteReader& reader, std::uint32_t count, MotifData& motif, std::string_view sourceName)
+		bool readMeshes(io::ByteReader& reader, std::uint32_t count, std::uint32_t materialCount, MotifData& motif, std::string_view sourceName)
 		{
 			if (!canHold(reader, count, kNameSize + kMeshSize)) {
 				LATTICE_LOG_ERROR(Asset, "Motif file {} is too small for the {} meshes it announces", sourceName, count);
@@ -205,9 +256,88 @@ namespace lattice::asset {
 				}
 				mesh.parts.reserve(partCount);
 				for (std::uint32_t part = 0; part < partCount; ++part)
-					if (!readPart(reader, mesh, sourceName))
+					if (!readPart(reader, materialCount, mesh, sourceName))
 						return false;
 				motif.meshes.push_back(std::move(mesh));
+			}
+			return true;
+		}
+
+		/// Reads the materials into motif. Logs an error and returns false if one is wrong.
+		bool readMaterials(io::ByteReader& reader, std::uint32_t count, std::uint32_t textureCount, MotifData& motif, std::string_view sourceName)
+		{
+			if (!canHold(reader, count, kNameSize + kMaterialSize)) {
+				LATTICE_LOG_ERROR(Asset, "Motif file {} is too small for the {} materials it announces", sourceName, count);
+				return false;
+			}
+			motif.materials.reserve(count);
+			for (std::uint32_t i = 0; i < count; ++i) {
+				MotifMaterial material;
+				material.name = reader.readName();
+				material.baseColor.x = reader.readFloat();
+				material.baseColor.y = reader.readFloat();
+				material.baseColor.z = reader.readFloat();
+				material.baseColor.w = reader.readFloat();
+				material.emissive = readVec3(reader);
+				material.metallic = reader.readFloat();
+				material.roughness = reader.readFloat();
+				for (std::uint32_t* map : { &material.baseColorMap, &material.normalMap, &material.ormMap, &material.emissiveMap })
+					*map = reader.readU32();
+				if (reader.isPastEnd()) {
+					LATTICE_LOG_ERROR(Asset, "Motif file {} ends in the middle of material {} of {}", sourceName, i, count);
+					return false;
+				}
+				for (const std::uint32_t map : { material.baseColorMap, material.normalMap, material.ormMap, material.emissiveMap })
+					if (map != kNoIndex && map >= textureCount) {
+						LATTICE_LOG_ERROR(Asset, "Motif file {}: material {} ({}) uses texture {}, the file has {}",
+							sourceName, i, material.name, map, textureCount);
+						return false;
+					}
+				motif.materials.push_back(std::move(material));
+			}
+			return true;
+		}
+
+		/// Reads the textures into motif. Logs an error and returns false if one is wrong.
+		bool readTextures(io::ByteReader& reader, std::uint32_t count, MotifData& motif, std::string_view sourceName)
+		{
+			if (!canHold(reader, count, kNameSize + kTextureSize)) {
+				LATTICE_LOG_ERROR(Asset, "Motif file {} is too small for the {} textures it announces", sourceName, count);
+				return false;
+			}
+			motif.textures.reserve(count);
+			for (std::uint32_t i = 0; i < count; ++i) {
+				MotifTexture texture;
+				texture.name = reader.readName();
+				texture.hash = reader.readU64();
+				const std::uint32_t format = reader.readU32();
+				texture.width = reader.readU32();
+				texture.height = reader.readU32();
+				const std::uint32_t levelCount = reader.readU32();
+				if (reader.isPastEnd()) {
+					LATTICE_LOG_ERROR(Asset, "Motif file {} ends in the middle of texture {} of {}", sourceName, i, count);
+					return false;
+				}
+				for (const rhi::Format known : { rhi::Format::BC5Unorm, rhi::Format::BC7Unorm, rhi::Format::BC7UnormSrgb })
+					if (format == static_cast<std::uint32_t>(known))
+						texture.format = known;
+				const auto isRight = [](std::uint32_t side) { return side != 0 && side <= rhi::kMaxTextureSize && side % kBlockSide == 0; };
+				if (texture.format == rhi::Format::Unknown || !isRight(texture.width) || !isRight(texture.height)
+						|| levelCount == 0 || levelCount > rhi::maxTextureLevels(texture.width, texture.height)) {
+					LATTICE_LOG_ERROR(Asset, "Motif file {}: texture {} ({}) is of {} x {} pixels, {} levels and format {}, which the GPU would refuse",
+						sourceName, i, texture.name, texture.width, texture.height, levelCount, format);
+					return false;
+				}
+				for (std::uint32_t level = 0; level < levelCount; ++level) {
+					const std::uint64_t size = levelSize(texture.format, texture.width, texture.height, level);
+					if (size > reader.remaining()) {
+						LATTICE_LOG_ERROR(Asset, "Motif file {} ends in the middle of texture {} of {}", sourceName, i, count);
+						return false;
+					}
+					const std::span<const std::byte> blocks = reader.readBytes(static_cast<std::size_t>(size));
+					texture.levels.emplace_back(blocks.begin(), blocks.end());
+				}
+				motif.textures.push_back(std::move(texture));
 			}
 			return true;
 		}
@@ -224,6 +354,8 @@ namespace lattice::asset {
 		out.writeU32(kMotifFileVersion);
 		writeCount(out, motif.nodes.size());
 		writeCount(out, motif.meshes.size());
+		writeCount(out, motif.materials.size());
+		writeCount(out, motif.textures.size());
 
 		for (const MotifNode& node : motif.nodes)
 			writeNode(out, node);
@@ -231,9 +363,13 @@ namespace lattice::asset {
 		for (const MotifMesh& mesh : motif.meshes) {
 			out.writeName(mesh.name);
 			writeCount(out, mesh.parts.size());
-			for (const renderer::MeshData& part : mesh.parts)
+			for (const MotifPart& part : mesh.parts)
 				writePart(out, part);
 		}
+		for (const MotifMaterial& material : motif.materials)
+			writeMaterial(out, material);
+		for (const MotifTexture& texture : motif.textures)
+			writeTexture(out, texture);
 		return out.take();
 	}
 
@@ -260,13 +396,16 @@ namespace lattice::asset {
 		}
 		const std::uint32_t nodeCount = reader.readU32();
 		const std::uint32_t meshCount = reader.readU32();
+		const std::uint32_t materialCount = reader.readU32();
+		const std::uint32_t textureCount = reader.readU32();
 
 		MotifData motif;
-		if (!readNodes(reader, nodeCount, meshCount, motif, sourceName) || !readMeshes(reader, meshCount, motif, sourceName))
+		if (!readNodes(reader, nodeCount, meshCount, motif, sourceName) || !readMeshes(reader, meshCount, materialCount, motif, sourceName)
+				|| !readMaterials(reader, materialCount, textureCount, motif, sourceName) || !readTextures(reader, textureCount, motif, sourceName))
 			return std::nullopt;
 
 		if (reader.remaining() != 0) {
-			LATTICE_LOG_ERROR(Asset, "Motif file {} has {} bytes after its last mesh", sourceName, reader.remaining());
+			LATTICE_LOG_ERROR(Asset, "Motif file {} has {} bytes after its end", sourceName, reader.remaining());
 			return std::nullopt;
 		}
 		return motif;

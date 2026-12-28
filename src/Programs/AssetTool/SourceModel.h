@@ -4,6 +4,7 @@
 /// A model as its file describes it, before it becomes a motif (ADR-0026, section 3). Each format has a
 /// reader that fills a SourceModel; what comes after is written once, in ModelConverter.
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -23,11 +24,34 @@ namespace lattice::assettool {
 		bool hasNormals{ false };
 		bool hasUvs{ false };
 		bool hasTangents{ false };
+		std::uint32_t material{ asset::kNoIndex };	///< in SourceModel::materials
 	};
 
 	struct SourceMesh {
 		std::string name;
 		std::vector<SourcePart> parts;
+	};
+
+	/// An image file, still compressed: PNG, JPEG...
+	struct SourceImage {
+		std::string name;
+		std::vector<std::byte> file;
+	};
+
+	/// Each image multiplies the value of the same name; the maps are indices in SourceModel::images.
+	struct SourceMaterial {
+		std::string name;
+		math::Vec4 baseColor{ 1.0f, 1.0f, 1.0f, 1.0f };	///< linear
+		math::Vec3 emissive{ 0.0f, 0.0f, 0.0f };		///< in cd/m2
+		float metallic{ 0.0f };
+		float roughness{ 0.5f };
+		std::uint32_t baseColorMap{ asset::kNoIndex };			///< a colour
+		std::uint32_t emissiveMap{ asset::kNoIndex };			///< a colour
+		std::uint32_t normalMap{ asset::kNoIndex };				///< its green goes up
+		std::uint32_t metallicRoughnessMap{ asset::kNoIndex };	///< roughness in green, metallic in blue
+		std::uint32_t occlusionMap{ asset::kNoIndex };			///< in red; can be the same image as the one before
+		float normalScale{ 1.0f };			///< how steep the relief of normalMap is
+		float occlusionStrength{ 1.0f };	///< 0: occlusionMap does nothing, 1: all it says
 	};
 
 	struct SourceNode {
@@ -47,6 +71,8 @@ namespace lattice::assettool {
 	struct SourceModel {
 		std::vector<SourceNode> nodes;
 		std::vector<SourceMesh> meshes;
+		std::vector<SourceMaterial> materials;
+		std::vector<SourceImage> images;
 	};
 
 	/// What there is to say about a model. Without the name of the file, which main() adds.

@@ -52,7 +52,16 @@ TEST(Motifs, AModelIsConvertedByTheBuild)
 	ASSERT_EQ(motif->meshes.size(), 1u);
 	EXPECT_EQ(motif->meshes[0].name, "Panel");
 	ASSERT_EQ(motif->meshes[0].parts.size(), 1u);
-	const lattice::renderer::MeshData& panel = motif->meshes[0].parts[0];
+	ASSERT_EQ(motif->materials.size(), 1u);
+	EXPECT_EQ(motif->meshes[0].parts[0].material, 0u);
+	EXPECT_EQ(motif->materials[0].name, "Paint");
+	EXPECT_EQ(motif->materials[0].roughness, 0.25f);
+	EXPECT_EQ(motif->materials[0].baseColorMap, 0u);
+	ASSERT_EQ(motif->textures.size(), 1u);
+	EXPECT_EQ(motif->textures[0].name, "Paint.png");
+	EXPECT_EQ(motif->textures[0].width, 8u);
+	EXPECT_EQ(motif->textures[0].levels.size(), 4u);
+	const lattice::renderer::MeshData& panel = motif->meshes[0].parts[0].triangles;
 	EXPECT_EQ(panel.vertices.size(), 4u);
 	EXPECT_EQ(panel.indices.size(), 6u);
 	const lattice::geometry::AABB box = lattice::renderer::computeBounds(panel);
@@ -66,5 +75,5 @@ TEST(Motifs, TheScaleOfItsUnitIsApplied)
 	ASSERT_TRUE(motif.has_value());
 	expectNear(motif->nodes.at(0).position, Vec3(-1.0f, 0.0f, 0.0f));	// 100 cm
 	EXPECT_EQ(motif->nodes[0].scale, Vec3(1.0f, 1.0f, 1.0f));
-	expectNear(lattice::renderer::computeBounds(motif->meshes.at(0).parts.at(0)).max, Vec3(0.0f, 0.01f, 0.0f));
+	expectNear(lattice::renderer::computeBounds(motif->meshes.at(0).parts.at(0).triangles).max, Vec3(0.0f, 0.01f, 0.0f));
 }

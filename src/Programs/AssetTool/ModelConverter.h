@@ -19,6 +19,9 @@ namespace lattice::assettool {
 	/// the triangles without area, merges the identical vertices, and leaves out the meshes no node shows.
 	/// A transform that a position, a rotation and a scale cannot hold goes into a copy of the mesh.
 	///
-	/// Returns nothing if a number of the model is infinite or not a number: report.error then says where.
+	/// The materials and the images that are shown come with it, compressed: see convertMaterials.
+	///
+	/// Returns nothing if a number of the model is infinite or not a number, or if an image cannot be read:
+	/// report.error then says which.
 	[[nodiscard]] std::optional<asset::MotifData> convertModel(const SourceModel& model, const ConvertOptions& options, Report& report);
 }

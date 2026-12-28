@@ -1,5 +1,6 @@
 #include "Image/Image.h"
 
+#include <algorithm>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -63,15 +64,8 @@ namespace lattice::image {
 				return std::nullopt;
 			}
 
-			// stb_image takes the size as an int.
 			const std::streamoff size = file.tellg();
-			if (size <= 0 || size > std::numeric_limits<int>::max())
-			{
-				LATTICE_LOG_ERROR(Core, "Could not load image {}: its size is {} bytes", toUtf8(path), size);
-				return std::nullopt;
-			}
-
-			std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+			std::vector<std::byte> bytes(static_cast<std::size_t>(std::max<std::streamoff>(size, 0)));
 			file.seekg(0);
 			if (!file.read(reinterpret_cast<char*>(bytes.data()), size))
 			{
@@ -90,18 +84,27 @@ namespace lattice::image {
 	std::optional<Image> loadImage(const std::filesystem::path& path, ColorSpace colorSpace)
 	{
 		const std::optional<std::vector<std::byte>> file = readFile(path);
-		if (!file)
+		return file ? decodeImage(*file, toUtf8(path), colorSpace) : std::nullopt;
+	}
+
+	std::optional<Image> decodeImage(std::span<const std::byte> file, std::string_view name, ColorSpace colorSpace)
+	{
+		// stb_image takes the size as an int.
+		if (file.empty() || file.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+		{
+			LATTICE_LOG_ERROR(Core, "Could not load image {}: its size is {} bytes", name, file.size());
 			return std::nullopt;
+		}
 
 		// 4: always red, green, blue, alpha, whatever the file has. A missing alpha is 255.
 		int width = 0;
 		int height = 0;
 		int channelsInFile = 0;
 		const std::unique_ptr<stbi_uc, StbDeleter> pixels(stbi_load_from_memory(
-			reinterpret_cast<const stbi_uc*>(file->data()), static_cast<int>(file->size()), &width, &height, &channelsInFile, 4));
+			reinterpret_cast<const stbi_uc*>(file.data()), static_cast<int>(file.size()), &width, &height, &channelsInFile, 4));
 		if (!pixels)
 		{
-			LATTICE_LOG_ERROR(Core, "Could not load image {}: {}", toUtf8(path), stbi_failure_reason());
+			LATTICE_LOG_ERROR(Core, "Could not load image {}: {}", name, stbi_failure_reason());
 			return std::nullopt;
 		}
 

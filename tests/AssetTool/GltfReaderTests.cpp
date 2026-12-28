@@ -13,6 +13,7 @@
 
 #include "AssetTool/GltfReader.h"
 #include "IO/ByteWriter.h"
+#include "../Image/ImageFiles.h"
 
 // ADR-0026, section 3: glTF files, written by hand for each test.
 
@@ -223,6 +224,133 @@ TEST_F(GltfReader, ReadsAGlb)
 
 	write("Model.glb", std::span(glb).first(glb.size() - 20));
 	EXPECT_FALSE(readFile("Model.glb").has_value());
+}
+
+// --- Materials ---
+
+namespace {
+	using lattice::assettool::SourceImage;
+	using lattice::assettool::SourceMaterial;
+
+	std::span<const std::byte> png() { return std::as_bytes(std::span(lattice::tests::kPngRgb)); }
+
+	std::string toBase64(std::span<const std::byte> bytes)
+	{
+		constexpr std::string_view kLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+		std::string text;
+		for (std::size_t i = 0; i < bytes.size(); i += 3) {
+			std::uint32_t group = 0;
+			for (std::size_t j = 0; j < 3; ++j)
+				group = group << 8 | (i + j < bytes.size() ? std::to_integer<std::uint32_t>(bytes[i + j]) : 0);
+			for (std::size_t j = 0; j < 4; ++j)
+				text += i + j <= bytes.size() ? kLetters[group >> (18 - 6 * j) & 63] : '=';
+		}
+		return text;
+	}
+
+	// A mesh with one part per material, from the first one.
+	std::string withMaterials(int count, std::string_view members)
+	{
+		std::string parts;
+		for (int i = 0; i < count; ++i)
+			parts += std::format(R"({}{{ "attributes": {{ "POSITION": 0 }}, "indices": 1, "material": {} }})", i == 0 ? "" : ", ", i);
+		return std::format(R"("nodes": [{{ "mesh": 0 }}], "meshes": [{{ "primitives": [{}] }}], {}, {})", parts, kSquareBuffers, members);
+	}
+}
+
+TEST_F(GltfReader, ReadsTheMaterialsItsMeshesUse)
+{
+	write("Square.bin", squareData());
+	write("Bois clair.png", png());
+	const std::optional<SourceModel> model = read(withMaterials(2, R"("extensionsUsed": ["KHR_materials_emissive_strength"], "extensionsRequired": ["KHR_materials_emissive_strength"],
+		"materials": [
+			{ "name": "Paint", "pbrMetallicRoughness": { "baseColorFactor": [0.1, 0.2, 0.3, 0.4], "metallicFactor": 0.5, "roughnessFactor": 0.6,
+				"baseColorTexture": { "index": 0 }, "metallicRoughnessTexture": { "index": 1 } },
+				"normalTexture": { "index": 1, "scale": 0.7 }, "occlusionTexture": { "index": 1, "strength": 0.8 }, "emissiveTexture": { "index": 0 },
+				"emissiveFactor": [1, 0.5, 0], "extensions": { "KHR_materials_emissive_strength": { "emissiveStrength": 100 } } },
+			{},
+			{ "name": "Unused", "normalTexture": { "index": 2 } }],
+		"textures": [{ "source": 0 }, { "source": 1 }, { "source": 2 }],
+		"images": [{ "uri": "Bois%20clair.png" }, { "name": "Inside", "uri": "data:image/png;base64,)" + toBase64(png()) + R"(" }, { "uri": "Missing.png" }])"));
+	ASSERT_TRUE(model.has_value()) << report.error;
+	EXPECT_TRUE(report.warnings.empty());
+	ASSERT_EQ(model->materials.size(), 2u);
+	EXPECT_EQ(model->meshes.at(0).parts.at(0).material, 0u);
+	EXPECT_EQ(model->meshes[0].parts.at(1).material, 1u);
+
+	const SourceMaterial& paint = model->materials[0];
+	EXPECT_EQ(paint.name, "Paint");
+	EXPECT_EQ(paint.baseColor, Vec4(0.1f, 0.2f, 0.3f, 0.4f));
+	EXPECT_EQ(paint.metallic, 0.5f);
+	EXPECT_EQ(paint.roughness, 0.6f);
+	EXPECT_EQ(paint.emissive, Vec3(100.0f, 50.0f, 0.0f));
+	EXPECT_EQ(paint.normalScale, 0.7f);
+	EXPECT_EQ(paint.occlusionStrength, 0.8f);
+	EXPECT_EQ(paint.emissiveMap, paint.baseColorMap);
+	EXPECT_EQ(paint.normalMap, paint.metallicRoughnessMap);
+	EXPECT_EQ(paint.occlusionMap, paint.metallicRoughnessMap);
+	ASSERT_EQ(model->images.size(), 2u);
+	const SourceImage& wood = model->images.at(paint.baseColorMap);
+	EXPECT_EQ(wood.name, "Bois clair.png");
+	EXPECT_EQ(wood.file, std::vector<std::byte>(png().begin(), png().end()));
+	const SourceImage& inside = model->images.at(paint.normalMap);
+	EXPECT_EQ(inside.name, "Inside");
+	EXPECT_EQ(inside.file, wood.file);
+	ASSERT_EQ(files.size(), 3u);	// the build watches the image too
+	EXPECT_EQ(files[2].filename(), "Bois clair.png");
+
+	// What the format says of a material that says nothing.
+	const SourceMaterial& empty = model->materials[1];
+	EXPECT_EQ(empty.name, "Material 1");
+	EXPECT_EQ(empty.baseColor, Vec4(1.0f, 1.0f, 1.0f, 1.0f));
+	EXPECT_EQ(empty.metallic, 1.0f);
+	EXPECT_EQ(empty.roughness, 1.0f);
+	EXPECT_EQ(empty.emissive, Vec3(0.0f, 0.0f, 0.0f));
+	EXPECT_EQ(empty.baseColorMap, kNoIndex);
+}
+
+TEST_F(GltfReader, ReadsAnImageFromItsData)
+{
+	// In the .bin after the square, as in a .glb.
+	std::vector<std::byte> data = squareData();
+	data.insert(data.end(), png().begin(), png().end());
+	write("Square.bin", data);
+	std::string members = withMaterials(1, R"("materials": [{ "normalTexture": { "index": 0 } }], "textures": [{ "source": 0 }], "images": [{ "bufferView": 2, "mimeType": "image/png" }])");
+	members.replace(members.find("\"byteLength\": 60"), 16, std::format("\"byteLength\": {}", data.size()));
+	members.replace(members.find("\"byteLength\": 12 }"), 18, std::format("\"byteLength\": 12 }}, {{ \"buffer\": 0, \"byteOffset\": 60, \"byteLength\": {} }}", png().size()));
+	const std::optional<SourceModel> model = read(members);
+	ASSERT_TRUE(model.has_value()) << report.error;
+	ASSERT_EQ(model->images.size(), 1u);
+	EXPECT_EQ(model->images[0].name, "Image 0");
+	EXPECT_EQ(model->images[0].file, std::vector<std::byte>(png().begin(), png().end()));
+}
+
+TEST_F(GltfReader, RefusesAMissingImage)
+{
+	write("Square.bin", squareData());
+	const auto refuse = [&](std::string_view image, std::string_view why) {
+		expectRefused(withMaterials(1, std::format(R"("materials": [{{ "normalTexture": {{ "index": 0 }} }}], "textures": [{{ "source": 0 }}], "images": [{}])", image)), why);
+	};
+	refuse(R"({ "uri": "Missing.png" })", "image \"Missing.png\": the file does not exist");
+	EXPECT_EQ(files.size(), 3u);	// the build watches the missing one as well
+	refuse(R"({ "name": "Wood" })", "image \"Wood\" has no data");
+	refuse(R"({ "name": "Wood", "uri": "data:image/png;base64,iVBO?w0K" })", "image \"Wood\"");
+	refuse(R"({ "name": "Wood", "uri": "data:image/png,abc" })", "image \"Wood\"");
+}
+
+TEST_F(GltfReader, SaysWhatItIgnoresInTheMaterials)
+{
+	write("Square.bin", squareData());
+	write("Wood.png", png());
+	const std::optional<SourceModel> model = read(withMaterials(2, R"("materials": [
+			{ "alphaMode": "MASK", "doubleSided": true, "normalTexture": { "index": 0, "texCoord": 1, "extensions": { "KHR_texture_transform": { "scale": [2, 2] } } } },
+			{ "normalTexture": { "index": 1 }, "extensions": { "KHR_materials_pbrSpecularGlossiness": { "glossinessFactor": 0.5 } } }],
+		"textures": [{ "source": 0 }, { "extensions": { "EXT_texture_webp": { "source": 0 } } }], "images": [{ "uri": "Wood.png" }])"));
+	ASSERT_TRUE(model.has_value()) << report.error;
+	EXPECT_EQ(model->materials.at(1).normalMap, kNoIndex);
+	EXPECT_EQ(report.warnings, (std::vector<std::string>{ "its second set of texture coordinates is ignored", "the moves and the scales of its images are ignored",
+		"its images that are neither PNG nor JPEG are ignored", "its materials made of specular and glossiness are ignored",
+		"the holes and the transparency of its materials are ignored", "the back of its two-sided materials is ignored" }));
 }
 
 TEST_F(GltfReader, SaysWhatItIgnores)

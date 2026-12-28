@@ -6,9 +6,10 @@
 #include <cmath>
 #include <cstddef>
 #include <format>
-#include <limits>
 #include <unordered_map>
 #include <utility>
+
+#include "AssetTool/MaterialConverter.h"
 
 #include "mikktspace.h"
 
@@ -242,6 +243,8 @@ namespace lattice::assettool {
 					addNode(node);
 				if (_motif.meshes.empty())
 					_report.warnings.push_back("it has no triangles to show");
+				if (!convertMaterials(_model, _motif, _report))
+					return std::nullopt;
 				return std::move(_motif);
 			}
 
@@ -333,16 +336,13 @@ namespace lattice::assettool {
 					if (corners.empty())
 						continue;
 					toEngine(corners, _options.scale);
-					mesh.parts.push_back(mergeVertices(corners));
+					mesh.parts.push_back({ mergeVertices(corners), part.material });
 				}
 				if (mesh.parts.empty())
 					return kNoIndex;
 				_motif.meshes.push_back(std::move(mesh));
 				return static_cast<std::uint32_t>(_motif.meshes.size() - 1);
 			}
-
-			/// The length of a name is written on 16 bits.
-			static std::string shorten(const std::string& name) { return name.substr(0, std::numeric_limits<std::uint16_t>::max()); }
 
 			const SourceModel& _model;
 			const ConvertOptions& _options;

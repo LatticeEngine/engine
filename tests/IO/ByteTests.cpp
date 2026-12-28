@@ -33,6 +33,10 @@ TEST(ByteWriter, NumbersHaveTheirLowByteFirst)
 	writer.writeU32(0x04050607);
 	writer.writeFloat(1.5f);	// 0x3FC00000
 	EXPECT_EQ(writer.take(), bytesOf({ 0x01, 0x03, 0x02, 0x07, 0x06, 0x05, 0x04, 0x00, 0x00, 0xC0, 0x3F }));
+	writer.writeU64(0x0102030405060708);
+	const std::vector<std::byte> bytes = writer.take();
+	EXPECT_EQ(bytes, bytesOf({ 8, 7, 6, 5, 4, 3, 2, 1 }));
+	EXPECT_EQ(ByteReader(bytes).readU64(), 0x0102030405060708u);
 }
 
 TEST(ByteWriter, ANameHasItsLengthAndNoFinalZero)

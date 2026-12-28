@@ -26,12 +26,12 @@ function(run name expected)
     endif()
 endfunction()
 
-# The control, from a folder with a space: the list for the build has the model and its .bin.
-file(COPY ${MODELS_DIR}/Car.gltf ${MODELS_DIR}/Car.bin DESTINATION "${WORK_DIR}/a folder")
+# The control, from a folder with a space: the list for the build has the model, its .bin and its image.
+file(COPY ${MODELS_DIR}/Car.gltf ${MODELS_DIR}/Car.bin ${MODELS_DIR}/Paint.png DESTINATION "${WORK_DIR}/a folder")
 set(car "${WORK_DIR}/a folder/Car.gltf")
 run(Car "" --input ${car} --output ${output} --depfile ${WORK_DIR}/Car.d --scale 0.5)
 file(READ ${WORK_DIR}/Car.d list)
-foreach(expected "Out.motif:" "a\\ folder/Car.gltf" "a\\ folder/Car.bin")
+foreach(expected "Out.motif:" "a\\ folder/Car.gltf" "a\\ folder/Car.bin" "a\\ folder/Paint.png")
     string(FIND "${list}" "${expected}" position)
     if(position EQUAL -1)
         message(SEND_ERROR "the list of files does not have ${expected}: ${list}")
@@ -39,6 +39,10 @@ foreach(expected "Out.motif:" "a\\ folder/Car.gltf" "a\\ folder/Car.bin")
 endforeach()
 
 # The error names the model.
+file(WRITE "${WORK_DIR}/a folder/Paint.png" "not an image")
+run(DamagedImage "a folder/Car.gltf: error: image \"Paint.png\" cannot be read" --input ${car} --output ${output})
+file(REMOVE "${WORK_DIR}/a folder/Paint.png")
+run(MissingImage "a folder/Car.gltf: error: image \"Paint.png\": the file does not exist" --input ${car} --output ${output})
 file(REMOVE "${WORK_DIR}/a folder/Car.bin")
 run(MissingBin "a folder/Car.gltf: error: its data file Car.bin: the file does not exist" --input ${car} --output ${output})
 file(WRITE ${WORK_DIR}/Damaged.gltf "{ \"asset\": ")

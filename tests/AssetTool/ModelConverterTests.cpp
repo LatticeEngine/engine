@@ -109,7 +109,7 @@ namespace {
 			worlds.push_back(node.parent == kNoIndex ? localMatrix(node) : worlds[node.parent] * localMatrix(node));
 			corners.emplace_back();
 			if (node.mesh != kNoIndex)
-				for (const MeshData& part : motif.meshes[node.mesh].parts)
+				for (const auto& [part, material] : motif.meshes[node.mesh].parts)
 					for (std::size_t i = 0; i < part.indices.size(); ++i)
 						corners.back().push_back(worlds.back().transformPoint(corner(part, i).position));
 		}
@@ -142,7 +142,7 @@ TEST(ModelConverter, ATriangleIsMirroredWithoutChangingWhatIsSeen)
 	part.hasUvs = true;
 	const MotifData motif = convert(modelOf(part));
 	ASSERT_EQ(motif.meshes.size(), 1u);
-	const MeshData& mesh = motif.meshes[0].parts.at(0);
+	const MeshData& mesh = motif.meshes[0].parts.at(0).triangles;
 	ASSERT_EQ(mesh.indices.size(), 3u);
 	expectNear(corner(mesh, 0).position, Vec3(-1.0f, 2.0f, 3.0f));
 	expectNear(corner(mesh, 1).position, Vec3(-1.0f, 5.0f, 3.0f));	// the last two changed places
@@ -160,7 +160,7 @@ TEST(ModelConverter, TheShapesOfTheEngineComeBackTheSame)
 	for (const MeshData& shape : { lattice::renderer::makeCube(2.0f), lattice::renderer::makePlane(3.0f, 2.0f), lattice::renderer::makeSphere(1.0f) }) {
 		const MotifData motif = convert(modelOf(toSource(shape)));
 		ASSERT_EQ(motif.meshes.size(), 1u);
-		const MeshData& mesh = motif.meshes[0].parts.at(0);
+		const MeshData& mesh = motif.meshes[0].parts.at(0).triangles;
 		expectSameTriangles(mesh, shape);
 		EXPECT_LE(mesh.vertices.size(), shape.vertices.size());
 	}
@@ -172,17 +172,17 @@ TEST(ModelConverter, MissingNormalsAndTangentsAreComputed)
 	const MeshData cube = lattice::renderer::makeCube(2.0f);
 	SourcePart part = toSource(cube);
 	part.hasTangents = false;
-	expectSameTriangles(convert(modelOf(part)).meshes.at(0).parts.at(0), cube);
+	expectSameTriangles(convert(modelOf(part)).meshes.at(0).parts.at(0).triangles, cube);
 	part.hasNormals = false;
 	for (Vertex& vertex : part.triangles.vertices)
 		vertex.normal = Vec3(9.0f, 9.0f, 9.0f);	// not to be read
 	const MotifData motif = convert(modelOf(part));
-	expectSameTriangles(motif.meshes.at(0).parts.at(0), cube);
-	EXPECT_EQ(motif.meshes[0].parts[0].vertices.size(), 24u);	// four per face again
+	expectSameTriangles(motif.meshes.at(0).parts.at(0).triangles, cube);
+	EXPECT_EQ(motif.meshes[0].parts[0].triangles.vertices.size(), 24u);	// four per face again
 
 	// Without coordinates, there is no image to follow.
 	part.hasUvs = false;
-	for (const Vertex& vertex : convert(modelOf(part)).meshes.at(0).parts.at(0).vertices)
+	for (const Vertex& vertex : convert(modelOf(part)).meshes.at(0).parts.at(0).triangles.vertices)
 		EXPECT_EQ(vertex.tangent, Vec4(0.0f, 0.0f, 0.0f, 0.0f));
 }
 
@@ -191,12 +191,12 @@ TEST(ModelConverter, TheTangentsOfTheFileAreKept)
 	SourcePart part = toSource(lattice::renderer::makePlane(1.0f, 1.0f));
 	for (Vertex& vertex : part.triangles.vertices)
 		vertex.tangent = Vec4(0.0f, 0.0f, 2.0f, 1.0f);	// not the ones of its image, and too long
-	for (const Vertex& vertex : convert(modelOf(part)).meshes.at(0).parts.at(0).vertices)
+	for (const Vertex& vertex : convert(modelOf(part)).meshes.at(0).parts.at(0).triangles.vertices)
 		EXPECT_EQ(vertex.tangent, Vec4(0.0f, 0.0f, 1.0f, -1.0f));
 	// Along the normal, a shader could not use it.
 	for (Vertex& vertex : part.triangles.vertices)
 		vertex.tangent = Vec4(0.0f, 1.0f, 0.0f, 1.0f);
-	for (const Vertex& vertex : convert(modelOf(part)).meshes.at(0).parts.at(0).vertices)
+	for (const Vertex& vertex : convert(modelOf(part)).meshes.at(0).parts.at(0).triangles.vertices)
 		EXPECT_EQ(vertex.tangent, Vec4(0.0f, 0.0f, 0.0f, 0.0f));
 }
 
@@ -206,7 +206,7 @@ TEST(ModelConverter, CoordinatesThatAreAllTheSameGiveNoBrokenTangent)
 	part.hasTangents = false;
 	for (Vertex& vertex : part.triangles.vertices)
 		vertex.uv = { 0.5f, 0.5f };
-	for (const Vertex& vertex : convert(modelOf(part)).meshes.at(0).parts.at(0).vertices) {
+	for (const Vertex& vertex : convert(modelOf(part)).meshes.at(0).parts.at(0).triangles.vertices) {
 		const Vec3 tangent = directionOf(vertex.tangent);
 		if (tangent.length() != 0.0f)
 			EXPECT_NEAR(vertex.normal.crossProduct(tangent).length(), 1.0f, 1e-3f);
@@ -222,7 +222,7 @@ TEST(ModelConverter, SharedCornersAreMergedAndFlatTrianglesRemoved)
 	part.triangles.vertices = { { Vec3(0.0f, 0.0f, 0.0f), up, {}, {} }, { Vec3(1.0f, 0.0f, 0.0f), up, {}, {} }, { Vec3(1.0f, 1.0f, 0.0f), up, {}, {} },
 		{ Vec3(0.0f, 0.0f, -0.0f), up, {}, {} }, { Vec3(1.0f, 1.0f, 0.0f), up, {}, {} }, { Vec3(0.0f, 1.0f, 0.0f), up, {}, {} } };
 	part.triangles.indices = { 0, 1, 2, 3, 4, 5, 0, 0, 1, 0, 2, 4 };	// the last two are a line
-	const MeshData mesh = convert(modelOf(part)).meshes.at(0).parts.at(0);
+	const MeshData mesh = convert(modelOf(part)).meshes.at(0).parts.at(0).triangles;
 	EXPECT_EQ(mesh.vertices.size(), 4u);
 	EXPECT_EQ(mesh.indices.size(), 6u);
 }
@@ -233,7 +233,7 @@ TEST(ModelConverter, AWrongNormalBecomesTheOneOfItsTriangle)
 	part.triangles.vertices[0].normal = Vec3(0.0f, 0.0f, 0.0f);
 	part.triangles.vertices[1].normal = Vec3(std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f);
 	part.triangles.vertices[2].normal = part.triangles.vertices[2].normal * 5.0f;
-	expectSameTriangles(convert(modelOf(part)).meshes.at(0).parts.at(0), lattice::renderer::makeCube(2.0f));
+	expectSameTriangles(convert(modelOf(part)).meshes.at(0).parts.at(0).triangles, lattice::renderer::makeCube(2.0f));
 }
 
 TEST(ModelConverter, OnlyTheMeshesThatAreShownAreKeptAndOnlyOnce)
@@ -299,7 +299,7 @@ TEST(ModelConverter, EveryPointIsWhereTheFileSays)
 		}
 	}
 	for (const lattice::asset::MotifMesh& mesh : motif.meshes)
-		expectFacesOutwards(mesh.parts.at(0));
+		expectFacesOutwards(mesh.parts.at(0).triangles);
 }
 
 TEST(ModelConverter, ASkewKeepsTheNormalsAndTheImageRight)
@@ -308,7 +308,7 @@ TEST(ModelConverter, ASkewKeepsTheNormalsAndTheImageRight)
 		SCOPED_TRACE(mirror);
 		SourceModel model = modelOf(toSource(lattice::renderer::makeCube(1.0f)));
 		model.nodes[0].linear = kSkew * Mat3::fromColumns(Vec3(mirror, 0.0f, 0.0f), Vec3(0.0f, 1.0f, 0.0f), Vec3(0.0f, 0.0f, 1.0f));
-		const MeshData mesh = convert(model).meshes.at(0).parts.at(0);
+		const MeshData mesh = convert(model).meshes.at(0).parts.at(0).triangles;
 		expectFacesOutwards(mesh);
 		for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
 			const Vertex& a = corner(mesh, i);

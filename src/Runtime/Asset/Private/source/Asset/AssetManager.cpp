@@ -91,8 +91,8 @@ namespace lattice::asset {
 		for (const MotifMesh& mesh : data->meshes) {
 			std::vector<Motif::Part>& parts = motif->_meshes.emplace_back();
 			parts.reserve(mesh.parts.size());
-			for (const renderer::MeshData& part : mesh.parts) {
-				const renderer::MeshHandle handle = _renderer.createMesh(part, std::format("{}/{}", motif->name(), mesh.name));
+			for (const MotifPart& part : mesh.parts) {
+				const renderer::MeshHandle handle = _renderer.createMesh(part.triangles, std::format("{}/{}", motif->name(), mesh.name));
 				if (handle.isNull()) {
 					destroy(*motif);	// the ones made before; the renderer logged why
 					return nullptr;
