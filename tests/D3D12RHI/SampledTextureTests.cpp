@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -17,7 +18,9 @@
 #include "RHI/CommandList.h"
 #include "RHI/Device.h"
 #include "RHI/Format.h"
+#include "RHI/Pipeline.h"
 #include "RHI/Readback.h"
+#include "RHI/Shader.h"
 #include "RHI/Texture.h"
 
 // ADR-0020, step 4: textures read by shaders.
@@ -348,4 +351,234 @@ TEST_F(D3D12SampledTexture, ADepthTargetTakesNoLevels)
 	desc.usage = TextureUsage::DepthTarget;
 	desc.format = Format::D32Float;
 	expectRefused(desc, "levels");
+}
+
+// --- Compressed formats (ADR-0026, step 1) ---
+//
+// The blocks are written by hand, then a compute shader reads their pixels.
+
+namespace {
+	using lattice::rhi::ResourceState;
+
+	using Block = std::array<std::uint8_t, 16>;	// 4 x 4 pixels
+	using Pixel = std::array<std::uint8_t, 4>;
+
+	// Writes the low bits of value from the position at, and moves it.
+	void put(Block& block, std::uint32_t& at, std::uint32_t value, std::uint32_t bits)
+	{
+		for (std::uint32_t i = 0; i < bits; ++i, ++at)
+			block[at / 8] |= static_cast<std::uint8_t>((value >> i & 1) << at % 8);
+	}
+
+	// Red is left in the even columns and right in the others; green is top in the even rows and bottom in the
+	// others. Each channel has 2 values of 8 bits, then 3 bits per pixel: 0 is the first value, 1 the second.
+	Block bc5(std::uint8_t left, std::uint8_t right, std::uint8_t top, std::uint8_t bottom)
+	{
+		Block block{};
+		std::uint32_t at = 0;
+		put(block, at, left, 8);
+		put(block, at, right, 8);
+		for (std::uint32_t i = 0; i < 16; ++i)
+			put(block, at, i % 2, 3);
+		put(block, at, top, 8);
+		put(block, at, bottom, 8);
+		for (std::uint32_t i = 0; i < 16; ++i)
+			put(block, at, i / 4 % 2, 3);
+		return block;
+	}
+
+	// The colour a in the even columns, b in the others, the alpha of a everywhere. In the mode 5 of BC7: 2 colours
+	// of 7 bits per channel, the 8th bit is the first one again; 2 alphas of 8 bits; 2 bits per pixel for the colour,
+	// then for the alpha, but only 1 for the first pixel.
+	Block bc7(const Pixel& a, const Pixel& b)
+	{
+		Block block{};
+		std::uint32_t at = 0;
+		put(block, at, 1 << 5, 6);	// the mode
+		put(block, at, 0, 2);		// no channels swapped
+		for (std::size_t channel = 0; channel < 3; ++channel) {
+			put(block, at, a[channel] >> 1, 7);
+			put(block, at, b[channel] >> 1, 7);
+		}
+		put(block, at, a[3], 8);
+		put(block, at, a[3], 8);
+		for (std::uint32_t i = 0; i < 16; ++i)
+			put(block, at, i % 2 * 3, i == 0 ? 1 : 2);
+		return block;	// the alpha indices stay 0
+	}
+
+	class D3D12CompressedTexture : public D3D12SampledTexture {
+	protected:
+		TextureDesc compressedDesc(Format format, std::uint32_t width, std::uint32_t height, const std::vector<TextureLevel>& levels) const
+		{
+			TextureDesc desc = sampledDesc(width, height, levels);
+			desc.format = format;
+			return desc;
+		}
+
+		// The pixels of a level as a shader reads them, from 0 to 255.
+		std::vector<Pixel> decode(TextureHandle texture, std::uint32_t width, std::uint32_t height, std::uint32_t level = 0)
+		{
+			if (_copyLevel.isNull()) {
+				const auto shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, "CopyLevel", lattice::rhi::ShaderStage::Compute);
+				if (!shader)
+					return {};
+				lattice::rhi::ComputePipelineDesc pipeline;
+				pipeline.computeShader = &*shader;
+				_copyLevel = device->createComputePipeline(pipeline);
+			}
+			TextureDesc desc;
+			desc.usage = TextureUsage::Storage;
+			desc.format = Format::RGBA8Unorm;
+			desc.width = width;
+			desc.height = height;
+			const TextureHandle copy = device->createTexture(desc);
+
+			device->beginFrame();
+			list->begin();
+			list->barrier(copy, ResourceState::ShaderRead, ResourceState::ShaderWrite);
+			list->setComputePipeline(_copyLevel);
+			list->setConstants(0, std::array<std::uint32_t, 4>{ level });
+			list->setTexture(0, texture);
+			list->setStorageTexture(0, copy);
+			list->dispatch(width, height);
+			list->barrier(copy, ResourceState::ShaderWrite, ResourceState::CopySource);
+			const ReadbackHandle readback = list->readTexture(copy);
+			list->end();
+			device->submit(*list);
+			device->endFrame();
+			device->waitIdle();
+			device->destroy(copy);
+			const std::optional<ReadbackData> data = device->takeReadback(readback);
+			if (!data)
+				return {};
+			std::vector<Pixel> pixels(data->pixels.size() / 4);
+			std::memcpy(pixels.data(), data->pixels.data(), data->pixels.size());
+			return pixels;
+		}
+	private:
+		lattice::rhi::ComputePipelineHandle _copyLevel;
+	};
+}
+
+TEST_F(D3D12CompressedTexture, Bc5HasTwoChannels)
+{
+	const Block block = bc5(200, 100, 30, 220);
+	const std::vector<TextureLevel> levels{ { block.data() } };
+	const std::vector<Pixel> pixels = decode(device->createTexture(compressedDesc(Format::BC5Unorm, 4, 4, levels)), 4, 4);
+	ASSERT_EQ(pixels.size(), 16u);
+	for (std::uint32_t i = 0; i < 16; ++i)
+		EXPECT_EQ(pixels[i], (Pixel{ static_cast<std::uint8_t>(i % 2 == 0 ? 200 : 100), static_cast<std::uint8_t>(i / 4 % 2 == 0 ? 30 : 220), 0, 255 })) << i;
+}
+
+TEST_F(D3D12CompressedTexture, Bc7HasFourChannels)
+{
+	const Pixel a{ 255, 0, 255, 77 };
+	const Pixel b{ 0, 255, 0, 77 };
+	const Block block = bc7(a, b);
+	const std::vector<TextureLevel> levels{ { block.data() } };
+	const std::vector<Pixel> pixels = decode(device->createTexture(compressedDesc(Format::BC7Unorm, 4, 4, levels)), 4, 4);
+	ASSERT_EQ(pixels.size(), 16u);
+	for (std::uint32_t i = 0; i < 16; ++i)
+		EXPECT_EQ(pixels[i], i % 2 == 0 ? a : b) << i;
+}
+
+TEST_F(D3D12CompressedTexture, TheSrgbFormatGivesLinearColours)
+{
+	// 189 out of 255 in sRGB is 0.509 in linear: 130. Alpha is not converted.
+	const Pixel grey{ 189, 189, 189, 189 };
+	const Block block = bc7(grey, grey);
+	const std::vector<TextureLevel> levels{ { block.data() } };
+	const std::vector<Pixel> linear = decode(device->createTexture(compressedDesc(Format::BC7Unorm, 4, 4, levels)), 4, 4);
+	const std::vector<Pixel> srgb = decode(device->createTexture(compressedDesc(Format::BC7UnormSrgb, 4, 4, levels)), 4, 4);
+	ASSERT_EQ(linear.size(), 16u);
+	ASSERT_EQ(srgb.size(), 16u);
+	EXPECT_EQ(linear[0], grey);
+	EXPECT_NEAR(srgb[0][0], 130, 1);
+	EXPECT_EQ(srgb[0][3], 189);
+}
+
+TEST_F(D3D12CompressedTexture, EachBlockIsAtItsPlace)
+{
+	// 12 x 8 pixels: 2 rows of 3 blocks. Then the same with 16 bytes to skip after each row.
+	std::vector<Block> tight;
+	std::vector<Block> spaced;
+	for (std::uint8_t row = 0; row < 2; ++row) {
+		for (std::uint8_t column = 0; column < 3; ++column) {
+			const auto red = static_cast<std::uint8_t>(10 + column);
+			const auto green = static_cast<std::uint8_t>(20 + row);
+			tight.push_back(bc5(red, red, green, green));
+			spaced.push_back(tight.back());
+		}
+		spaced.push_back(bc5(255, 255, 255, 255));
+	}
+	for (const TextureLevel& level : { TextureLevel{ tight.data() }, TextureLevel{ spaced.data(), 64 } }) {
+		const std::vector<TextureLevel> levels{ level };
+		const std::vector<Pixel> pixels = decode(device->createTexture(compressedDesc(Format::BC5Unorm, 12, 8, levels)), 12, 8);
+		ASSERT_EQ(pixels.size(), 96u);
+		for (std::uint32_t i = 0; i < 96; ++i) {
+			EXPECT_EQ(pixels[i][0], 10 + i % 12 / 4) << "pitch " << level.rowPitch << ", pixel " << i;
+			EXPECT_EQ(pixels[i][1], 20 + i / 12 / 4) << "pitch " << level.rowPitch << ", pixel " << i;
+		}
+	}
+}
+
+TEST_F(D3D12CompressedTexture, ALevelSmallerThanABlockTakesAWholeOne)
+{
+	// 12 x 4, 6 x 2, 3 x 1, 1 x 1: 3, 2, 1 and 1 blocks.
+	const std::array<std::uint32_t, 4> counts{ 3, 2, 1, 1 };
+	std::vector<std::vector<Block>> blocks;
+	std::vector<TextureLevel> levels;
+	for (std::uint32_t level = 0; level < 4; ++level) {
+		const auto value = static_cast<std::uint8_t>(50 * (level + 1));
+		blocks.emplace_back(counts[level], bc5(value, value, value, value));
+	}
+	for (std::uint32_t level = 0; level < 4; ++level)
+		levels.push_back({ blocks[level].data(), counts[level] * 16 });	// the smallest rowPitch allowed
+	const TextureHandle texture = device->createTexture(compressedDesc(Format::BC5Unorm, 12, 4, levels));
+	ASSERT_FALSE(texture.isNull());
+	for (std::uint32_t level = 0; level < 4; ++level) {
+		const std::vector<Pixel> pixels = decode(texture, std::max(1u, 12u >> level), std::max(1u, 4u >> level), level);
+		ASSERT_FALSE(pixels.empty());
+		for (const Pixel& pixel : pixels)
+			EXPECT_EQ(pixel[0], 50 * (level + 1)) << level;
+	}
+}
+
+TEST_F(D3D12CompressedTexture, RefusesASizeThatIsNotAMultipleOfFour)
+{
+	const std::vector<Block> blocks(4);
+	const std::vector<TextureLevel> levels{ { blocks.data() } };
+	expectRefused(compressedDesc(Format::BC7Unorm, 6, 4, levels), "multiple of 4");
+	expectRefused(compressedDesc(Format::BC7Unorm, 4, 6, levels), "multiple of 4");
+	expectRefused(compressedDesc(Format::BC5Unorm, 1, 1, levels), "multiple of 4");
+}
+
+TEST_F(D3D12CompressedTexture, RefusesARowPitchSmallerThanARowOfBlocks)
+{
+	const std::vector<Block> blocks(4);
+	expectRefused(compressedDesc(Format::BC7Unorm, 8, 4, { { blocks.data(), 31 } }), "level 0 has a rowPitch");
+	// 8 x 4, 4 x 2, 2 x 1: the last one is less than a block.
+	const std::vector<TextureLevel> levels{ { blocks.data() }, { blocks.data() }, { blocks.data(), 15 } };
+	expectRefused(compressedDesc(Format::BC7Unorm, 8, 4, levels), "level 2 has a rowPitch");
+}
+
+TEST_F(D3D12CompressedTexture, OnlySampledTexturesCanBeCompressed)
+{
+	for (const TextureUsage usage : { TextureUsage::DepthTarget, TextureUsage::RenderTarget, TextureUsage::Storage }) {
+		TextureDesc desc = compressedDesc(Format::BC7Unorm, 4, 4, {});
+		desc.usage = usage;
+		expectRefused(desc, "format");
+	}
+}
+
+TEST_F(D3D12CompressedTexture, CannotBeReadBack)
+{
+	const Block block = bc5(1, 2, 3, 4);
+	const std::vector<TextureLevel> levels{ { block.data() } };
+	EXPECT_FALSE(read(device->createTexture(compressedDesc(Format::BC5Unorm, 4, 4, levels))).has_value());
+	Logger::getInstance().flush();
+	ASSERT_EQ(errors.size(), 1u);
+	EXPECT_NE(errors[0].find("format"), std::string::npos) << errors[0];
+	errors.clear();
 }

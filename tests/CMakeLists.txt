@@ -79,6 +79,7 @@ add_executable(lattice_tests
     RHI/CreateDeviceTests.cpp
     RHI/PoolTests.cpp
     RHI/ShaderTests.cpp
+    RHI/FormatTests.cpp
     RHI/ShaderFileTests.cpp
     Renderer/AtmosphereTests.cpp
     Renderer/ExposureTests.cpp
@@ -147,6 +148,7 @@ lattice_add_shaders(lattice_tests FILES
     Shaders/Total.cs.hlsl
     Shaders/Fill.cs.hlsl
     Shaders/CopyDepth.cs.hlsl
+    Shaders/CopyLevel.cs.hlsl
     Shaders/Columns.vs.hlsl
     Shaders/Columns.ps.hlsl
     Shaders/KeepEven.cs.hlsl

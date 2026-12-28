@@ -38,15 +38,15 @@ namespace lattice::rhi {
 	/// half as wide and half as high, never less than 1 pixel.
 	struct TextureLevel {
 		const void* data{ nullptr };	///< the rows from top to bottom, copied by createTexture
-		std::uint32_t rowPitch{ 0 };	///< bytes from one row to the next; 0: nothing between them
+		std::uint32_t rowPitch{ 0 };	///< bytes from one row to the next, a row of blocks for a compressed format; 0: nothing between them
 	};
 
 	/// Everything needed to create a texture.
 	struct TextureDesc {
 		TextureUsage usage{ TextureUsage::DepthTarget };
-		Format format{ Format::Unknown };	///< of one pixel; D32Float for a depth target, RGBA8Unorm or RGBA8UnormSrgb for a sampled texture, those two, RGBA16Float or RG16Float for a render target, RGBA8Unorm, RGBA16Float, R32Float or R32Uint for a storage texture
-		std::uint32_t width{ 0 };			///< in pixels, from 1 to kMaxTextureSize
-		std::uint32_t height{ 0 };			///< in pixels, from 1 to kMaxTextureSize
+		Format format{ Format::Unknown };	///< of one pixel; D32Float for a depth target, RGBA8Unorm, RGBA8UnormSrgb or a compressed one for a sampled texture, the first two, RGBA16Float or RG16Float for a render target, RGBA8Unorm, RGBA16Float, R32Float or R32Uint for a storage texture
+		std::uint32_t width{ 0 };			///< in pixels, from 1 to kMaxTextureSize; a multiple of 4 for a compressed format
+		std::uint32_t height{ 0 };			///< in pixels, as width
 		/// The pixels of a sampled texture, from the full image down: one level is enough, and the
 		/// chain can stop before 1 x 1, but not go past it (maxTextureLevels). Empty for the others.
 		std::span<const TextureLevel> levels;

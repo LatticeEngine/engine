@@ -889,9 +889,17 @@ namespace lattice::d3d12 {
 
 	rhi::TextureHandle Device::createSampledTexture(const rhi::TextureDesc& desc)
 	{
-		if (desc.format != rhi::Format::RGBA8Unorm && desc.format != rhi::Format::RGBA8UnormSrgb)
+		const std::uint32_t blockSize = rhi::blockSize(desc.format);	// 0: not compressed
+		if (blockSize == 0 && desc.format != rhi::Format::RGBA8Unorm && desc.format != rhi::Format::RGBA8UnormSrgb)
 		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a sampled texture must be RGBA8Unorm or RGBA8UnormSrgb", desc.name);
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a sampled texture must be RGBA8Unorm, RGBA8UnormSrgb, BC5Unorm, BC7Unorm or BC7UnormSrgb", desc.name);
+			return {};
+		}
+
+		// Only the full image: a smaller level can end inside a block.
+		if (blockSize != 0 && (desc.width % 4 != 0 || desc.height % 4 != 0))
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": its size is {}x{}, each side must be a multiple of 4 for a compressed format", desc.name, desc.width, desc.height);
 			return {};
 		}
 
@@ -904,7 +912,9 @@ namespace lattice::d3d12 {
 
 		for (std::size_t level = 0; level < desc.levels.size(); ++level)
 		{
-			const std::uint32_t rowSize = std::max(1u, desc.width >> level) * 4;	// RGBA8: 4 bytes per pixel
+			// A row of blocks if it is compressed: one that is only partly used is stored whole.
+			const std::uint32_t levelWidth = std::max(1u, desc.width >> level);
+			const std::uint32_t rowSize = blockSize != 0 ? (levelWidth + 3) / 4 * blockSize : levelWidth * rhi::bytesPerPixel(desc.format);
 			const rhi::TextureLevel& pixels = desc.levels[level];
 			if (pixels.data == nullptr || (pixels.rowPitch != 0 && pixels.rowPitch < rowSize))
 			{

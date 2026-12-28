@@ -10,6 +10,9 @@ namespace lattice::rhi {
 	/// The layout of one element: a pixel of a texture, or one field of a vertex.
 	/// The name lists the channels, their size in bits and how they are read: Unorm is an unsigned
 	/// integer read as [0, 1], Uint one read as it is, Float a floating-point number.
+	///
+	/// The BC formats are compressed: their pixels are stored by blocks of 4 x 4, and only a sampled texture
+	/// can have one (ADR-0026, section 5).
 	enum class Format : std::uint8_t {
 		Unknown = 0,		///< no format: a buffer, or not set
 		RGBA8Unorm = 1,		///< 4 x 8 bits read as [0, 1]: data, such as normals
@@ -21,10 +24,14 @@ namespace lattice::rhi {
 		RGBA16Float = 7,	///< 4 floats of 16 bits: a colour that can be above 1, up to 65504, for a render target (ADR-0021)
 		R32Float = 8,		///< 1 float: any number, for a storage texture. Unlike the ones above, a compute shader can also read it back where it writes it (ADR-0022)
 		R32Uint = 9,		///< 1 unsigned integer, for a storage texture: as R32Float, and with atomic operations. A shader reads it with Load, not through a sampler (ADR-0022)
-		RG16Float = 10		///< 2 floats of 16 bits, for a render target: how far each pixel moved (ADR-0023)
+		RG16Float = 10,		///< 2 floats of 16 bits, for a render target: how far each pixel moved (ADR-0023)
+		BC5Unorm = 11,		///< compressed, 2 channels read as [0, 1]: normals, whose third channel the shader computes (ADR-0026)
+		BC7Unorm = 12,		///< compressed, 4 channels read as [0, 1]: data, such as occlusion, roughness and metal (ADR-0026)
+		BC7UnormSrgb = 13	///< BC7Unorm holding sRGB colours: linear once read by a shader (ADR-0026)
 	};
 
-	/// The size of one pixel, or of one field of a vertex; 0 for Unknown.
+	/// The size of one pixel, or of one field of a vertex; 0 for Unknown, and for the compressed formats,
+	/// where a pixel has no bytes of its own: see blockSize.
 	[[nodiscard]] constexpr std::uint32_t bytesPerPixel(Format format) noexcept
 	{
 		switch (format) {
@@ -39,6 +46,34 @@ namespace lattice::rhi {
 		case Format::R32Float:       return 4;
 		case Format::R32Uint:        return 4;
 		case Format::RG16Float:      return 4;
+		case Format::BC5Unorm:       return 0;
+		case Format::BC7Unorm:       return 0;
+		case Format::BC7UnormSrgb:   return 0;
+		}
+		return 0;
+	}
+
+	/// The size of a block of 4 x 4 pixels, for the compressed formats; 0 for the others. A format is
+	/// therefore compressed when it is not 0.
+	[[nodiscard]] constexpr std::uint32_t blockSize(Format format) noexcept
+	{
+		switch (format) {
+		case Format::BC5Unorm:
+		case Format::BC7Unorm:
+		case Format::BC7UnormSrgb:
+			return 16;
+		case Format::Unknown:
+		case Format::RGBA8Unorm:
+		case Format::RG32Float:
+		case Format::RGB32Float:
+		case Format::RGBA32Float:
+		case Format::D32Float:
+		case Format::RGBA8UnormSrgb:
+		case Format::RGBA16Float:
+		case Format::R32Float:
+		case Format::R32Uint:
+		case Format::RG16Float:
+			return 0;
 		}
 		return 0;
 	}
