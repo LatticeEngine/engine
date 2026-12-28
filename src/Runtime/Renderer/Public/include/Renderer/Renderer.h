@@ -17,6 +17,7 @@
 #include "Math/Vector.h"
 #include "RHI/Format.h"
 #include "RHI/Handle.h"
+#include "RHI/Pipeline.h"
 #include "RHI/Pool.h"
 #include "RHI/Shader.h"
 #include "Renderer/Light.h"
@@ -167,6 +168,8 @@ namespace lattice::renderer {
 		///
 		/// A value of 0 hides its image: set metallic to 1 with an ormMap, and emissive with an emissiveMap.
 		[[nodiscard]] MaterialHandle createStandardMaterial(std::string_view name = {});
+		/// The same with the other settings of desc, whose surface must stay Standard.
+		[[nodiscard]] MaterialHandle createStandardMaterial(const MaterialDesc& desc);
 		/// Destroys a material, not the textures given to it. Its surface stays loaded. A null handle is
 		/// ignored; a stale one logs an error.
 		void destroy(MaterialHandle material);
@@ -344,7 +347,8 @@ namespace lattice::renderer {
 
 		// An object of the frame, and what it is sorted by.
 		struct Draw {
-			std::uint32_t pipeline;
+			rhi::PipelineHandle pipeline;
+			rhi::CullMode cullMode;	// the one of pipeline
 			std::uint32_t material;
 			float distance;		// from the camera to the centre of its box, squared
 			MeshRenderer* object;
@@ -365,7 +369,7 @@ namespace lattice::renderer {
 		static void keepStrongest(ObjectLights& lights, std::uint32_t light, float strength);
 		LocalLightsConstants lightsOf(const ObjectLights& lights) const;
 		// The objects in view that can be drawn, in _draws, in order.
-		void collectDraws(const geometry::Frustum& frustum, const math::Vec3& eye);
+		void collectDraws(const geometry::Frustum& frustum, const math::Vec3& eye, float alpha);
 
 		// Draws the indices of mesh. bound is the vertex buffer that is set: it only changes with the block.
 		static void drawMesh(rhi::CommandList& commandList, const Mesh& mesh, rhi::BufferHandle& bound);
@@ -406,7 +410,7 @@ namespace lattice::renderer {
 		std::vector<ObjectLights> _objectLights;
 		RenderStats _stats;
 
-		rhi::PipelineHandle _motionPipeline;
+		std::array<rhi::PipelineHandle, 3> _motionPipelines;	// by rhi::CullMode, like the ones of a Surface
 		rhi::PipelineHandle _toneMapping;
 		rhi::PipelineHandle _depthCopy;		// null without a depth format
 		bool _passesFailed = false;			// not tried again

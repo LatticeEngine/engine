@@ -72,6 +72,8 @@ namespace lattice::renderer {
 		math::Mat4 world;
 		math::Mat4 normalMatrix;	///< the inverse transpose of world, up to a factor, for the normals
 		math::Mat4 previousWorld;	///< world in the previous image
+		float side{ 1.0f };			///< -1 for a mirror, which turns the triangles over
+		float padding[3]{};
 	};
 
 	/// LatticeLocalLight: a point light, or a spot.
@@ -95,5 +97,5 @@ namespace lattice::renderer {
 		std::uint32_t padding[3]{};	///< a cbuffer is a multiple of 16 bytes
 	};
 	static_assert(sizeof(LocalLightsConstants) == 528);
-	static_assert(sizeof(FrameConstants) == 496 && sizeof(ObjectConstants) == 192);
+	static_assert(sizeof(FrameConstants) == 496 && sizeof(ObjectConstants) == 208);
 }

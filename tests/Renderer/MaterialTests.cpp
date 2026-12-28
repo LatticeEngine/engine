@@ -125,6 +125,24 @@ TEST_F(RendererMaterial, StartsAtZero)
 	EXPECT_TRUE(std::all_of(material.values().begin(), material.values().end(), [](std::byte b) { return b == std::byte{ 0 }; }));
 }
 
+TEST_F(RendererMaterial, ThePipelineHidesTheRightSide)
+{
+	using lattice::rhi::CullMode;
+	for (std::uint32_t i = 0; i < 3; ++i)
+		surface.pipelines[i] = { i, 1 };
+	const Material leaf(surface, "Leaf", true);
+	const Material wood(surface, "Wood");
+	EXPECT_TRUE(leaf.isTwoSided());
+	EXPECT_FALSE(wood.isTwoSided());
+	EXPECT_EQ(wood.cullMode(), CullMode::Back);
+	EXPECT_EQ(wood.cullMode(true), CullMode::Front);
+	EXPECT_EQ(leaf.cullMode(), CullMode::None);
+	EXPECT_EQ(leaf.cullMode(true), CullMode::None);
+	EXPECT_EQ(wood.pipeline(), surface.pipelines[static_cast<std::size_t>(CullMode::Back)]);
+	EXPECT_EQ(wood.pipeline(true), surface.pipelines[static_cast<std::size_t>(CullMode::Front)]);
+	EXPECT_EQ(leaf.pipeline(), surface.pipelines[static_cast<std::size_t>(CullMode::None)]);
+}
+
 TEST_F(RendererMaterial, EachValueGoesToItsPlace)
 {
 	Material material(surface, "Wood");

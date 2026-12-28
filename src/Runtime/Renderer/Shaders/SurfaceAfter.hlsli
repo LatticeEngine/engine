@@ -7,11 +7,12 @@
 #include "SkyLighting.hlsli"
 #include "LatticeShadows.hlsli"
 
-float4 main(LatticeInterpolants interpolants) : SV_Target
+float4 main(LatticeInterpolants interpolants, bool isClockwise : SV_IsFrontFace) : SV_Target
 {
     SurfaceInput input;
     input.worldPosition = interpolants.worldPosition;
-    input.normal        = normalize(interpolants.normal);   // shorter than 1 between two vertices
+    input.side          = isClockwise == (latticeSide > 0.0) ? 1.0 : -1.0;
+    input.normal        = normalize(interpolants.normal) * input.side;  // shorter than 1 between two vertices
     input.uv            = interpolants.uv;
     input.tangent       = interpolants.tangent;
 

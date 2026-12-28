@@ -942,6 +942,119 @@ TEST_F(D3D12Lighting, TheReliefFollowsAMirroredOrTiledImage)
 	expectNormal(look, kWallNormal, -light.direction(), 5.0f);
 }
 
+// --- Mirrors and two-sided materials (ADR-0026, section 7) ---
+
+TEST_F(D3D12Lighting, AMirroredObjectShowsItsOutside)
+{
+	makeCamera();
+	makeLight(Vec3(-0.3f, -0.4f, 1.0f), 5.0f);
+	const MaterialHandle material = renderer->createStandardMaterial();
+	setLook(material, { kWhite, 0.0f, 0.5f });
+	Node& node = scene->createNode("cube");
+	Transform& transform = node.addComponent<Transform>();
+	node.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makeCube(1.0f), "Cube"), material);
+	update();
+	render(32, 32);
+	const ReadbackData expected = image;
+	EXPECT_GT(middle().x, 0.1f);
+	// A cube is its own image in a mirror. Two mirrors are a half turn.
+	for (const Vec3& scale : { Vec3(-1.0f, 1.0f, 1.0f), Vec3(1.0f, -1.0f, 1.0f), Vec3(1.0f, 1.0f, -1.0f), Vec3(-1.0f, -1.0f, 1.0f), Vec3(-1.0f, -1.0f, -1.0f) }) {
+		SCOPED_TRACE(testing::Message() << scale.x << ", " << scale.y << ", " << scale.z);
+		transform.setScale(scale);
+		update();
+		render(32, 32);
+		for (std::uint32_t y = 0; y < 32; ++y)
+			for (std::uint32_t x = 0; x < 32; ++x)
+				expectNear(at(x, y), pixelAt(expected, x, y).xyz(), 0.001f);
+	}
+}
+
+TEST_F(D3D12Lighting, TheReliefIsMirroredWithTheObject)
+{
+	makeCamera();
+	const Look look{ kWhite, 0.0f, 0.6f };
+	const MaterialHandle wall = makeWall(look);
+	renderer->material(wall)->setTexture("normalMap", flatImage(192, 160, 233));
+	const Light& light = makeLight(Vec3(-0.3f, -0.4f, 1.0f), 5.0f);
+	Node& node = *scene->root().findChild("wall");
+	const Quat rotation = node.transform()->rotation();
+	lattice::renderer::MeshData data = lattice::renderer::makePlane(50.0f, 50.0f);
+	for (const bool hasTangents : { true, false }) {
+		SCOPED_TRACE(hasTangents ? "tangents" : "no tangents");
+		if (!hasTangents)
+			for (lattice::renderer::Vertex& vertex : data.vertices)
+				vertex.tangent = {};
+		node.getComponent<MeshRenderer>()->setMesh(renderer->createMesh(data, "Wall"));
+		node.transform()->setScale(Vec3(1.0f, 1.0f, 1.0f));
+		node.transform()->setRotation(rotation);
+		update();
+		render();
+		expectNormal(look, Vec3(64.0f, 32.0f, -105.0f).normalisedCopy(), -light.direction(), 5.0f);
+		node.transform()->setScale(Vec3(-1.0f, 1.0f, 1.0f));	// the right of the image is on the left
+		update();
+		render();
+		expectNormal(look, Vec3(-64.0f, 32.0f, -105.0f).normalisedCopy(), -light.direction(), 5.0f);
+	}
+}
+
+TEST_F(D3D12Lighting, OnlyATwoSidedMaterialIsSeenFromBehind)
+{
+	makeCamera();
+	const Look look{ Vec3(0.8f, 0.4f, 0.1f), 0.2f, 0.5f };
+	const MaterialHandle wall = makeWall(look, 180.0f);
+	const Light& light = makeLight(Vec3(-0.3f, -0.4f, 1.0f), 5.0f);
+	Node& node = *scene->root().findChild("wall");
+	const MaterialHandle leaf = renderer->createStandardMaterial(lattice::renderer::MaterialDesc{ .name = "Leaf", .twoSided = true });
+	setLook(leaf, look);
+	update();
+	render();
+	expectNear(middle(), kBlack);
+
+	for (const float mirror : { 1.0f, -1.0f }) {
+		SCOPED_TRACE(testing::Message() << "scale " << mirror);
+		node.transform()->setScale(Vec3(mirror, 1.0f, 1.0f));
+		node.getComponent<MeshRenderer>()->setMaterial(wall);
+		update();
+		render();
+		expectNear(middle(), kBlack);
+		// Lit on the side of the camera, whatever the side of the mesh.
+		node.getComponent<MeshRenderer>()->setMaterial(leaf);
+		render();
+		expectNormal(look, kWallNormal, -light.direction(), 5.0f);
+	}
+}
+
+TEST_F(D3D12Lighting, FromBehindABumpIsAHollow)
+{
+	makeCamera();
+	const Look look{ kWhite, 0.0f, 0.6f };
+	const MaterialHandle leaf = renderer->createStandardMaterial(lattice::renderer::MaterialDesc{ .name = "Leaf", .twoSided = true });
+	setLook(leaf, look);
+	renderer->material(leaf)->setTexture("normalMap", flatImage(192, 160, 233));
+	const Light& light = makeLight(Vec3(-0.3f, -0.4f, 1.0f), 5.0f);
+	makeWall(look);
+	Node& node = *scene->root().findChild("wall");
+	const Quat rotation = node.transform()->rotation();
+	lattice::renderer::MeshData data = lattice::renderer::makePlane(50.0f, 50.0f);
+	for (const bool hasTangents : { true, false }) {
+		SCOPED_TRACE(hasTangents ? "tangents" : "no tangents");
+		if (!hasTangents)
+			for (lattice::renderer::Vertex& vertex : data.vertices)
+				vertex.tangent = {};
+		node.getComponent<MeshRenderer>()->setMesh(renderer->createMesh(data, "Leaf"));
+		node.getComponent<MeshRenderer>()->setMaterial(leaf);
+		node.transform()->setRotation(rotation);
+		update();
+		render();
+		expectNormal(look, Vec3(64.0f, 32.0f, -105.0f).normalisedCopy(), -light.direction(), 5.0f);
+		// Turned around the vertical: its front leans to (-64, 32, 105), away from the camera, which sees the opposite.
+		node.transform()->setRotation(Quat::fromAxisAngle(Vec3::UNIT_Y, kPi) * rotation);
+		update();
+		render();
+		expectNormal(look, Vec3(64.0f, -32.0f, -105.0f).normalisedCopy(), -light.direction(), 5.0f);
+	}
+}
+
 TEST_F(D3D12Lighting, TheReliefFollowsTheTangents)
 {
 	// The wall of the test above, with the tangents of its mirrored image, but without coordinates: only the

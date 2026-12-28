@@ -25,8 +25,7 @@ namespace lattice::renderer {
 	/// With a null mesh or material, the object is not drawn. If one was destroyed, it is not drawn
 	/// either, and an error is logged, once.
 	///
-	/// @note A negative scale (a mirror) shows the inside of the mesh: the engine hides the triangles
-	/// seen from behind, and a mirror turns them over.
+	/// A negative scale draws the mesh as in a mirror: a left wheel can be made from the right one.
 	class MeshRenderer final : public scene::Component {
 	public:
 		/// Added with it if the node has none.

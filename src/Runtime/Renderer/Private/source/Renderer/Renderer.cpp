@@ -76,6 +76,25 @@ namespace lattice::renderer {
 			{ "TANGENT",  rhi::Format::RGBA32Float, offsetof(Vertex, tangent) },
 		} };
 
+		/// Whether an object placed by world is seen as in a mirror: a negative scale, on one axis or on three.
+		bool isMirrored(const math::Mat4& world)
+		{
+			return world[0].xyz().dotProduct(world[1].xyz().crossProduct(world[2].xyz())) < 0.0f;
+		}
+
+		/// Creates the three pipelines of desc, whatever its cullMode. false if one of them fails, which is logged.
+		bool createSidePipelines(rhi::Device& device, rhi::PipelineDesc desc, SidePipelines& pipelines)
+		{
+			for (const rhi::CullMode mode : { rhi::CullMode::None, rhi::CullMode::Back, rhi::CullMode::Front }) {
+				desc.cullMode = mode;
+				rhi::PipelineHandle& pipeline = pipelines[static_cast<std::size_t>(mode)];
+				pipeline = device.createPipeline(desc);
+				if (pipeline.isNull())
+					return false;
+			}
+			return true;
+		}
+
 		/// The matrix that turns the normals of an object placed by world: the inverse transpose of its
 		/// axes, times the size of the determinant. Written with cross products, it also exists for an
 		/// object flattened by a scale of 0. The pixel shader brings the normals back to a length of 1.
@@ -84,9 +103,8 @@ namespace lattice::renderer {
 			const math::Vec3 x = world[0].xyz();
 			const math::Vec3 y = world[1].xyz();
 			const math::Vec3 z = world[2].xyz();
-			const math::Vec3 yz = y.crossProduct(z);
-			const float sign = x.dotProduct(yz) < 0.0f ? -1.0f : 1.0f;	// a mirror
-			return math::Mat4(math::Mat3::fromColumns(yz * sign, z.crossProduct(x) * sign, x.crossProduct(y) * sign));
+			const float sign = isMirrored(world) ? -1.0f : 1.0f;
+			return math::Mat4(math::Mat3::fromColumns(y.crossProduct(z) * sign, z.crossProduct(x) * sign, x.crossProduct(y) * sign));
 		}
 
 		/// How strong a light looks: its intensity, by the luminance of its colour (Rec. 709).
@@ -184,8 +202,10 @@ namespace lattice::renderer {
 		// They would still call it when they are disabled.
 		LATTICE_ASSERT(_objects.empty() && _cameras.empty() && _lights.empty() && _skies.empty(), Renderer, "The scene must be destroyed before its Renderer");
 		for (const std::unique_ptr<Surface>& surface : _surfaces)
-			_device.destroy(surface->pipeline);
-		_device.destroy(_motionPipeline);
+			for (const rhi::PipelineHandle pipeline : surface->pipelines)
+				_device.destroy(pipeline);
+		for (const rhi::PipelineHandle pipeline : _motionPipelines)
+			_device.destroy(pipeline);
 		_device.destroy(_toneMapping);
 		_device.destroy(_depthCopy);
 		_device.destroy(_temporalPipeline);
@@ -248,12 +268,17 @@ namespace lattice::renderer {
 			LATTICE_LOG_ERROR(Renderer, "Could not create material \"{}\": its surface {} could not be loaded", desc.name, desc.surface);
 			return {};
 		}
-		return _materials.add(std::make_unique<Material>(*found, std::string(desc.name)));
+		return _materials.add(std::make_unique<Material>(*found, std::string(desc.name), desc.twoSided));
 	}
 
 	MaterialHandle Renderer::createStandardMaterial(std::string_view name)
 	{
-		const MaterialHandle handle = createMaterial({ .surface = "Standard", .name = name });
+		return createStandardMaterial(MaterialDesc{ .name = name });
+	}
+
+	MaterialHandle Renderer::createStandardMaterial(const MaterialDesc& desc)
+	{
+		const MaterialHandle handle = createMaterial(desc);
 		if (Material* created = material(handle)) {
 			// The other values stay at 0.
 			created->set("baseColor", math::Vec4(1.0f, 1.0f, 1.0f, 1.0f));
@@ -317,9 +342,11 @@ namespace lattice::renderer {
 		desc.depthWrite = false;
 		desc.depthCompare = rhi::DepthCompare::Equal;
 		desc.name = shaderName;
-		surface->pipeline = _device.createPipeline(desc);
-		if (surface->pipeline.isNull())
+		if (!createSidePipelines(_device, desc, surface->pipelines)) {
+			for (const rhi::PipelineHandle pipeline : surface->pipelines)
+				_device.destroy(pipeline);
 			return nullptr;
+		}
 
 		return _surfaces.emplace_back(std::move(surface)).get();
 	}
@@ -512,20 +539,22 @@ namespace lattice::renderer {
 		return it != _cameras.end() ? *it : nullptr;
 	}
 
-	void Renderer::collectDraws(const geometry::Frustum& frustum, const math::Vec3& eye)
+	void Renderer::collectDraws(const geometry::Frustum& frustum, const math::Vec3& eye, float alpha)
 	{
 		_draws.clear();
 		_objectLights.clear();
 		_tree.query(frustum, [&](geometry::DynamicBVH::ProxyId proxy) {
 			MeshRenderer& object = *reinterpret_cast<MeshRenderer*>(static_cast<std::uintptr_t>(_tree.userData(proxy)));
 			const Material* used = material(object._material);
-			if (used == nullptr || mesh(object._mesh) == nullptr || object.node().transform() == nullptr) {
+			const scene::Transform* transform = object.node().transform();
+			if (used == nullptr || mesh(object._mesh) == nullptr || transform == nullptr) {
 				reportMissing(object);
 				return true;
 			}
 			const math::Vec3 toObject = _tree.fatAABB(proxy).center() - eye;
 			object._draw = static_cast<std::uint32_t>(_draws.size());
-			_draws.push_back({ used->pipeline().index, object._material.index, toObject.squaredLength(), &object, object._draw });
+			const bool mirrored = isMirrored(transform->renderMatrix(alpha));
+			_draws.push_back({ used->pipeline(mirrored), used->cullMode(mirrored), object._material.index, toObject.squaredLength(), &object, object._draw });
 			_objectLights.emplace_back();
 			return true;
 		});
@@ -535,8 +564,8 @@ namespace lattice::renderer {
 		// The changes that cost the most first; then from near to far, so that the depth test spares
 		// the pixels hidden behind. The proxy keeps the order the same from one frame to the next.
 		std::sort(_draws.begin(), _draws.end(), [](const Draw& a, const Draw& b) {
-			return std::tie(a.pipeline, a.material, a.distance, a.object->_proxy)
-				< std::tie(b.pipeline, b.material, b.distance, b.object->_proxy);
+			return std::tie(a.pipeline.index, a.material, a.distance, a.object->_proxy)
+				< std::tie(b.pipeline.index, b.material, b.distance, b.object->_proxy);
 		});
 	}
 
@@ -555,7 +584,7 @@ namespace lattice::renderer {
 		const std::optional<rhi::ShaderBytecode> toneMapping = load("LatticeToneMapping", rhi::ShaderStage::Pixel);
 		const std::optional<rhi::ShaderBytecode> depthCopy = load("LatticeDepthCopy", rhi::ShaderStage::Pixel);
 
-		if (motionVertex && motionPixel && _motionPipeline.isNull()) {
+		if (motionVertex && motionPixel && _motionPipelines.back().isNull()) {
 			rhi::PipelineDesc desc;
 			desc.vertexShader = &*motionVertex;
 			desc.pixelShader = &*motionPixel;
@@ -565,7 +594,7 @@ namespace lattice::renderer {
 			desc.renderTargetFormat = kMotionFormat;
 			desc.depthFormat = kDepthFormat;
 			desc.name = "Depth and motion";
-			_motionPipeline = _device.createPipeline(desc);
+			createSidePipelines(_device, desc, _motionPipelines);
 		}
 		const bool hasDepth = _desc.depthFormat != rhi::Format::Unknown;
 		if (hasDepth && fullScreen && depthCopy) {
@@ -576,7 +605,7 @@ namespace lattice::renderer {
 			desc.name = "Depth copy";
 			_depthCopy = _device.createPipeline(desc);
 		}
-		if (fullScreen && toneMapping && !_motionPipeline.isNull() && (!hasDepth || !_depthCopy.isNull())) {
+		if (fullScreen && toneMapping && !_motionPipelines.back().isNull() && (!hasDepth || !_depthCopy.isNull())) {
 			rhi::PipelineDesc desc;	// neither vertices nor depth: one triangle over the whole target
 			desc.vertexShader = &*fullScreen;
 			desc.pixelShader = &*toneMapping;
@@ -1391,7 +1420,7 @@ namespace lattice::renderer {
 		fillLights(frame, sky, skyConstants, alpha);
 		const geometry::Frustum frustum = geometry::Frustum::fromMatrix(frame.stillViewProjection);
 		collectLocalLights(frustum, frame.exposure, alpha);
-		collectDraws(frustum, frame.eye);
+		collectDraws(frustum, frame.eye, alpha);
 
 		_objectConstants.clear();
 		for (const Draw& draw : _draws) {
@@ -1399,6 +1428,7 @@ namespace lattice::renderer {
 			ObjectConstants object;
 			object.world = drawn.node().transform()->renderMatrix(alpha);
 			object.normalMatrix = normalMatrix(object.world);
+			object.side = isMirrored(object.world) ? -1.0f : 1.0f;
 			// Not in the previous image: it counts as still.
 			object.previousWorld = isNext && drawn._drawnFrame + 1 == _frameNumber ? drawn._drawnWorld : object.world;
 			drawn._drawnWorld = object.world;
@@ -1421,9 +1451,14 @@ namespace lattice::renderer {
 	{
 		if (_draws.empty())
 			return;
-		commandList.setPipeline(_motionPipeline);
+		rhi::PipelineHandle pipeline;
 		rhi::BufferHandle bound;
 		for (std::size_t i = 0; i < _draws.size(); ++i) {
+			const rhi::PipelineHandle needed = _motionPipelines[static_cast<std::size_t>(_draws[i].cullMode)];
+			if (needed != pipeline) {
+				pipeline = needed;
+				commandList.setPipeline(pipeline);
+			}
 			commandList.setConstants(kObjectSlot, _objectConstants[i]);
 			drawMesh(commandList, *mesh(_draws[i].object->_mesh), bound);
 		}
@@ -1438,15 +1473,14 @@ namespace lattice::renderer {
 		for (std::size_t i = 0; i < _draws.size(); ++i) {
 			const Draw& draw = _draws[i];
 			// collectDraws checked that they exist. Only what changes is set again.
+			if (draw.pipeline != pipeline) {
+				pipeline = draw.pipeline;
+				commandList.setPipeline(pipeline);
+				++_stats.pipelineChanges;
+			}
 			if (draw.object->_material != boundMaterial) {
 				boundMaterial = draw.object->_material;
-				const Material& used = *material(boundMaterial);
-				if (used.pipeline() != pipeline) {
-					pipeline = used.pipeline();
-					commandList.setPipeline(pipeline);
-					++_stats.pipelineChanges;
-				}
-				used.bind(commandList, _device, mipBias);
+				material(boundMaterial)->bind(commandList, _device, mipBias);
 				++_stats.materialChanges;
 			}
 			const ObjectLights& lights = _objectLights[draw.lights];

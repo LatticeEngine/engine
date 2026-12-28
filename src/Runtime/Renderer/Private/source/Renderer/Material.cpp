@@ -65,9 +65,10 @@ namespace lattice::renderer {
 		}
 	}
 
-	Material::Material(const Surface& surface, std::string name)
+	Material::Material(const Surface& surface, std::string name, bool twoSided)
 		: _surface(&surface)
 		, _name(std::move(name))
+		, _twoSided(twoSided)
 		, _values(surface.valuesSize)
 		, _textures(surface.textures.size(), surface.defaultTexture)
 		, _samplers(surface.samplers.size(), surface.defaultSampler)
@@ -139,9 +140,16 @@ namespace lattice::renderer {
 		_samplers[index] = sampler.isNull() ? _surface->defaultSampler : sampler;
 	}
 
-	rhi::PipelineHandle Material::pipeline() const noexcept
+	rhi::CullMode Material::cullMode(bool isMirrored) const noexcept
 	{
-		return _surface->pipeline;
+		if (_twoSided)
+			return rhi::CullMode::None;
+		return isMirrored ? rhi::CullMode::Front : rhi::CullMode::Back;
+	}
+
+	rhi::PipelineHandle Material::pipeline(bool isMirrored) const noexcept
+	{
+		return _surface->pipelines[static_cast<std::size_t>(cullMode(isMirrored))];
 	}
 
 	void Material::bind(rhi::CommandList& commandList) const

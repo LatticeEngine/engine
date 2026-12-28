@@ -19,8 +19,9 @@ LatticeInterpolants main(VertexInput input)
     output.worldPosition = worldPosition.xyz;
     output.normal        = mul((float3x3)latticeNormalMatrix, input.normal);
     output.uv            = input.uv;
-    // On the surface, it follows it: the matrix of the positions, not the one of the normals.
-    output.tangent       = float4(mul((float3x3)latticeWorld, input.tangent.xyz), input.tangent.w);
+    // On the surface, it follows it: the matrix of the positions, not the one of the normals. A mirror
+    // turns the image over.
+    output.tangent       = float4(mul((float3x3)latticeWorld, input.tangent.xyz), input.tangent.w * latticeSide);
     output.position      = clipPosition;
     return output;
 }

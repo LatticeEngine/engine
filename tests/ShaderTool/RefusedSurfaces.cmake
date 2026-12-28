@@ -49,10 +49,11 @@ run(LastSlots "" "${values} Texture2D t : register(t7); SamplerState s : registe
 
 # The slots of the engine.
 set(kept "kept for the engine")
-# b0 and b2 are read by every surface, for the lighting: the compiler sees the conflict before the tool.
+# b0 to b2 are read by every surface, for the lighting and the side that is seen: the compiler sees the conflict before the tool.
 run(Constants0 "resource Mine at register 0 overlaps with resource LatticeFrame" "cbuffer Mine : register(b0) { float3 v; }; ${surface} r.baseColor = v; ${end}")
+run(Constants1 "resource Mine at register 1 overlaps with resource LatticeObject" "cbuffer Mine : register(b1) { float3 v; }; ${surface} r.baseColor = v; ${end}")
 run(Constants2 "resource Mine at register 2 overlaps with resource LatticeLocalLights" "cbuffer Mine : register(b2) { float3 v; }; ${surface} r.baseColor = v; ${end}")
-foreach(slot 1 4 7)
+foreach(slot 4 7)
     run(Constants${slot} "Mine uses b${slot}, ${kept}" "cbuffer Mine : register(b${slot}) { float3 v; }; ${surface} r.baseColor = v; ${end}")
 endforeach()
 run(Texture20 "t uses t20, ${kept}" "Texture2D t : register(t20); ${sampler} ${surface} r.baseColor = t.Sample(s, input.uv).rgb; ${end}")

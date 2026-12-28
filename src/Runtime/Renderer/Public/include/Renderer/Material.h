@@ -12,6 +12,7 @@
 
 #include "Math/Vector.h"
 #include "RHI/Handle.h"
+#include "RHI/Pipeline.h"
 #include "RHI/Shader.h"
 
 namespace lattice::rhi {
@@ -26,6 +27,9 @@ namespace lattice::renderer {
 	struct MaterialDesc {
 		std::string_view surface{ "Standard" };	///< "Crate" for Crate.surface.hlsl, compiled by lattice_add_surfaces
 		std::string_view name;					///< shown in the log; optional
+		/// Draws the triangles from both sides: for what has no thickness, such as a leaf or a flag. From
+		/// behind, the normal is turned over. Otherwise, only their front is drawn, which is faster.
+		bool twoSided{ false };
 	};
 
 	/// The look of a surface. Made by Renderer::createMaterial, which owns it; many objects can share it.
@@ -39,12 +43,14 @@ namespace lattice::renderer {
 	public:
 		/// For the Renderer: every value is 0, every texture and sampler the default one of surface,
 		/// which must outlive the material.
-		Material(const Surface& surface, std::string name);
+		Material(const Surface& surface, std::string name, bool twoSided = false);
 
 		/// Its own name, given by MaterialDesc::name.
 		[[nodiscard]] const std::string& name() const noexcept { return _name; }
 		/// The name of its surface.
 		[[nodiscard]] const std::string& surfaceName() const noexcept;
+		/// MaterialDesc::twoSided: it cannot change.
+		[[nodiscard]] bool isTwoSided() const noexcept { return _twoSided; }
 
 		/// @name Values, textures and samplers
 		/// @{
@@ -70,10 +76,13 @@ namespace lattice::renderer {
 		/// @name Drawing
 		/// @{
 
-		/// The pipeline of its surface, the same for all its materials.
-		[[nodiscard]] rhi::PipelineHandle pipeline() const noexcept;
+		/// The side of the triangles that is not drawn. isMirrored is for an object with a negative scale, whose
+		/// triangles are turned over.
+		[[nodiscard]] rhi::CullMode cullMode(bool isMirrored = false) const noexcept;
+		/// The pipeline of its surface that hides this side, shared by its materials.
+		[[nodiscard]] rhi::PipelineHandle pipeline(bool isMirrored = false) const noexcept;
 		/// Sets the values, the textures and the samplers for the following draws of commandList, whose
-		/// pipeline must be pipeline(). The values are copied: they can change right after.
+		/// pipeline must be one of pipeline(). The values are copied: they can change right after.
 		void bind(rhi::CommandList& commandList) const;
 		/// The same, with mipBias added to the one of its samplers: for a scene drawn smaller than the window
 		/// (ADR-0023, section 7). Other samplers of device are used; the ones of the material do not change.
@@ -89,6 +98,7 @@ namespace lattice::renderer {
 
 		const Surface* _surface;
 		std::string _name;
+		bool _twoSided;
 		std::vector<std::byte> _values;
 		std::vector<rhi::TextureHandle> _textures;	// one per Surface::textures, never null
 		std::vector<rhi::SamplerHandle> _samplers;	// one per Surface::samplers, never null

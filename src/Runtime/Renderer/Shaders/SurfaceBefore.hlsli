@@ -55,6 +55,8 @@ cbuffer LatticeObject : register(b1)
     float4x4 latticeWorld;
     float4x4 latticeNormalMatrix;   // turns normals: the inverse transpose of latticeWorld, up to a factor
     float4x4 latticePreviousWorld;  // the one of the previous image
+    float    latticeSide;           // -1 for a mirror, which turns the triangles over; 1 for the others
+    float3   latticeObjectPadding;
 };
 
 // Where a vertex is, in the world and on the screen. The objects are drawn twice, first for their depth,
@@ -104,10 +106,11 @@ struct LatticeInterpolants
 struct SurfaceInput
 {
     float3 worldPosition;   // in metres
-    float3 normal;          // of the mesh, in the world, of length 1
+    float3 normal;          // of the mesh, in the world, of length 1, on the side that is seen
     float2 uv;              // where in the image: (0, 0) is its top left corner
     float4 tangent;         // of the mesh, in the world, of any length: xyz is the right of the image, w the side of
                             // its top, 1 or -1 (ADR-0026, section 4). All 0 if the mesh has none
+    float  side;            // 1 when the triangle is seen from the front, -1 from behind, for a two-sided material
 };
 
 // What a surface describes: the material at this point, not its lighting.
@@ -143,6 +146,7 @@ Surface defaultSurface(SurfaceInput input)
 // the top, as for glTF, Blender and Unity; the green of a map made for Unreal or DirectX is upside down.
 // Its blue is not read: a normal has a length of 1, so the two others give it. A map of two channels
 // (BC5) is then enough (ADR-0026, section 5).
+// Seen from behind, a bump is a hollow: the whole normal is turned over (ADR-0026, section 7).
 // Without a map, the default texture is white, which is not a normal: the one of the mesh is kept.
 //
 // The directions of the image come from the tangent of the mesh, the ones the map was made with
@@ -159,20 +163,21 @@ float3 normalFromMap(SurfaceInput input, float3 texel)
     if (all(texel.xy > 0.999))
         return input.normal;
 
+    const float3 front = input.normal * input.side;     // of the side the map was made for
     float3 right;
     float3 top;
     if (any(input.tangent.xyz != 0.0))
     {
         // Between two vertices, it is no longer exactly on the surface.
-        right = normalize(input.tangent.xyz - input.normal * dot(input.normal, input.tangent.xyz));
-        top = cross(input.normal, right) * input.tangent.w;
+        right = normalize(input.tangent.xyz - front * dot(front, input.tangent.xyz));
+        top = cross(front, right) * input.tangent.w;
     }
     else
     {
         // The directions in which u and v grow the fastest along the surface. The sign makes them right
         // for a mirrored image as well.
-        const float3 acrossY = cross(positionY, input.normal);
-        const float3 acrossX = cross(input.normal, positionX);
+        const float3 acrossY = cross(positionY, front);
+        const float3 acrossX = cross(front, positionX);
         const float side = dot(positionX, acrossY) < 0.0 ? -1.0 : 1.0;
         const float3 alongU = (acrossY * uvX.x + acrossX * uvY.x) * side;
         const float3 alongV = (acrossY * uvX.y + acrossX * uvY.y) * side;
@@ -189,7 +194,7 @@ float3 normalFromMap(SurfaceInput input, float3 texel)
     // From [0, 1] to [-1, 1], with 128 out of 255 as an exact 0: a flat map then changes nothing.
     const float2 leaning = texel.xy * (255.0 / 127.0) - 128.0 / 127.0;
     const float straight = sqrt(saturate(1.0 - dot(leaning, leaning)));
-    return normalize(right * leaning.x + top * leaning.y + input.normal * straight);
+    return normalize(right * leaning.x + top * leaning.y + front * straight) * input.side;
 }
 
 #endif
