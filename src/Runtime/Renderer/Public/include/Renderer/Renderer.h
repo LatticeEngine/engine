@@ -159,8 +159,13 @@ namespace lattice::renderer {
 		/// lattice_add_surfaces.
 		[[nodiscard]] MaterialHandle createMaterial(const MaterialDesc& desc);
 		/// A material of the Standard surface with usable values: baseColor white, metallic 0,
-		/// roughness 0.5, emissive black. Its textures are baseColorMap, loaded as a colour, and normalMap,
-		/// loaded as linear data, whose green goes up (glTF, Blender, Unity).
+		/// roughness 0.5, emissive black. Its textures, each multiplied by the values it goes with:
+		/// - baseColorMap, loaded as a colour;
+		/// - normalMap, loaded as linear data, whose green goes up (glTF, Blender, Unity);
+		/// - ormMap, loaded as linear data: occlusion in red, roughness in green, metallic in blue (glTF, Unreal);
+		/// - emissiveMap, loaded as a colour.
+		///
+		/// A value of 0 hides its image: set metallic to 1 with an ormMap, and emissive with an emissiveMap.
 		[[nodiscard]] MaterialHandle createStandardMaterial(std::string_view name = {});
 		/// Destroys a material, not the textures given to it. Its surface stays loaded. A null handle is
 		/// ignored; a stale one logs an error.

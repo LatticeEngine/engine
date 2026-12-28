@@ -337,7 +337,7 @@ namespace {
 			renderer->material(material)->set("roughness", look.roughness);
 		}
 
-		// A normal map of one pixel, everywhere the same.
+		// An image of one pixel, everywhere the same, of linear data.
 		TextureHandle flatImage(std::uint8_t red, std::uint8_t green, std::uint8_t blue)
 		{
 			const std::array<std::uint8_t, 4> pixel{ red, green, blue, 255 };
@@ -1018,6 +1018,46 @@ TEST_F(D3D12Lighting, TheBlueOfANormalMapIsNotNeeded)
 	renderer->material(wall)->setTexture("normalMap", flatImage(192, 160, 0));
 	render();
 	EXPECT_EQ(image.pixels, with.pixels);
+}
+
+// --- The other images ---
+
+TEST_F(D3D12Lighting, TheOrmMapMultipliesRoughnessAndMetal)
+{
+	makeCamera();
+	const Vec3 baseColor(0.8f, 0.5f, 0.3f);
+	const MaterialHandle wall = makeWall({ baseColor, 0.5f, 0.75f });
+	const Vec3 direction(-0.3f, -0.4f, 1.0f);
+	makeLight(direction, 5.0f);
+	renderer->material(wall)->setTexture("ormMap", flatImage(0, 204, 102));	// 0.8 and 0.4
+	update();
+	render();
+	// The occlusion only hides the ambient light: 0 leaves the one of the sun.
+	expectNormal({ baseColor, 0.5f * 0.4f, 0.75f * 0.8f }, Vec3(0.0f, 0.0f, -1.0f), -direction.normalisedCopy(), 5.0f);
+}
+
+TEST_F(D3D12Lighting, TheRedOfTheOrmMapHidesTheAmbientLight)
+{
+	makeCamera();
+	const MaterialHandle wall = makeWall({ Vec3(0.5f, 1.0f, 0.25f), 0.0f, 0.5f });
+	renderer->setAmbientLight({ kWhite, kWhite });
+	renderer->material(wall)->setTexture("ormMap", flatImage(51, 255, 255));	// 0.2
+	update();
+	render();
+	expectNear(middle(), Vec3(0.5f, 1.0f, 0.25f) * (0.2f / kPi), 0.0005f);
+}
+
+TEST_F(D3D12Lighting, TheEmissiveMapMultipliesTheLightGivenOut)
+{
+	makeCamera();
+	const MaterialHandle wall = makeWall({ kBlack, 0.0f, 0.5f });
+	renderer->material(wall)->setTexture("emissiveMap", flatImage(255, 51, 0));
+	update();
+	render();
+	expectNear(middle(), kBlack);	// the material gives out no light
+	renderer->material(wall)->set("emissive", Vec3(2.0f, 5.0f, 3.0f));
+	render();
+	expectNear(middle(), Vec3(2.0f, 1.0f, 0.0f), 0.002f);
 }
 
 // --- Interpolation ---
