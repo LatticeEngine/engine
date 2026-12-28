@@ -12,6 +12,7 @@ set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
 add_executable(lattice_tests
+    Asset/AssetManagerTests.cpp
     Asset/MotifFileTests.cpp
     AssetTool/GltfReaderTests.cpp
     AssetTool/ModelConverterTests.cpp

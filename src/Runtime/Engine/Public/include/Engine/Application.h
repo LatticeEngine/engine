@@ -6,6 +6,7 @@
 
 #include <memory>
 
+#include "Asset/AssetManager.h"
 #include "Math/Vector.h"
 #include "Platform/Event.h"
 #include "Platform/Input.h"
@@ -48,7 +49,7 @@ namespace lattice::engine {
 		/// Creates the window, then the device, the swap chain of the window, the depth buffer, the
 		/// command list of the frames and the renderer, a system of the scene. If one fails, an error is logged and run() returns 1.
 		explicit Application(const ApplicationDesc& desc);
-		/// Waits for the GPU, then destroys the scene, the renderer, the command list, the swap chain,
+		/// Waits for the GPU, then destroys the scene, the assets, the renderer, the command list, the swap chain,
 		/// the device and the window, in this order.
 		virtual ~Application();
 
@@ -75,6 +76,9 @@ namespace lattice::engine {
 		/// Draws the scene: makes the meshes and the materials its MeshRenderers use. Only valid when
 		/// run() can start (see run()).
 		[[nodiscard]] renderer::Renderer& renderer() noexcept;
+		/// Loads the models of assets/, next to the executable (ADR-0026). Only valid when run() can start
+		/// (see run()).
+		[[nodiscard]] asset::AssetManager& assets() noexcept;
 		/// The GPU, to create resources. Only valid when run() can start (see run()).
 		[[nodiscard]] rhi::Device& device() noexcept;
 		/// The command list of the frame. Open during onRender(): the back buffer and the depth
@@ -112,7 +116,7 @@ namespace lattice::engine {
 		void renderFrame();
 
 		ApplicationDesc _desc;
-		// Destroyed in reverse: the scene, the renderer its components use, the list, the swap chain, the device, then the window they use.
+		// Destroyed in reverse: the scene, the assets it shows, the renderer its components use, the list, the swap chain, the device, then the window they use.
 		std::unique_ptr<platform::Window> _window;
 		std::unique_ptr<rhi::Device> _device;
 		std::unique_ptr<rhi::SwapChain> _swapChain;
@@ -121,6 +125,7 @@ namespace lattice::engine {
 		rhi::TextureHandle _depthBuffer;
 		std::unique_ptr<rhi::CommandList> _commandList;
 		std::unique_ptr<renderer::Renderer> _renderer;	// before _scene, which must go first
+		std::unique_ptr<asset::AssetManager> _assets;	// the same
 		platform::Input _input;
 		core::Time _time;
 		core::Clock _clock;

@@ -50,6 +50,7 @@ namespace lattice::engine {
 		// Before onStartup, for the components the game adds there.
 		_renderer = std::make_unique<renderer::Renderer>(*_device, renderer::RendererDesc{ _swapChain->format(), depthFormat() });
 		_scene.addSystem(*_renderer);
+		_assets = std::make_unique<asset::AssetManager>(*_renderer, platform::executableDirectory() / "assets");
 	}
 
 	Application::~Application()
@@ -61,7 +62,7 @@ namespace lattice::engine {
 
 	int Application::run()
 	{
-		// The renderer is created last: if it exists, everything before it does.
+		// The renderer is created after them: if it exists, everything before it does.
 		if (!_renderer)
 			return 1;
 
@@ -106,6 +107,11 @@ namespace lattice::engine {
 	renderer::Renderer& Application::renderer() noexcept
 	{
 		return *_renderer;
+	}
+
+	asset::AssetManager& Application::assets() noexcept
+	{
+		return *_assets;
 	}
 
 	[[nodiscard]] rhi::Device& Application::device() noexcept
@@ -199,7 +205,11 @@ namespace lattice::engine {
 		if (!_window->isMinimized() && !_depthBuffer.isNull())
 			renderFrame();
 
-		// 6. Frame limiter: sleep the rest of the frame, so that an empty window does not use a
+		// 6. The models that nothing shows any more. After the updates: one that was destroyed then asked for
+		//    again in this frame stays.
+		_assets->collectUnused();
+
+		// 7. Frame limiter: sleep the rest of the frame, so that an empty window does not use a
 		//    whole core. Coarse (Windows' sleep is about 1 ms): the swap chain's vsync will pace
 		//    the loop properly later.
 		if (_desc.targetFrameRate > 0) {

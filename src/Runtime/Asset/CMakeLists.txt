@@ -2,10 +2,15 @@
 # section 8).
 lattice_add_module(Asset
     SOURCES
+        Private/source/Asset/AssetManager.cpp
+        Private/source/Asset/Motif.cpp
         Private/source/Asset/MotifFile.cpp
     HEADERS
+        Public/include/Asset/AssetManager.h
+        Public/include/Asset/Motif.h
         Public/include/Asset/MotifFile.h
     PUBLIC_DEPS
         Lattice::Core
         Lattice::Renderer
+        Lattice::Scene
 )
