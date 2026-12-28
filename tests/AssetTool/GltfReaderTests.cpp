@@ -343,7 +343,7 @@ TEST_F(GltfReader, SaysWhatItIgnoresInTheMaterials)
 	write("Square.bin", squareData());
 	write("Wood.png", png());
 	const std::optional<SourceModel> model = read(withMaterials(2, R"("materials": [
-			{ "alphaMode": "MASK", "doubleSided": true, "normalTexture": { "index": 0, "texCoord": 1, "extensions": { "KHR_texture_transform": { "scale": [2, 2] } } } },
+			{ "alphaMode": "BLEND", "alphaCutoff": 0.2, "doubleSided": true, "normalTexture": { "index": 0, "texCoord": 1, "extensions": { "KHR_texture_transform": { "scale": [2, 2] } } } },
 			{ "normalTexture": { "index": 1 }, "extensions": { "KHR_materials_pbrSpecularGlossiness": { "glossinessFactor": 0.5 } } }],
 		"textures": [{ "source": 0 }, { "extensions": { "EXT_texture_webp": { "source": 0 } } }], "images": [{ "uri": "Wood.png" }])"));
 	ASSERT_TRUE(model.has_value()) << report.error;
@@ -352,7 +352,22 @@ TEST_F(GltfReader, SaysWhatItIgnoresInTheMaterials)
 	EXPECT_FALSE(model->materials[1].twoSided);
 	EXPECT_EQ(report.warnings, (std::vector<std::string>{ "its second set of texture coordinates is ignored", "the moves and the scales of its images are ignored",
 		"its images that are neither PNG nor JPEG are ignored", "its materials made of specular and glossiness are ignored",
-		"the holes and the transparency of its materials are ignored" }));
+		"its transparent materials are solid where their alpha is 0.5 or more, and have holes elsewhere" }));
+	EXPECT_TRUE(model->materials[0].masked);
+	EXPECT_EQ(model->materials[0].alphaCutoff, 0.5f);	// the other one is for MASK only
+}
+
+TEST_F(GltfReader, ReadsTheHolesOfTheMaterials)
+{
+	write("Square.bin", squareData());
+	const std::optional<SourceModel> model = read(withMaterials(3, R"("materials": [{ "alphaMode": "MASK", "alphaCutoff": 0.25 }, { "alphaMode": "MASK" }, {}])"));
+	ASSERT_TRUE(model.has_value()) << report.error;
+	EXPECT_TRUE(model->materials.at(0).masked);
+	EXPECT_EQ(model->materials[0].alphaCutoff, 0.25f);
+	EXPECT_TRUE(model->materials.at(1).masked);
+	EXPECT_EQ(model->materials[1].alphaCutoff, 0.5f);
+	EXPECT_FALSE(model->materials.at(2).masked);
+	EXPECT_TRUE(report.warnings.empty());
 }
 
 TEST_F(GltfReader, SaysWhatItIgnores)

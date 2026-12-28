@@ -166,7 +166,8 @@ namespace lattice::renderer {
 		/// - ormMap, loaded as linear data: occlusion in red, roughness in green, metallic in blue (glTF, Unreal);
 		/// - emissiveMap, loaded as a colour.
 		///
-		/// A value of 0 hides its image: set metallic to 1 with an ormMap, and emissive with an emissiveMap.
+		/// A value of 0 hides its image: set metallic to 1 with an ormMap, and emissive with an emissiveMap. The alpha of a
+		/// masked one is that of baseColorMap, times that of baseColor.
 		[[nodiscard]] MaterialHandle createStandardMaterial(std::string_view name = {});
 		/// The same with the other settings of desc, whose surface must stay Standard.
 		[[nodiscard]] MaterialHandle createStandardMaterial(const MaterialDesc& desc);
@@ -339,7 +340,7 @@ namespace lattice::renderer {
 		bool updateShadows(rhi::CommandList& commandList, FrameConstants& frame, float alpha, bool isTemporal);
 		// The objects of the frame, into the target that is set: first their depth and their motion, then their
 		// colours where the depth is the same.
-		void drawMotion(rhi::CommandList& commandList);
+		void drawMotion(rhi::CommandList& commandList, float mipBias);
 		void drawColors(rhi::CommandList& commandList, float mipBias);
 		// Blends the scene with the history, into the other history texture, which becomes the current one. The
 		// images of the scene are in the ShaderRead state.
@@ -348,7 +349,8 @@ namespace lattice::renderer {
 		// An object of the frame, and what it is sorted by.
 		struct Draw {
 			rhi::PipelineHandle pipeline;
-			rhi::CullMode cullMode;	// the one of pipeline
+			rhi::PipelineHandle motionPipeline;
+			bool isMasked;
 			std::uint32_t material;
 			float distance;		// from the camera to the centre of its box, squared
 			MeshRenderer* object;
@@ -373,8 +375,12 @@ namespace lattice::renderer {
 
 		// Draws the indices of mesh. bound is the vertex buffer that is set: it only changes with the block.
 		static void drawMesh(rhi::CommandList& commandList, const Mesh& mesh, rhi::BufferHandle& bound);
-		// The surface called name, loaded if it is not yet; nullptr if it cannot be.
-		const Surface* surface(std::string_view name);
+		// The surface called name, for its masked materials or for the others, loaded if it is not yet; nullptr if it
+		// cannot be.
+		const Surface* surface(std::string_view name, bool isMasked);
+		// Gives a surface what its masked materials need, besides what the others have. false on failure, which is logged.
+		bool addMask(Surface& surface);
+		void destroyPipelines(const Surface& surface);
 		// What every surface needs: the vertex shader, the default texture and sampler. Once.
 		bool createSurfaceResources();
 		// _skySampler, once. false if it failed.
@@ -392,7 +398,7 @@ namespace lattice::renderer {
 		rhi::TextureHandle _noSkyCube;		// the same without a sky
 		rhi::SamplerHandle _defaultSampler;
 		rhi::SamplerHandle _skySampler;		// linear and clamped
-		std::vector<std::unique_ptr<Surface>> _surfaces;	// a few: searched by name. Before _materials, which point to them
+		std::vector<std::unique_ptr<Surface>> _surfaces;	// a few: searched by name, each one masked or not. Before _materials, which point to them
 		rhi::Pool<MaterialTag, std::unique_ptr<Material>> _materials;	// unique_ptr: a Material never moves
 
 		std::vector<Camera*> _cameras;		// enabled, in the order they were

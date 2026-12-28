@@ -5,6 +5,7 @@
 /// section 6).
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <string>
 #include <string_view>
@@ -30,6 +31,9 @@ namespace lattice::renderer {
 		/// Draws the triangles from both sides: for what has no thickness, such as a leaf or a flag. From
 		/// behind, the normal is turned over. Otherwise, only their front is drawn, which is faster.
 		bool twoSided{ false };
+		/// Cuts holes where the alpha of the surface is below Material::setAlphaCutoff: for leaves or a fence. On the
+		/// screen and in the shadows. Slower than without: only for what has holes.
+		bool masked{ false };
 	};
 
 	/// The look of a surface. Made by Renderer::createMaterial, which owns it; many objects can share it.
@@ -38,7 +42,10 @@ namespace lattice::renderer {
 	/// logs an error in category Renderer with the names that exist, and changes nothing. The compiler
 	/// removes a texture the shader never uses, or a whole cbuffer: their names then no longer exist.
 	///
-	/// A change is seen at the next frame drawn, on every object that uses the material.
+	/// What only the alpha of a surface reads exists for its masked materials alone (MaterialDesc::masked).
+	///
+	/// A change is seen at the next frame drawn, on every object that uses the material. A change of a masked one also
+	/// draws the shadows of these objects again: one at each frame has a cost.
 	class Material {
 	public:
 		/// For the Renderer: every value is 0, every texture and sampler the default one of surface,
@@ -51,6 +58,8 @@ namespace lattice::renderer {
 		[[nodiscard]] const std::string& surfaceName() const noexcept;
 		/// MaterialDesc::twoSided: it cannot change.
 		[[nodiscard]] bool isTwoSided() const noexcept { return _twoSided; }
+		/// MaterialDesc::masked: it cannot change.
+		[[nodiscard]] bool isMasked() const noexcept;
 
 		/// @name Values, textures and samplers
 		/// @{
@@ -71,6 +80,10 @@ namespace lattice::renderer {
 		/// anisotropy of 8.
 		void setSampler(std::string_view name, rhi::SamplerHandle sampler);
 
+		/// The alpha below which there is a hole, 0.5 by default. Does nothing if the material is not masked.
+		void setAlphaCutoff(float cutoff) noexcept;
+		[[nodiscard]] float alphaCutoff() const noexcept { return _alphaCutoff; }
+
 		/// @}
 
 		/// @name Drawing
@@ -81,8 +94,14 @@ namespace lattice::renderer {
 		[[nodiscard]] rhi::CullMode cullMode(bool isMirrored = false) const noexcept;
 		/// The pipeline of its surface that hides this side, shared by its materials.
 		[[nodiscard]] rhi::PipelineHandle pipeline(bool isMirrored = false) const noexcept;
+		/// The one that draws its depth and its motion, with its holes. Null if it is not masked.
+		[[nodiscard]] rhi::PipelineHandle motionPipeline(bool isMirrored = false) const noexcept;
+		/// The one that draws it into the shadow maps, with its holes. Null if it is not masked.
+		[[nodiscard]] rhi::PipelineHandle shadowPipeline() const noexcept;
+		/// Another number after each change.
+		[[nodiscard]] std::uint64_t version() const noexcept { return _version; }
 		/// Sets the values, the textures and the samplers for the following draws of commandList, whose
-		/// pipeline must be one of pipeline(). The values are copied: they can change right after.
+		/// pipeline must be one of those above. The values are copied: they can change right after.
 		void bind(rhi::CommandList& commandList) const;
 		/// The same, with mipBias added to the one of its samplers: for a scene drawn smaller than the window
 		/// (ADR-0023, section 7). Other samplers of device are used; the ones of the material do not change.
@@ -99,6 +118,8 @@ namespace lattice::renderer {
 		const Surface* _surface;
 		std::string _name;
 		bool _twoSided;
+		float _alphaCutoff{ 0.5f };
+		std::uint64_t _version{ 0 };
 		std::vector<std::byte> _values;
 		std::vector<rhi::TextureHandle> _textures;	// one per Surface::textures, never null
 		std::vector<rhi::SamplerHandle> _samplers;	// one per Surface::samplers, never null

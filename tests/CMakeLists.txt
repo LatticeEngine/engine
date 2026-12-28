@@ -170,6 +170,7 @@ lattice_add_shaders(lattice_tests FILES
 
 # The surfaces of the material tests, and the ones of the engine (ADR-0021).
 lattice_add_surfaces(lattice_tests FILES
+    Surfaces/Holes.surface.hlsl
     Surfaces/Values.surface.hlsl
     Surfaces/Normals.surface.hlsl
     Surfaces/Tangents.surface.hlsl

@@ -53,6 +53,8 @@ namespace lattice::assettool {
 		float normalScale{ 1.0f };			///< how steep the relief of normalMap is
 		float occlusionStrength{ 1.0f };	///< 0: occlusionMap does nothing, 1: all it says
 		bool twoSided{ false };				///< its triangles are seen from behind too
+		bool masked{ false };				///< there are holes where the alpha of the colour is below alphaCutoff
+		float alphaCutoff{ 0.5f };
 	};
 
 	struct SourceNode {

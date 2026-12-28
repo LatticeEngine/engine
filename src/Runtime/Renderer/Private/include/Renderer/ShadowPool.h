@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <string_view>
 #include <vector>
 
 #include "RHI/Handle.h"
@@ -15,17 +16,26 @@
 namespace lattice::rhi {
 	class CommandList;
 	class Device;
+	struct ShaderBytecode;
 }
 
 namespace lattice::renderer {
+	class Material;
 	class ShadowPages;
+	struct FrameConstants;
 
-	/// The objects whose meshes are in the same buffers: one indirect draw.
+	/// The objects whose meshes are in the same buffers, and that have the same holes: one indirect draw.
 	struct ShadowBlock {
 		rhi::BufferHandle vertices;
 		rhi::BufferHandle indices;
 		std::uint32_t objectCount{ 0 };
+		const Material* mask{ nullptr };	///< their material if it is masked: one draw has one set of textures. nullptr for all the others
 	};
+
+	/// The pipeline that draws objects into the pool, or a null handle; the reason is in the log.
+	/// @param vertex LatticeShadow, or LatticeShadowMask with a pixel shader.
+	/// @param pixel The one of a masked surface; nullptr: only the depth, without holes.
+	[[nodiscard]] rhi::PipelineHandle createShadowPipeline(rhi::Device& device, const rhi::ShaderBytecode& vertex, const rhi::ShaderBytecode* pixel, std::string_view name);
 
 	/// Owns the pool: a depth texture made of pages of 128 x 128 texels. The GPU chooses which objects go into which
 	/// pages, then draws them all.
@@ -52,11 +62,12 @@ namespace lattice::renderer {
 		[[nodiscard]] bool hasLostPages();
 
 		/// Draws objects into the pages that pages asks to draw, cleared before, after ShadowPages::update. The others do not
-		/// change. The pool is then in the ShaderRead state. Changes the render target, the viewport, the scissor, the pipelines, and the slots b0,
-		/// t0 to t2 and u0 to u2.
+		/// change. The pool is then in the ShaderRead state. Changes the render target, the viewport, the scissor, the pipelines, and the slots b0
+		/// to b2, t0 to t2, u0 to u2 and those of the materials.
+		/// @param frame What a masked surface could read.
 		/// @param objects firstDraw and maxDraws are filled here.
 		/// @param blocks Those of the objects: ShadowObjectConstants::block is a place in it.
-		void draw(rhi::CommandList& commandList, const ShadowPages& pages, std::span<ShadowObjectConstants> objects, std::span<const ShadowBlock> blocks);
+		void draw(rhi::CommandList& commandList, const ShadowPages& pages, const FrameConstants& frame, std::span<ShadowObjectConstants> objects, std::span<const ShadowBlock> blocks);
 		/// Puts everything back as it was before draw(), which the same list can then call again.
 		void finish(rhi::CommandList& commandList);
 

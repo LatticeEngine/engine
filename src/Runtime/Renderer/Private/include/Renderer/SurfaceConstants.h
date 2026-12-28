@@ -73,7 +73,8 @@ namespace lattice::renderer {
 		math::Mat4 normalMatrix;	///< the inverse transpose of world, up to a factor, for the normals
 		math::Mat4 previousWorld;	///< world in the previous image
 		float side{ 1.0f };			///< -1 for a mirror, which turns the triangles over
-		float padding[3]{};
+		float alphaCutoff{ 0.0f };	///< Material::alphaCutoff, read for a masked material only
+		float padding[2]{};
 	};
 
 	/// LatticeLocalLight: a point light, or a spot.

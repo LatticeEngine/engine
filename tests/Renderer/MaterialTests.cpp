@@ -143,6 +143,57 @@ TEST_F(RendererMaterial, ThePipelineHidesTheRightSide)
 	EXPECT_EQ(leaf.pipeline(), surface.pipelines[static_cast<std::size_t>(CullMode::None)]);
 }
 
+TEST_F(RendererMaterial, AMaskAddsWhatOnlyTheAlphaReads)
+{
+	// The shader of the mask reads the same cbuffer, the same sampler, and one more texture.
+	Surface masked = surface;
+	masked.isMasked = true;
+	readBindings(masked, {
+		ShaderBinding{ ShaderBindingKind::ConstantBuffer, 3, 48, "Material", surface.values },
+		ShaderBinding{ ShaderBindingKind::Texture, 2, 0, "colorMap", {} },
+		ShaderBinding{ ShaderBindingKind::Texture, 5, 0, "holesMap", {} },
+		ShaderBinding{ ShaderBindingKind::Sampler, 1, 0, "smooth", {} },
+	});
+	EXPECT_EQ(masked.values.size(), 4u);
+	EXPECT_EQ(masked.samplers.size(), 1u);
+	ASSERT_EQ(masked.textures.size(), 2u);
+	EXPECT_EQ(masked.textures[1].name, "holesMap");
+	EXPECT_EQ(masked.textures[1].slot, 5u);
+
+	for (std::uint32_t i = 0; i < 3; ++i)
+		masked.motionPipelines[i] = { i, 1 };
+	masked.shadowPipeline = { 7, 1 };
+	const Material leaf(masked, "Leaf");
+	EXPECT_TRUE(leaf.isMasked());
+	EXPECT_EQ(leaf.motionPipeline(true), masked.motionPipelines[static_cast<std::size_t>(lattice::rhi::CullMode::Front)]);
+	EXPECT_EQ(leaf.shadowPipeline(), masked.shadowPipeline);
+	const Material wood(surface, "Wood");
+	EXPECT_FALSE(wood.isMasked());
+	EXPECT_TRUE(wood.motionPipeline().isNull());
+	EXPECT_TRUE(wood.shadowPipeline().isNull());
+}
+
+TEST_F(RendererMaterial, OnlyARealChangeGivesANewVersion)
+{
+	Material material(surface, "Wood");
+	std::uint64_t version = material.version();
+	const auto expectChange = [&](bool isExpected, const auto& change) {
+		change();
+		EXPECT_EQ(material.version() != version, isExpected);
+		version = material.version();
+	};
+	expectChange(true, [&] { material.set("one", 1.0f); });
+	expectChange(false, [&] { material.set("one", 1.0f); });
+	expectChange(true, [&] { material.setTexture("colorMap", { 3, 1 }); });
+	expectChange(false, [&] { material.setTexture("colorMap", { 3, 1 }); });
+	expectChange(true, [&] { material.setTexture("colorMap", {}); });
+	expectChange(true, [&] { material.setSampler("smooth", { 4, 1 }); });
+	expectChange(false, [&] { material.setSampler("smooth", { 4, 1 }); });
+	expectChange(true, [&] { material.setAlphaCutoff(0.25f); });
+	expectChange(false, [&] { material.setAlphaCutoff(0.25f); });
+	EXPECT_EQ(material.alphaCutoff(), 0.25f);
+}
+
 TEST_F(RendererMaterial, EachValueGoesToItsPlace)
 {
 	Material material(surface, "Wood");

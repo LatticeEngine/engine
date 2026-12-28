@@ -203,9 +203,10 @@ endfunction()
 # Compiles surface shaders into the shaders/ folder next to <target>'s executable (ADR-0021,
 # section 5), with the Standard surface and the shaders of the engine: a program that uses the
 # Renderer calls it once, even without a surface of its own. Crate.surface.hlsl gives
-# shaders/Crate.surface.ps.d3d12.shader.
+# shaders/Crate.surface.ps.d3d12.shader. Its masked materials use two more, which only find the holes
+# (ADR-0026, section 7): Crate.surface.mask.ps for the depth, Crate.surface.shadow.ps for the shadow maps.
 #
-# Each file is compiled between SurfaceBefore.hlsli and SurfaceAfter.hlsli. It is included, not
+# Each file is compiled between SurfaceBefore.hlsli and SurfaceAfter.hlsli, or SurfaceMask.hlsli. It is included, not
 # copied: an error names it, with the right line. The build also fails if it reads a slot of the
 # engine.
 function(lattice_add_surfaces target)
@@ -223,14 +224,16 @@ function(lattice_add_surfaces target)
     # of the shadows and those of the sky.
     set(outputs "")
     set(sources "${engineDir}/SurfaceBefore.hlsli" "${engineDir}/SurfaceAfter.hlsli"
+        "${engineDir}/SurfaceVertex.hlsli" "${engineDir}/SurfaceMask.hlsli" "${engineDir}/MaskInterpolants.hlsli" "${engineDir}/Motion.hlsli"
         "${engineDir}/Lighting.hlsli" "${engineDir}/ShadowMaps.hlsli" "${engineDir}/ShadowObjects.hlsli"
         "${engineDir}/ShadowGiving.hlsli" "${engineDir}/LatticeShadows.hlsli" "${engineDir}/Atmosphere.hlsli"
         "${engineDir}/Sky.hlsli" "${engineDir}/SkyLighting.hlsli" "${engineDir}/Reflections.hlsli"
         "${engineDir}/CubeFaces.hlsli" "${engineDir}/ScreenReflections.hlsli")
     foreach(stem IN ITEMS LatticeSurface.vs LatticeFullScreen.vs LatticeToneMapping.ps LatticeHistogram.cs
-            LatticeMotion.vs LatticeMotion.ps LatticeDepthCopy.ps LatticeTemporal.cs
+            LatticeMotion.vs LatticeMotion.ps LatticeMotionMask.vs LatticeDepthCopy.ps LatticeTemporal.cs
             LatticeShadowAsk.cs LatticeShadowKeep.cs LatticeShadowCoarsen.cs LatticeShadowForget.cs LatticeShadowClaim.cs LatticeShadowSort.cs
             LatticeShadowGive.cs LatticeShadowChoose.cs LatticeShadowClear.vs LatticeShadow.vs
+            LatticeShadowMask.vs
             LatticeAirTransmittance.cs LatticeAirScattered.cs LatticeSkyView.cs LatticeSky.ps LatticeSkyMotion.ps
             LatticeSkyCube.cs LatticeSkyBlur.cs LatticeSkyColors.cs LatticeReflectionTable.cs
             LatticeDepthCopyLevel.cs LatticeDepthReduce.cs LatticeImageHalf.cs LatticeImageBlur.cs)
@@ -258,16 +261,25 @@ function(lattice_add_surfaces target)
         list(APPEND names ${name})
 
         # Written only when it changes: running CMake again does not compile everything again.
-        set(wrapper "${binaryDir}/shaders.dir/${name}.surface.ps.hlsl")
-        file(CONFIGURE OUTPUT ${wrapper} CONTENT
+        foreach(variant IN ITEMS surface surface.mask surface.shadow)
+            set(define "")
+            set(after "SurfaceMask.hlsli")
+            if(variant STREQUAL "surface")
+                set(after "SurfaceAfter.hlsli")
+            elseif(variant STREQUAL "surface.shadow")
+                set(define "#define LATTICE_SHADOW\n")
+            endif()
+            set(wrapper "${binaryDir}/shaders.dir/${name}.${variant}.ps.hlsl")
+            file(CONFIGURE OUTPUT ${wrapper} CONTENT
 "// Written by lattice_add_surfaces: edit ${fileName}.
-#include \"SurfaceBefore.hlsli\"
+${define}#include \"SurfaceBefore.hlsli\"
 #include \"${source}\"
-#include \"SurfaceAfter.hlsli\"
+#include \"${after}\"
 " @ONLY)
-        _lattice_add_shader_command(${target} STEM ${name}.surface.ps STAGE ps
-            KIND surface COMPILED ${wrapper} SOURCE ${source} INCLUDE_DIRS ${engineDir} ${sourceDir} OUTPUT output)
-        list(APPEND outputs ${output})
+            _lattice_add_shader_command(${target} STEM ${name}.${variant}.ps STAGE ps
+                KIND surface COMPILED ${wrapper} SOURCE ${source} INCLUDE_DIRS ${engineDir} ${sourceDir} OUTPUT output)
+            list(APPEND outputs ${output})
+        endforeach()
         list(APPEND sources ${source})
     endforeach()
 

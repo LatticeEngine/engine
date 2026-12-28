@@ -202,8 +202,7 @@ namespace lattice::renderer {
 		// They would still call it when they are disabled.
 		LATTICE_ASSERT(_objects.empty() && _cameras.empty() && _lights.empty() && _skies.empty(), Renderer, "The scene must be destroyed before its Renderer");
 		for (const std::unique_ptr<Surface>& surface : _surfaces)
-			for (const rhi::PipelineHandle pipeline : surface->pipelines)
-				_device.destroy(pipeline);
+			destroyPipelines(*surface);
 		for (const rhi::PipelineHandle pipeline : _motionPipelines)
 			_device.destroy(pipeline);
 		_device.destroy(_toneMapping);
@@ -263,7 +262,7 @@ namespace lattice::renderer {
 
 	MaterialHandle Renderer::createMaterial(const MaterialDesc& desc)
 	{
-		const Surface* found = surface(desc.surface);
+		const Surface* found = surface(desc.surface, desc.masked);
 		if (found == nullptr) {
 			LATTICE_LOG_ERROR(Renderer, "Could not create material \"{}\": its surface {} could not be loaded", desc.name, desc.surface);
 			return {};
@@ -310,10 +309,10 @@ namespace lattice::renderer {
 		return found != nullptr ? found->get() : nullptr;
 	}
 
-	const Surface* Renderer::surface(std::string_view name)
+	const Surface* Renderer::surface(std::string_view name, bool isMasked)
 	{
 		for (const std::unique_ptr<Surface>& loaded : _surfaces)
-			if (loaded->name == name)
+			if (loaded->name == name && loaded->isMasked == isMasked)
 				return loaded.get();
 
 		if (!createSurfaceResources())
@@ -327,6 +326,7 @@ namespace lattice::renderer {
 
 		auto surface = std::make_unique<Surface>();
 		surface->name = name;
+		surface->isMasked = isMasked;
 		surface->defaultTexture = _whiteTexture;
 		surface->defaultSampler = _defaultSampler;
 		readBindings(*surface, pixelShader->bindings);
@@ -342,13 +342,51 @@ namespace lattice::renderer {
 		desc.depthWrite = false;
 		desc.depthCompare = rhi::DepthCompare::Equal;
 		desc.name = shaderName;
-		if (!createSidePipelines(_device, desc, surface->pipelines)) {
-			for (const rhi::PipelineHandle pipeline : surface->pipelines)
-				_device.destroy(pipeline);
+		if (!createSidePipelines(_device, desc, surface->pipelines) || (isMasked && !addMask(*surface))) {
+			destroyPipelines(*surface);
 			return nullptr;
 		}
 
 		return _surfaces.emplace_back(std::move(surface)).get();
+	}
+
+	bool Renderer::addMask(Surface& surface)
+	{
+		const auto load = [this](const std::string& name, rhi::ShaderStage stage) { return rhi::loadShader(_device.backend(), name, stage); };
+		const std::string motionName = surface.name + ".surface.mask";
+		const std::string shadowName = surface.name + ".surface.shadow";
+		const std::optional<rhi::ShaderBytecode> motionVertex = load("LatticeMotionMask", rhi::ShaderStage::Vertex);
+		const std::optional<rhi::ShaderBytecode> motionPixel = load(motionName, rhi::ShaderStage::Pixel);
+		const std::optional<rhi::ShaderBytecode> shadowVertex = load("LatticeShadowMask", rhi::ShaderStage::Vertex);
+		const std::optional<rhi::ShaderBytecode> shadowPixel = load(shadowName, rhi::ShaderStage::Pixel);
+		if (!motionVertex || !motionPixel || !shadowVertex || !shadowPixel)
+			return false;
+		// What only the alpha needs is missing in the shader of the colours.
+		readBindings(surface, motionPixel->bindings);
+		readBindings(surface, shadowPixel->bindings);
+
+		rhi::PipelineDesc desc;
+		desc.vertexShader = &*motionVertex;
+		desc.pixelShader = &*motionPixel;
+		desc.vertexAttributes = kVertexLayout;
+		desc.vertexStride = sizeof(Vertex);
+		desc.renderTargetFormat = kMotionFormat;
+		desc.depthFormat = kDepthFormat;
+		desc.name = motionName;
+		if (!createSidePipelines(_device, desc, surface.motionPipelines))
+			return false;
+		surface.shadowPipeline = createShadowPipeline(_device, *shadowVertex, &*shadowPixel, shadowName);
+		return !surface.shadowPipeline.isNull();
+	}
+
+	void Renderer::destroyPipelines(const Surface& surface)
+	{
+		// A null handle is ignored.
+		for (const rhi::PipelineHandle pipeline : surface.pipelines)
+			_device.destroy(pipeline);
+		for (const rhi::PipelineHandle pipeline : surface.motionPipelines)
+			_device.destroy(pipeline);
+		_device.destroy(surface.shadowPipeline);
 	}
 
 	bool Renderer::createSurfaceResources()
@@ -554,18 +592,19 @@ namespace lattice::renderer {
 			const math::Vec3 toObject = _tree.fatAABB(proxy).center() - eye;
 			object._draw = static_cast<std::uint32_t>(_draws.size());
 			const bool mirrored = isMirrored(transform->renderMatrix(alpha));
-			_draws.push_back({ used->pipeline(mirrored), used->cullMode(mirrored), object._material.index, toObject.squaredLength(), &object, object._draw });
+			const rhi::PipelineHandle motion = used->isMasked() ? used->motionPipeline(mirrored) : _motionPipelines[static_cast<std::size_t>(used->cullMode(mirrored))];
+			_draws.push_back({ used->pipeline(mirrored), motion, used->isMasked(), object._material.index, toObject.squaredLength(), &object, object._draw });
 			_objectLights.emplace_back();
 			return true;
 		});
 
 		assignLights();
 
-		// The changes that cost the most first; then from near to far, so that the depth test spares
+		// Those with holes last: they cost more, and what the others hide costs nothing. Then the changes that cost the most first; then from near to far, so that the depth test spares
 		// the pixels hidden behind. The proxy keeps the order the same from one frame to the next.
 		std::sort(_draws.begin(), _draws.end(), [](const Draw& a, const Draw& b) {
-			return std::tie(a.pipeline.index, a.material, a.distance, a.object->_proxy)
-				< std::tie(b.pipeline.index, b.material, b.distance, b.object->_proxy);
+			return std::tie(a.isMasked, a.pipeline.index, a.material, a.distance, a.object->_proxy)
+				< std::tie(b.isMasked, b.pipeline.index, b.material, b.distance, b.object->_proxy);
 		});
 	}
 
@@ -930,13 +969,15 @@ namespace lattice::renderer {
 			const Mesh* used = mesh(object->_mesh);
 			const scene::Transform* transform = node->transform();
 			// Without a material, the camera does not draw it either.
-			if (!object->_castsShadows || used == nullptr || transform == nullptr || material(object->_material) == nullptr)
+			const Material* look = material(object->_material);
+			if (!object->_castsShadows || used == nullptr || transform == nullptr || look == nullptr)
 				continue;
 
-			// One or two blocks in most games.
-			auto block = std::find_if(_casterBlocks.begin(), _casterBlocks.end(), [&](const ShadowBlock& known) { return known.vertices == used->vertices; });
+			// One or two blocks in most games, and as many again for each material with holes.
+			const Material* mask = look->isMasked() ? look : nullptr;
+			auto block = std::find_if(_casterBlocks.begin(), _casterBlocks.end(), [&](const ShadowBlock& known) { return known.vertices == used->vertices && known.mask == mask; });
 			if (block == _casterBlocks.end())
-				block = _casterBlocks.insert(block, { used->vertices, used->indices, 0 });
+				block = _casterBlocks.insert(block, { used->vertices, used->indices, 0, mask });
 			++block->objectCount;
 
 			ShadowObjectConstants& caster = _casters.emplace_back();
@@ -950,7 +991,10 @@ namespace lattice::renderer {
 			caster.firstIndex = used->firstIndex;
 			caster.baseVertex = static_cast<std::int32_t>(used->firstVertex);
 			caster.block = static_cast<std::uint32_t>(block - _casterBlocks.begin());
-			_shadowChanges->add(object, object->_mesh, caster);
+			if (mask != nullptr)
+				_shadowChanges->add(object, object->_mesh, caster, object->_material, mask->version());
+			else
+				_shadowChanges->add(object, object->_mesh, caster);
 		}
 	}
 
@@ -1000,7 +1044,7 @@ namespace lattice::renderer {
 		commandList.barrier(_sceneDepth, rhi::ResourceState::DepthWrite, rhi::ResourceState::ShaderRead);
 		_shadowPages->update(commandList, view);
 		commandList.barrier(_sceneDepth, rhi::ResourceState::ShaderRead, rhi::ResourceState::DepthWrite);
-		_shadowPool->draw(commandList, *_shadowPages, _casters, _casterBlocks);
+		_shadowPool->draw(commandList, *_shadowPages, frame, _casters, _casterBlocks);
 		_shadowTable = _shadowPages->table();
 		_shadowTexture = _shadowPool->texture();
 		const ShadowUsage usage = _shadowPages->usage();
@@ -1070,7 +1114,7 @@ namespace lattice::renderer {
 		setSceneArea();
 		if (!_draws.empty())
 			commandList.setConstants(kFrameSlot, frame);
-		drawMotion(commandList);
+		drawMotion(commandList, mipBiasFor(scale));
 		if (sky != nullptr)
 			drawSkyMotion(commandList, skyConstants);
 		commandList.barrier(_motionTexture, rhi::ResourceState::RenderTarget, rhi::ResourceState::ShaderRead);
@@ -1429,6 +1473,7 @@ namespace lattice::renderer {
 			object.world = drawn.node().transform()->renderMatrix(alpha);
 			object.normalMatrix = normalMatrix(object.world);
 			object.side = isMirrored(object.world) ? -1.0f : 1.0f;
+			object.alphaCutoff = material(drawn._material)->alphaCutoff();	// collectDraws checked that it exists
 			// Not in the previous image: it counts as still.
 			object.previousWorld = isNext && drawn._drawnFrame + 1 == _frameNumber ? drawn._drawnWorld : object.world;
 			drawn._drawnWorld = object.world;
@@ -1447,20 +1492,26 @@ namespace lattice::renderer {
 		commandList.drawIndexed(mesh.indexCount, mesh.firstIndex, static_cast<std::int32_t>(mesh.firstVertex));
 	}
 
-	void Renderer::drawMotion(rhi::CommandList& commandList)
+	void Renderer::drawMotion(rhi::CommandList& commandList, float mipBias)
 	{
 		if (_draws.empty())
 			return;
 		rhi::PipelineHandle pipeline;
+		MaterialHandle boundMaterial;
 		rhi::BufferHandle bound;
 		for (std::size_t i = 0; i < _draws.size(); ++i) {
-			const rhi::PipelineHandle needed = _motionPipelines[static_cast<std::size_t>(_draws[i].cullMode)];
-			if (needed != pipeline) {
-				pipeline = needed;
+			const Draw& draw = _draws[i];
+			if (draw.motionPipeline != pipeline) {
+				pipeline = draw.motionPipeline;
 				commandList.setPipeline(pipeline);
 			}
+			// Only the holes need the material: with the same precision as the colours, or they would not match.
+			if (draw.isMasked && draw.object->_material != boundMaterial) {
+				boundMaterial = draw.object->_material;
+				material(boundMaterial)->bind(commandList, _device, mipBias);
+			}
 			commandList.setConstants(kObjectSlot, _objectConstants[i]);
-			drawMesh(commandList, *mesh(_draws[i].object->_mesh), bound);
+			drawMesh(commandList, *mesh(draw.object->_mesh), bound);
 		}
 	}
 

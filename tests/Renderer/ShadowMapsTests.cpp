@@ -330,3 +330,24 @@ TEST(RendererShadowChanges, OnlyWhatIsDifferentIsListed)
 	EXPECT_EQ(frame({}, mesh), (Places{ 11.0f, 30.0f }));
 	EXPECT_EQ(frame({}, mesh), Places{});
 }
+
+TEST(RendererShadowChanges, OtherHolesAreAChange)
+{
+	const int object = 0;
+	const lattice::renderer::MaterialHandle leaf{ 1, 1 };
+	const lattice::renderer::MaterialHandle fence{ 2, 1 };
+	ShadowChanges changes;
+	const auto frame = [&](lattice::renderer::MaterialHandle mask, std::uint64_t version) {
+		changes.begin();
+		changes.add(&object, MeshHandle{ 1, 1 }, casterAt(Vec3(10.0f, 0.0f, 0.0f)), mask, version);
+		return changes.end().size();
+	};
+	EXPECT_EQ(frame({}, 0), 1u);	// it appears
+	EXPECT_EQ(frame({}, 0), 0u);
+	EXPECT_EQ(frame(leaf, 0), 2u);	// where it was, and where it is
+	EXPECT_EQ(frame(leaf, 0), 0u);
+	EXPECT_EQ(frame(leaf, 1), 2u);
+	EXPECT_EQ(frame(fence, 1), 2u);
+	EXPECT_EQ(frame(fence, 1), 0u);
+	EXPECT_EQ(frame({}, 0), 2u);
+}

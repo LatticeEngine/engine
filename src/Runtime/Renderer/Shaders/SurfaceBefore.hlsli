@@ -56,7 +56,8 @@ cbuffer LatticeObject : register(b1)
     float4x4 latticeNormalMatrix;   // turns normals: the inverse transpose of latticeWorld, up to a factor
     float4x4 latticePreviousWorld;  // the one of the previous image
     float    latticeSide;           // -1 for a mirror, which turns the triangles over; 1 for the others
-    float3   latticeObjectPadding;
+    float    latticeAlphaCutoff;    // of its material, if it is masked: below it, there is a hole
+    float2   latticeObjectPadding;
 };
 
 // Where a vertex is, in the world and on the screen. The objects are drawn twice, first for their depth,
@@ -113,6 +114,18 @@ struct SurfaceInput
     float  side;            // 1 when the triangle is seen from the front, -1 from behind, for a two-sided material
 };
 
+// From what the vertex shader gives.
+SurfaceInput latticeInput(LatticeInterpolants interpolants, bool isClockwise)
+{
+    SurfaceInput input;
+    input.worldPosition = interpolants.worldPosition;
+    input.side          = isClockwise == (latticeSide > 0.0) ? 1.0 : -1.0;
+    input.normal        = normalize(interpolants.normal) * input.side;  // shorter than 1 between two vertices
+    input.uv            = interpolants.uv;
+    input.tangent       = interpolants.tangent;
+    return input;
+}
+
 // What a surface describes: the material at this point, not its lighting.
 struct Surface
 {
@@ -122,6 +135,8 @@ struct Surface
     float3 normal;      // in the world, of length 1
     float3 emissive;    // light the surface gives out, in cd/m2: about 100 for a screen, 10000 for a lamp
     float  occlusion;   // how much ambient light reaches this point: 1 is all of it
+    float  alpha;       // for a masked material only: below its cutoff, there is a hole. In a shadow map, only uv is
+                        // known: worldPosition, normal and tangent are 0
 };
 
 // A white, non-metallic, half rough surface with the normal of the mesh. Start from it: what is added
@@ -135,6 +150,7 @@ Surface defaultSurface(SurfaceInput input)
     result.normal    = input.normal;
     result.emissive  = float3(0.0, 0.0, 0.0);
     result.occlusion = 1.0;
+    result.alpha     = 1.0;
     return result;
 }
 

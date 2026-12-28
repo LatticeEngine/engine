@@ -5,7 +5,7 @@
 // changes nothing. A value of 0 hides its image: metallic must be 1 for ormMap to choose.
 cbuffer Material : register(b3)
 {
-    float4 baseColor;   // multiplies the image
+    float4 baseColor;   // multiplies the image, and its alpha
     float3 emissive;    // cd/m2, multiplies the image
     float  metallic;    // multiplies the blue of ormMap
     float  roughness;   // multiplies its green
@@ -20,9 +20,11 @@ SamplerState surfaceSampler : register(s0);
 Surface surface(SurfaceInput input)
 {
     const float3 orm = ormMap.Sample(surfaceSampler, input.uv).rgb;
+    const float4 color = baseColorMap.Sample(surfaceSampler, input.uv) * baseColor;
 
     Surface result = defaultSurface(input);
-    result.baseColor = baseColorMap.Sample(surfaceSampler, input.uv).rgb * baseColor.rgb;
+    result.baseColor = color.rgb;
+    result.alpha     = color.a;
     result.normal    = normalFromMap(input, normalMap.Sample(surfaceSampler, input.uv).rgb);
     result.emissive  = emissiveMap.Sample(surfaceSampler, input.uv).rgb * emissive;
     result.occlusion = orm.r;

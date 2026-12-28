@@ -309,7 +309,7 @@ TEST_F(AssetManagerTest, AFileThatCannotBeReadGivesNullAndSaysWhy)
 TEST_F(AssetManagerTest, EachPartHasItsMaterial)
 {
 	MotifData data = car();
-	data.materials = { { .name = "Glass", .twoSided = true }, { .name = "Paint" } };
+	data.materials = { { .name = "Glass", .twoSided = true, .masked = true, .alphaCutoff = 0.25f }, { .name = "Paint" } };
 	data.meshes[0].parts[0].material = 1;
 	data.meshes[0].parts[1].material = 0;
 	write("Car.motif", data);
@@ -322,6 +322,9 @@ TEST_F(AssetManagerTest, EachPartHasItsMaterial)
 	EXPECT_EQ(renderer->material(parts[1]->material())->name(), "Car/Glass");
 	EXPECT_TRUE(renderer->material(parts[1]->material())->isTwoSided());
 	EXPECT_FALSE(renderer->material(parts[0]->material())->isTwoSided());
+	EXPECT_TRUE(renderer->material(parts[1]->material())->isMasked());
+	EXPECT_EQ(renderer->material(parts[1]->material())->alphaCutoff(), 0.25f);
+	EXPECT_FALSE(renderer->material(parts[0]->material())->isMasked());
 	EXPECT_EQ(renderer->material(wheelOf(first, "Left").getComponent<MeshRenderer>()->material())->name(), "No material");
 	// Shared by the instances.
 	EXPECT_EQ(motif->instantiate(*scene).findChild("Body")->getComponent<MeshRenderer>()->material(), parts[0]->material());

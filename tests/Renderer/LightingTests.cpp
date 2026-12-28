@@ -351,6 +351,26 @@ namespace {
 			return device->createTexture(desc);
 		}
 
+		// A white image of two pixels side by side, with these alphas.
+		TextureHandle twoAlphas(std::uint8_t left, std::uint8_t right)
+		{
+			const std::array<std::uint8_t, 8> pixels{ 255, 255, 255, left, 255, 255, 255, right };
+			const lattice::rhi::TextureLevel level{ pixels.data() };
+			lattice::rhi::TextureDesc desc;
+			desc.usage = lattice::rhi::TextureUsage::Sampled;
+			desc.format = Format::RGBA8Unorm;
+			desc.width = 2;
+			desc.height = 1;
+			desc.levels = { &level, 1 };
+			return device->createTexture(desc);
+		}
+
+		// The closest pixel of an image, without a blend.
+		lattice::rhi::SamplerHandle sharpSampler()
+		{
+			return device->createSampler({ .filter = lattice::rhi::Filter::Nearest, .mipFilter = lattice::rhi::Filter::Nearest });
+		}
+
 		// Every pixel of a wall at z = 0 is lit as if its normal was this one.
 		void expectNormal(const Look& look, const Vec3& normal, const Vec3& toLight, float lux)
 		{
@@ -1024,6 +1044,98 @@ TEST_F(D3D12Lighting, OnlyATwoSidedMaterialIsSeenFromBehind)
 	}
 }
 
+TEST_F(D3D12Lighting, ThroughTheHolesIsWhatIsBehind)
+{
+	// A masked wall of 4 m, just the size of the image, in front of another one. They only give out light.
+	makeCamera();
+	const Vec3 front(0.0f, 1.0f, 0.0f);
+	const MaterialHandle behind = makeWall({ kBlack, 0.0f, 1.0f });
+	renderer->material(behind)->set("emissive", kRed);
+	scene->root().findChild("wall")->transform()->setPosition(Vec3(0.0f, 0.0f, 1.0f));
+	const auto mesh = renderer->createMesh(lattice::renderer::makePlane(4.0f, 4.0f));
+	Node& node = scene->createNode("fence");
+	node.addComponent<Transform>(Vec3(0.0f, 0.0f, 0.0f), Quat::fromAxisAngle(Vec3::UNIT_X, -kPi / 2.0f));
+	MeshRenderer& fence = node.addComponent<MeshRenderer>(mesh, MaterialHandle{});
+	const TextureHandle image2 = twoAlphas(153, 77);	// 0.6 and 0.3
+	const auto makeFence = [&](const lattice::renderer::MaterialDesc& desc) {
+		const MaterialHandle material = renderer->createStandardMaterial(desc);
+		lattice::renderer::Material& values = *renderer->material(material);
+		values.set("baseColor", Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+		values.set("roughness", 1.0f);
+		values.set("emissive", front);
+		values.setTexture("baseColorMap", image2);
+		values.setSampler("surfaceSampler", sharpSampler());
+		fence.setMaterial(material);
+		return material;
+	};
+	const auto expectSides = [&](bool left, bool right) {
+		update();
+		render();
+		for (std::uint32_t y = 0; y < kSize; ++y)
+			for (std::uint32_t x = 0; x < kSize; ++x) {
+				SCOPED_TRACE(testing::Message() << "pixel " << x << ", " << y);
+				expectNear(at(x, y), (x < kSize / 2 ? left : right) ? front : kRed);
+			}
+	};
+
+	makeFence({ .name = "Solid" });
+	expectSides(true, true);	// not masked: the alpha does nothing
+	const MaterialHandle masked = makeFence({ .name = "Fence", .masked = true });
+	lattice::renderer::Material& values = *renderer->material(masked);
+	EXPECT_TRUE(values.isMasked());
+	EXPECT_EQ(values.alphaCutoff(), 0.5f);
+	expectSides(true, false);
+	values.setAlphaCutoff(0.2f);
+	expectSides(true, true);
+	values.setAlphaCutoff(0.7f);
+	expectSides(false, false);
+	values.setAlphaCutoff(0.2f);
+	values.set("baseColor", Vec4(0.0f, 0.0f, 0.0f, 0.5f));	// 0.3 and 0.15
+	expectSides(true, false);
+	// In a mirror, then from behind.
+	node.transform()->setScale(Vec3(-1.0f, 1.0f, 1.0f));
+	expectSides(false, true);
+	node.transform()->setScale(Vec3(1.0f, 1.0f, 1.0f));
+	node.transform()->setRotation(Quat::fromAxisAngle(Vec3::UNIT_X, kPi / 2.0f));
+	expectSides(false, false);
+	renderer->material(makeFence({ .name = "Leaf", .twoSided = true, .masked = true }))->setAlphaCutoff(0.4f);
+	expectSides(true, false);
+}
+
+TEST_F(D3D12Lighting, WhatOnlyTheAlphaReadsNeedsAMask)
+{
+	makeCamera();
+	const auto mesh = renderer->createMesh(lattice::renderer::makePlane(4.0f, 4.0f));
+	Node& node = scene->createNode("fence");
+	node.addComponent<Transform>(Vec3(0.0f, 0.0f, 0.0f), Quat::fromAxisAngle(Vec3::UNIT_X, -kPi / 2.0f));
+	MeshRenderer& fence = node.addComponent<MeshRenderer>(mesh, MaterialHandle{});
+
+	const MaterialHandle solid = renderer->createMaterial({ .surface = "Holes", .name = "Solid" });
+	renderer->material(solid)->set("light", kRed);
+	renderer->material(solid)->setTexture("holesMap", twoAlphas(0, 0));
+	expectErrors({ "\"Solid\": the surface Holes has no texture holesMap" });
+	fence.setMaterial(solid);
+	update();
+	render();
+	expectNear(middle(), kRed);
+
+	const MaterialHandle masked = renderer->createMaterial({ .surface = "Holes", .name = "Fence", .masked = true });
+	lattice::renderer::Material& values = *renderer->material(masked);
+	values.set("light", kRed);
+	values.setTexture("holesMap", twoAlphas(0, 255));
+	values.setSampler("holesSampler", sharpSampler());
+	fence.setMaterial(masked);
+	// Under a sun: the shadow maps draw it too, with the constants of the frame.
+	makeLight(Vec3(0.0f, 0.0f, 1.0f), 1.0f);
+	update();
+	render();
+	EXPECT_EQ(at(3, 8), kBlack);
+	EXPECT_GE(at(12, 8).x, 1.0f);
+	values.set("lowestEye", 10.0f);
+	render();
+	EXPECT_EQ(at(12, 8), kBlack);
+}
+
 TEST_F(D3D12Lighting, FromBehindABumpIsAHollow)
 {
 	makeCamera();
@@ -1445,6 +1557,68 @@ TEST_F(D3D12SurfaceShadows, AnObjectWithoutShadowLetsTheLightThrough)
 	cube->setCastsShadows(true);
 	render(32, 32);
 	EXPECT_EQ(middle(), Vec3(0.0f, 0.0f, 0.0f));
+}
+
+// --- The holes of the masked materials (ADR-0026, section 7) ---
+
+TEST_F(D3D12SurfaceShadows, TheHolesLetTheLightThrough)
+{
+	// Two plates side by side 1 m above the floor, each with its own holes, and the camera under them. Everything is seen
+	// from -0.3 to 1.3 on the floor; a light right above keeps the edges in the middle.
+	cube->node().setActive(false);
+	camera->node().transform()->setPosition(Vec3(0.5f, 0.8f, 0.5f));
+	const auto mesh = renderer->createMesh(lattice::renderer::makePlane(4.0f, 4.0f));
+	const auto addPlate = [&](float z, bool isMasked, TextureHandle holes) {
+		const MaterialHandle material = renderer->createStandardMaterial(lattice::renderer::MaterialDesc{ .name = "Plate", .masked = isMasked });
+		renderer->material(material)->setTexture("baseColorMap", holes);
+		renderer->material(material)->setSampler("surfaceSampler", sharpSampler());
+		Node& node = scene->createNode("plate");
+		node.addComponent<Transform>(Vec3(0.5f, 1.0f, z));
+		return &node.addComponent<MeshRenderer>(mesh, material);
+	};
+	const TextureHandle leftIsSolid = twoAlphas(255, 0);
+	const TextureHandle rightIsSolid = twoAlphas(0, 255);
+	MeshRenderer* lowPlate = addPlate(-1.5f, true, leftIsSolid);	// under z = 0.5
+	MeshRenderer* highPlate = addPlate(2.5f, true, rightIsSolid);
+
+	// Whether each quarter of the image is in the light: near left, near right, far left, far right.
+	const auto expectQuarters = [&](Light& light, std::array<bool, 4> lit) {
+		constexpr std::uint32_t size = 64;
+		renderBoth({ &light }, size);
+		int wrong = 0;
+		for (std::uint32_t y = 0; y < size; ++y)
+			for (std::uint32_t x = 0; x < size; ++x) {
+				const auto isEdge = [](std::uint32_t place) { return place + 2 >= size / 2 && place < size / 2 + 2; };
+				if (isEdge(x) || isEdge(y))
+					continue;
+				const std::size_t quarter = (y < size / 2 ? 2 : 0) + (x < size / 2 ? 0 : 1);
+				const Vec3 expected = lit[quarter] ? pixelAt(without, x, y).xyz() : kBlack;
+				if (at(x, y) != expected && ++wrong <= 3)
+					ADD_FAILURE() << x << ", " << y << ": " << at(x, y) << " and not " << expected;
+			}
+		EXPECT_EQ(wrong, 0);
+	};
+
+	Light& sun = makeLight(Vec3(0.0f, -1.0f, 0.0f), 3.0f);
+	Light& lamp = makePoint(Vec3(0.5f, 3.0f, 0.5f), 500.0f);
+	lamp.node().setActive(false);
+	for (Light* light : { &sun, &lamp }) {
+		SCOPED_TRACE(light == &sun ? "sun" : "lamp");
+		sun.node().setActive(light == &sun);
+		lamp.node().setActive(light == &lamp);
+		expectQuarters(*light, { false, true, true, false });
+		// Nothing moves: the change of the material alone draws the kept pages again.
+		renderer->material(lowPlate->material())->setTexture("baseColorMap", rightIsSolid);
+		expectQuarters(*light, { true, false, true, false });
+		renderer->material(highPlate->material())->setAlphaCutoff(0.0f);
+		expectQuarters(*light, { true, false, false, false });
+		renderer->material(lowPlate->material())->setTexture("baseColorMap", leftIsSolid);
+		renderer->material(highPlate->material())->setAlphaCutoff(0.5f);
+	}
+
+	// Not masked: no hole.
+	highPlate->setMaterial(addPlate(50.0f, false, rightIsSolid)->material());
+	expectQuarters(lamp, { false, true, false, false });
 }
 
 // --- The shadows of the points and the spots (ADR-0024, step 5) ---

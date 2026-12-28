@@ -101,7 +101,7 @@ TEST_F(MaterialConverter, OnlyWhatIsUsedIsKept)
 	SourceModel model;
 	model.materials.resize(4);
 	model.materials[0].name = "Unused";
-	model.materials[1] = { .name = "Paint", .baseColor = Vec4(0.1f, 0.2f, 0.3f, 0.4f), .emissive = Vec3(5.0f, 6.0f, 7.0f), .metallic = 0.8f, .roughness = 0.9f, .twoSided = true };
+	model.materials[1] = { .name = "Paint", .baseColor = Vec4(0.1f, 0.2f, 0.3f, 0.4f), .emissive = Vec3(5.0f, 6.0f, 7.0f), .metallic = 0.8f, .roughness = 0.9f, .twoSided = true, .masked = true, .alphaCutoff = 0.3f };
 	model.materials[3].name = std::string(70000, 'x');	// longer than a .motif file can say
 	model.materials[0].baseColorMap = 0;
 	model.images.push_back({ "Damaged", {} });	// never read
@@ -123,6 +123,9 @@ TEST_F(MaterialConverter, OnlyWhatIsUsedIsKept)
 	EXPECT_EQ(paint.roughness, 0.9f);
 	EXPECT_TRUE(paint.twoSided);
 	EXPECT_FALSE(motif.materials[0].twoSided);
+	EXPECT_TRUE(paint.masked);
+	EXPECT_EQ(paint.alphaCutoff, 0.3f);
+	EXPECT_FALSE(motif.materials[0].masked);
 	for (const std::uint32_t map : { paint.baseColorMap, paint.normalMap, paint.ormMap, paint.emissiveMap })
 		EXPECT_EQ(map, kNoIndex);
 	EXPECT_TRUE(motif.textures.empty());
@@ -158,6 +161,34 @@ TEST_F(MaterialConverter, MaterialsShareTheirImages)
 	EXPECT_EQ(motif.textures.size(), 2u);
 	EXPECT_EQ(motif.materials[0].normalMap, motif.materials[1].normalMap);
 	EXPECT_NE(motif.materials[0].normalMap, motif.materials[2].normalMap);	// another relief
+}
+
+TEST_F(MaterialConverter, TheHolesKeepTheirSizeInTheDistance)
+{
+	const Painter leaves = [](std::uint32_t x, std::uint32_t y) { return Pixel{ 40, 160, 30, (x * 7 + y * 3) % 5 == 0 ? 255 : static_cast<int>(x * 6) }; };
+	const auto hashWith = [&](std::optional<float> cutoff) {
+		return lattice::assettool::compressImage(lattice::assettool::prepareImage(paint(16, 16, ColorSpace::Srgb, leaves), { .alphaCutoff = cutoff }), ImageContent::Values).hash;
+	};
+	ASSERT_NE(hashWith(0.4f), hashWith(std::nullopt));
+	ASSERT_NE(hashWith(0.4f), hashWith(0.8f));
+
+	SourceModel model;
+	model.images = { file("Leaves", 16, 16, leaves) };
+	model.materials = {
+		{ .baseColorMap = 0, .emissiveMap = 0, .masked = true, .alphaCutoff = 0.4f },
+		{ .baseColor = Vec4(1.0f, 1.0f, 1.0f, 0.5f), .baseColorMap = 0, .masked = true, .alphaCutoff = 0.4f },	// 0.8 in the image
+		{ .baseColorMap = 0, .alphaCutoff = 0.4f },
+		{ .baseColor = Vec4(1.0f, 1.0f, 1.0f, 0.0f), .baseColorMap = 0, .masked = true },	// nothing is visible
+	};
+	MotifData motif = motifWith({ 0, 1, 2, 3 });
+	ASSERT_TRUE(convertMaterials(model, false, motif, report)) << report.error;
+	const auto hashOfColor = [&](std::size_t material) { return motif.textures.at(motif.materials.at(material).baseColorMap).hash; };
+	EXPECT_EQ(hashOfColor(0), hashWith(0.4f));
+	EXPECT_EQ(hashOfColor(1), hashWith(0.8f));
+	EXPECT_EQ(hashOfColor(2), hashWith(std::nullopt));
+	EXPECT_EQ(hashOfColor(3), hashWith(std::nullopt));
+	EXPECT_EQ(motif.materials[0].emissiveMap, motif.materials[2].baseColorMap);	// no holes in the light it gives out
+	EXPECT_EQ(motif.textures.size(), 3u);
 }
 
 // --- Occlusion, roughness and metal ---

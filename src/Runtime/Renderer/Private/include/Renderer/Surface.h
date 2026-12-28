@@ -23,10 +23,14 @@ namespace lattice::renderer {
 		std::uint32_t slot{ 0 };	///< 2 for t2 or s2
 	};
 
-	/// What the materials of one surface have in common. Owned by the Renderer, which never moves it.
+	/// What the materials of one surface have in common. Owned by the Renderer, which never moves it. The masked materials
+	/// have their own: they need more pipelines, and can read more resources.
 	struct Surface {
 		std::string name;				///< "Crate" for Crate.surface.hlsl
+		bool isMasked{ false };			///< MaterialDesc::masked
 		SidePipelines pipelines;
+		SidePipelines motionPipelines;	///< of a masked one, for the depth and the motion; null otherwise
+		rhi::PipelineHandle shadowPipeline;	///< of a masked one, for the shadow maps; null otherwise
 		std::uint32_t valuesSize{ 0 };	///< bytes of the cbuffer Material; 0 without one
 		std::vector<rhi::ShaderMember> values;	///< the members of the cbuffer Material
 		std::vector<SurfaceResource> textures;
@@ -35,7 +39,7 @@ namespace lattice::renderer {
 		rhi::SamplerHandle defaultSampler;	///< for the samplers a material does not set
 	};
 
-	/// Fills the values, the textures and the samplers of surface from what its pixel shader reads. The
-	/// resources of the engine are left out.
+	/// Adds to surface the values, the textures and the samplers that a pixel shader reads. The resources of the engine are
+	/// left out, and those it already has: two shaders made from the same surface give them the same slots.
 	void readBindings(Surface& surface, const std::vector<rhi::ShaderBinding>& bindings);
 }

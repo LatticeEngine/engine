@@ -12,7 +12,7 @@
 /// | Nodes   | per node: name, parent (u32), mesh (u32), position (3 floats), rotation (x, y, z, w), scale (3 floats) | 48 each, plus the name |
 /// | Meshes  | per mesh: name, part count (u32), then its parts                                         | 4 each, plus the name and the parts |
 /// | Parts   | per part: material (u32), vertex count (u32), index count (u32), then the vertices and the indices (u32) | 12 each, plus 48 per vertex and 4 per index |
-/// | Materials | per material: name, baseColor (4 floats), emissive (3 floats), metallic, roughness, then baseColorMap, normalMap, ormMap and emissiveMap (u32), flags (u32): 1 for twoSided | 56 each, plus the name |
+/// | Materials | per material: name, baseColor (4 floats), emissive (3 floats), metallic, roughness, then baseColorMap, normalMap, ormMap and emissiveMap (u32), alphaCutoff (float), flags (u32): 1 for twoSided, 2 for masked | 60 each, plus the name |
 /// | Textures | per texture: name, hash (u64), format (u32), width (u32), height (u32), level count (u32), then the blocks of each level | 24 each, plus the name and 16 per block |
 ///
 /// A vertex is its position, normal, uv and tangent: 12 floats, in the order of renderer::Vertex.
@@ -38,7 +38,7 @@ namespace lattice::asset {
 	inline constexpr std::array<char, 4> kMotifFileMagic{ 'L', 'T', 'M', 'O' };
 
 	/// The layout version. Raised at every change of the layout: an older file is refused.
-	inline constexpr std::uint32_t kMotifFileVersion = 3;
+	inline constexpr std::uint32_t kMotifFileVersion = 4;
 
 	/// An index that points to nothing: a node without a parent or a mesh, a part without a material,
 	/// a material without an image. 0 is a real one.
@@ -79,6 +79,8 @@ namespace lattice::asset {
 		std::uint32_t ormMap{ kNoIndex };
 		std::uint32_t emissiveMap{ kNoIndex };
 		bool twoSided{ false };	///< seen from behind too: renderer::MaterialDesc::twoSided
+		bool masked{ false };	///< with holes where the alpha is below alphaCutoff: renderer::MaterialDesc::masked
+		float alphaCutoff{ 0.5f };
 	};
 
 	/// An image as the GPU stores it: compressed, one byte per pixel instead of four (ADR-0026, section 5).

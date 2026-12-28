@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "Math/Matrix.h"
+#include "Renderer/Material.h"
 #include "Renderer/Mesh.h"
 #include "Renderer/ShadowMaps.h"
 
@@ -20,8 +21,10 @@ namespace lattice::renderer {
 		void begin();
 		/// @param object Who it is: any address that stays the same as long as it is there.
 		/// @param caster Its world matrix, its box and its radius.
-		void add(const void* object, MeshHandle mesh, const ShadowObjectConstants& caster);
-		/// Where each object that moved, or whose mesh changed, was and is; where those that appeared are, and where those
+		/// @param mask Its material if it is masked, which gives it holes; null otherwise.
+		/// @param maskVersion Material::version of mask.
+		void add(const void* object, MeshHandle mesh, const ShadowObjectConstants& caster, MaterialHandle mask = {}, std::uint64_t maskVersion = 0);
+		/// Where each object that moved, or whose mesh or mask changed, was and is; where those that appeared are, and where those
 		/// that disappeared were. Valid until begin().
 		[[nodiscard]] std::span<const ShadowChange> end();
 
@@ -29,6 +32,8 @@ namespace lattice::renderer {
 		struct Known {
 			MeshHandle mesh;
 			math::Mat4 world;
+			MaterialHandle mask;
+			std::uint64_t maskVersion{ 0 };
 			ShadowChange box;
 			std::uint64_t frame{ 0 };	// the last one that had it
 		};

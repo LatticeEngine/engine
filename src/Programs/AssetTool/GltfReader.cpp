@@ -197,6 +197,10 @@ namespace lattice::assettool {
 					material.metallic = values.metallic_factor;
 					material.roughness = values.roughness_factor;
 					material.twoSided = source.double_sided != 0;
+					// A transparent one is masked too, with the default cutoff (ADR-0026, section 9).
+					material.masked = source.alpha_mode != cgltf_alpha_mode_opaque;
+					if (source.alpha_mode == cgltf_alpha_mode_mask)
+						material.alphaCutoff = source.alpha_cutoff;
 					const float strength = source.has_emissive_strength ? source.emissive_strength.emissive_strength : 1.0f;
 					material.emissive = math::Vec3(source.emissive_factor[0], source.emissive_factor[1], source.emissive_factor[2]) * strength;
 					if (!readMap(values.base_color_texture, material.baseColorMap) || !readMap(values.metallic_roughness_texture, material.metallicRoughnessMap)
@@ -208,7 +212,7 @@ namespace lattice::assettool {
 					if (material.occlusionMap != kNoIndex)
 						material.occlusionStrength = source.occlusion_texture.scale;	// cgltf gives both the same name
 
-					_hasHoles |= source.alpha_mode != cgltf_alpha_mode_opaque;
+					_hasTransparency |= source.alpha_mode == cgltf_alpha_mode_blend;
 					_hasOldMaterials |= source.has_pbr_specular_glossiness && !source.has_pbr_metallic_roughness;
 					_materials[number] = static_cast<std::uint32_t>(_model.materials.size());
 					_model.materials.push_back(std::move(material));
@@ -368,7 +372,8 @@ namespace lattice::assettool {
 				warnIf(_hasMovedImages, "the moves and the scales of its images are");
 				warnIf(_hasOtherImages, "its images that are neither PNG nor JPEG are");
 				warnIf(_hasOldMaterials, "its materials made of specular and glossiness are");
-				warnIf(_hasHoles, "the holes and the transparency of its materials are");
+				if (_hasTransparency)
+					_report.warnings.push_back("its transparent materials are solid where their alpha is 0.5 or more, and have holes elsewhere");
 			}
 
 			const cgltf_data& _data;
@@ -389,7 +394,7 @@ namespace lattice::assettool {
 			bool _hasMovedImages = false;
 			bool _hasOtherImages = false;
 			bool _hasOldMaterials = false;
-			bool _hasHoles = false;
+			bool _hasTransparency = false;
 		};
 	}
 

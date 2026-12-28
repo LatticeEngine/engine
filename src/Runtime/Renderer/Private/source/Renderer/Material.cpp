@@ -80,6 +80,11 @@ namespace lattice::renderer {
 		return _surface->name;
 	}
 
+	bool Material::isMasked() const noexcept
+	{
+		return _surface->isMasked;
+	}
+
 	void Material::set(std::string_view name, float value)
 	{
 		write(name, rhi::ShaderValueType::Float, &value);
@@ -115,7 +120,11 @@ namespace lattice::renderer {
 			return;
 		}
 		// Inside the buffer: decodeShaderFile checked it.
-		std::memcpy(_values.data() + member.offset, value, rhi::valueSize(type));
+		std::byte* place = _values.data() + member.offset;
+		if (std::memcmp(place, value, rhi::valueSize(type)) == 0)
+			return;
+		std::memcpy(place, value, rhi::valueSize(type));
+		++_version;
 	}
 
 	void Material::setTexture(std::string_view name, rhi::TextureHandle texture)
@@ -126,7 +135,11 @@ namespace lattice::renderer {
 				_name, _surface->name, name, list(_surface->textures));
 			return;
 		}
-		_textures[index] = texture.isNull() ? _surface->defaultTexture : texture;
+		const rhi::TextureHandle used = texture.isNull() ? _surface->defaultTexture : texture;
+		if (_textures[index] == used)
+			return;
+		_textures[index] = used;
+		++_version;
 	}
 
 	void Material::setSampler(std::string_view name, rhi::SamplerHandle sampler)
@@ -137,7 +150,19 @@ namespace lattice::renderer {
 				_name, _surface->name, name, list(_surface->samplers));
 			return;
 		}
-		_samplers[index] = sampler.isNull() ? _surface->defaultSampler : sampler;
+		const rhi::SamplerHandle used = sampler.isNull() ? _surface->defaultSampler : sampler;
+		if (_samplers[index] == used)
+			return;
+		_samplers[index] = used;
+		++_version;
+	}
+
+	void Material::setAlphaCutoff(float cutoff) noexcept
+	{
+		if (_alphaCutoff == cutoff)
+			return;
+		_alphaCutoff = cutoff;
+		++_version;
 	}
 
 	rhi::CullMode Material::cullMode(bool isMirrored) const noexcept
@@ -150,6 +175,16 @@ namespace lattice::renderer {
 	rhi::PipelineHandle Material::pipeline(bool isMirrored) const noexcept
 	{
 		return _surface->pipelines[static_cast<std::size_t>(cullMode(isMirrored))];
+	}
+
+	rhi::PipelineHandle Material::motionPipeline(bool isMirrored) const noexcept
+	{
+		return _surface->motionPipelines[static_cast<std::size_t>(cullMode(isMirrored))];
+	}
+
+	rhi::PipelineHandle Material::shadowPipeline() const noexcept
+	{
+		return _surface->shadowPipeline;
 	}
 
 	void Material::bind(rhi::CommandList& commandList) const

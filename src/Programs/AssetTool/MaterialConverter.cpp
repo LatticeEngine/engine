@@ -74,12 +74,23 @@ namespace lattice::assettool {
 		private:
 			enum class Use { Color, Normals, Orm };
 			/// What a texture is made of: two materials that ask for the same share it.
-			using Key = std::tuple<Use, std::uint32_t, std::uint32_t, float>;
+			/// The last one is the alphaCutoff of PrepareOptions, kNoHoles without one.
+			using Key = std::tuple<Use, std::uint32_t, std::uint32_t, float, float>;
+			static constexpr float kNoHoles = 0.0f;
+
+			/// The alpha that a pixel of the image needs to be visible: the value of the material multiplies it.
+			static float cutoffOfImage(const SourceMaterial& source)
+			{
+				if (!source.masked || source.baseColor.w <= 0.0f)
+					return kNoHoles;
+				const float cutoff = source.alphaCutoff / source.baseColor.w;
+				return cutoff > 0.0f && cutoff <= 1.0f ? cutoff : kNoHoles;	// otherwise all of it is visible, or nothing
+			}
 
 			bool addMaterial(const SourceMaterial& source)
 			{
 				for (const float value : { source.baseColor.x, source.baseColor.y, source.baseColor.z, source.baseColor.w, source.emissive.x, source.emissive.y,
-						source.emissive.z, source.metallic, source.roughness, source.normalScale, source.occlusionStrength })
+						source.emissive.z, source.metallic, source.roughness, source.normalScale, source.occlusionStrength, source.alphaCutoff })
 					if (!std::isfinite(value)) {
 						_report.error = std::format("material \"{}\" has a value that is infinite or not a number", source.name);
 						return false;
@@ -92,11 +103,13 @@ namespace lattice::assettool {
 				material.metallic = source.metallic;
 				material.roughness = source.roughness;
 				material.twoSided = source.twoSided;
-				if (!addTexture({ Use::Color, source.baseColorMap, kNoIndex, 1.0f }, material.baseColorMap)
-						|| !addTexture({ Use::Color, source.emissiveMap, kNoIndex, 1.0f }, material.emissiveMap)
-						|| !addTexture({ Use::Normals, source.normalMap, kNoIndex, source.normalScale }, material.normalMap)
+				material.masked = source.masked;
+				material.alphaCutoff = source.alphaCutoff;
+				if (!addTexture({ Use::Color, source.baseColorMap, kNoIndex, 1.0f, cutoffOfImage(source) }, material.baseColorMap)
+						|| !addTexture({ Use::Color, source.emissiveMap, kNoIndex, 1.0f, kNoHoles }, material.emissiveMap)
+						|| !addTexture({ Use::Normals, source.normalMap, kNoIndex, source.normalScale, kNoHoles }, material.normalMap)
 						|| !addTexture({ Use::Orm, source.metallicRoughnessMap, source.occlusionMap,
-							source.occlusionMap != kNoIndex ? source.occlusionStrength : 1.0f }, material.ormMap))
+							source.occlusionMap != kNoIndex ? source.occlusionStrength : 1.0f, kNoHoles }, material.ormMap))
 					return false;
 				_motif.materials.push_back(std::move(material));
 				return true;
@@ -105,7 +118,7 @@ namespace lattice::assettool {
 			/// Gives in index the texture of key, made the first time; kNoIndex if key has no image.
 			bool addTexture(const Key& key, std::uint32_t& index)
 			{
-				const auto& [use, first, second, strength] = key;
+				const auto& [use, first, second, strength, cutoff] = key;
 				if (first == kNoIndex && second == kNoIndex)
 					return true;
 				if (const auto found = _textures.find(key); found != _textures.end()) {
@@ -127,7 +140,8 @@ namespace lattice::assettool {
 				const std::uint32_t height = image->height;
 				const bool isResized = needsResize(*image);
 				const ImageContent content = use == Use::Normals ? ImageContent::Normals : ImageContent::Values;
-				asset::MotifTexture texture = compressImage(prepareImage(std::move(*image), { .content = content }), content);
+				asset::MotifTexture texture = compressImage(prepareImage(std::move(*image),
+					{ .content = content, .alphaCutoff = cutoff != kNoHoles ? std::optional(cutoff) : std::nullopt }), content);
 				if (isResized)
 					_report.warnings.push_back(std::format("image \"{}\" is resized from {} x {} to {} x {}: its sides must be multiples of 4",
 						name, width, height, texture.width, texture.height));

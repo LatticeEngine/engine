@@ -401,6 +401,25 @@ TEST_F(D3D12Temporal, AnObjectThatMoves)
 	EXPECT_NEAR(motionX.at(17, 15), 0.0f, 1e-5f);	// it has stopped
 }
 
+TEST_F(D3D12Temporal, AMaskedObjectThatMoves)
+{
+	Node& lamp = makeLamp(Vec3(0.0f, 0.0f, 0.0f));
+	const auto look = renderer->createStandardMaterial(lattice::renderer::MaterialDesc{ .name = "Mask", .masked = true });
+	lamp.getComponent<MeshRenderer>()->setMaterial(look);
+	render();
+	lamp.transform()->setPosition(Vec3(0.3f, 0.15f, 0.0f));
+	render();
+	EXPECT_NEAR(motionX.at(17, 15), -0.1f, 1e-3f);
+	EXPECT_NEAR(motionY.at(17, 15), 0.05f, 1e-3f);
+	render();
+	EXPECT_NEAR(motionX.at(17, 15), 0.0f, 1e-5f);
+	// All of it is a hole: only the background, which does not move.
+	renderer->material(look)->setAlphaCutoff(2.0f);
+	lamp.transform()->setPosition(Vec3(0.0f, 0.0f, 0.0f));
+	render();
+	EXPECT_EQ(motionX.at(17, 15), 0.0f);
+}
+
 TEST_F(D3D12Temporal, ACameraThatMoves)
 {
 	makeLamp(Vec3(0.0f, 0.0f, 0.0f));

@@ -1,8 +1,18 @@
 #include "Renderer/Surface.h"
 
+#include <algorithm>
+
 #include "Renderer/SurfaceConstants.h"
 
 namespace lattice::renderer {
+	namespace {
+		void addOnce(std::vector<SurfaceResource>& resources, const rhi::ShaderBinding& binding)
+		{
+			if (std::none_of(resources.begin(), resources.end(), [&](const SurfaceResource& known) { return known.slot == binding.slot; }))
+				resources.push_back({ binding.name, binding.slot });
+		}
+	}
+
 	void readBindings(Surface& surface, const std::vector<rhi::ShaderBinding>& bindings)
 	{
 		for (const rhi::ShaderBinding& binding : bindings) {
@@ -15,11 +25,11 @@ namespace lattice::renderer {
 				break;
 			case rhi::ShaderBindingKind::Texture:
 				if (binding.slot < kSurfaceTextureSlots)
-					surface.textures.push_back({ binding.name, binding.slot });
+					addOnce(surface.textures, binding);
 				break;
 			case rhi::ShaderBindingKind::Sampler:
 				if (binding.slot < kSurfaceSamplerSlots)
-					surface.samplers.push_back({ binding.name, binding.slot });
+					addOnce(surface.samplers, binding);
 				break;
 			}
 		}

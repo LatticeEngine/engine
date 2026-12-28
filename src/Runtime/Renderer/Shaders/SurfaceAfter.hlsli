@@ -9,13 +9,7 @@
 
 float4 main(LatticeInterpolants interpolants, bool isClockwise : SV_IsFrontFace) : SV_Target
 {
-    SurfaceInput input;
-    input.worldPosition = interpolants.worldPosition;
-    input.side          = isClockwise == (latticeSide > 0.0) ? 1.0 : -1.0;
-    input.normal        = normalize(interpolants.normal) * input.side;  // shorter than 1 between two vertices
-    input.uv            = interpolants.uv;
-    input.tangent       = interpolants.tangent;
-
+    const SurfaceInput input = latticeInput(interpolants, isClockwise);
     const Surface result = surface(input);
     const LatticeShading shading = latticeShading(result, input.worldPosition);
 

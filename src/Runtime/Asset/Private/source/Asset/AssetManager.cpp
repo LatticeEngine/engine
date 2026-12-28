@@ -132,7 +132,7 @@ namespace lattice::asset {
 		motif._materials.reserve(data.materials.size());
 		for (const MotifMaterial& source : data.materials) {
 			const std::string name = std::format("{}/{}", motif.name(), source.name);
-			const renderer::MaterialHandle handle = _renderer.createStandardMaterial(renderer::MaterialDesc{ .name = name, .twoSided = source.twoSided });
+			const renderer::MaterialHandle handle = _renderer.createStandardMaterial(renderer::MaterialDesc{ .name = name, .twoSided = source.twoSided, .masked = source.masked });
 			renderer::Material* material = _renderer.material(handle);
 			if (material == nullptr)
 				return false;
@@ -141,6 +141,7 @@ namespace lattice::asset {
 			material->set("emissive", source.emissive);
 			material->set("metallic", source.metallic);
 			material->set("roughness", source.roughness);
+			material->setAlphaCutoff(source.alphaCutoff);
 			const auto setMap = [&](std::string_view map, std::uint32_t index) {
 				if (index != kNoIndex)
 					material->setTexture(map, _textures.at(data.textures[index].hash).handle);

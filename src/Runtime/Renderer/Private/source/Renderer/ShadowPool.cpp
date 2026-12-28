@@ -15,8 +15,10 @@
 #include "RHI/Readback.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
+#include "Renderer/Material.h"
 #include "Renderer/Mesh.h"
 #include "Renderer/ShadowPages.h"
+#include "Renderer/SurfaceConstants.h"
 
 namespace lattice::renderer {
 	namespace {
@@ -32,6 +34,29 @@ namespace lattice::renderer {
 			desc.name = name;
 			return device.createBuffer(desc);
 		}
+	}
+
+	rhi::PipelineHandle createShadowPipeline(rhi::Device& device, const rhi::ShaderBytecode& vertex, const rhi::ShaderBytecode* pixel, std::string_view name)
+	{
+		constexpr std::array<rhi::VertexAttribute, 7> kLayout{ {
+			{ "POSITION", rhi::Format::RGB32Float, offsetof(Vertex, position) },
+			{ "TOX",      rhi::Format::RGBA32Float, offsetof(ShadowInstance, toX), true },
+			{ "TOY",      rhi::Format::RGBA32Float, offsetof(ShadowInstance, toY), true },
+			{ "TOZ",      rhi::Format::RGBA32Float, offsetof(ShadowInstance, toZ), true },
+			{ "TOW",      rhi::Format::RGBA32Float, offsetof(ShadowInstance, toW), true },
+			{ "PLACE",    rhi::Format::R32Uint,    offsetof(ShadowInstance, place), true },
+			{ "TEXCOORD", rhi::Format::RG32Float,  offsetof(Vertex, uv) },	// last: only a pixel shader needs it
+		} };
+		rhi::PipelineDesc desc;
+		desc.vertexShader = &vertex;
+		desc.pixelShader = pixel;
+		desc.vertexAttributes = std::span(kLayout).first(pixel != nullptr ? kLayout.size() : kLayout.size() - 1);
+		desc.vertexStride = sizeof(Vertex);
+		desc.instanceStride = sizeof(ShadowInstance);
+		desc.depthFormat = rhi::Format::D32Float;
+		desc.cullMode = rhi::CullMode::None;	// a floor hides the light from below as well
+		desc.name = name;
+		return device.createPipeline(desc);
 	}
 
 	std::unique_ptr<ShadowPool> ShadowPool::create(rhi::Device& device)
@@ -52,23 +77,7 @@ namespace lattice::renderer {
 		compute.name = "Shadow choice";
 		pool->_choose = device.createComputePipeline(compute);
 
-		constexpr std::array<rhi::VertexAttribute, 6> kLayout{ {
-			{ "POSITION", rhi::Format::RGB32Float, offsetof(Vertex, position) },
-			{ "TOX",      rhi::Format::RGBA32Float, offsetof(ShadowInstance, toX), true },
-			{ "TOY",      rhi::Format::RGBA32Float, offsetof(ShadowInstance, toY), true },
-			{ "TOZ",      rhi::Format::RGBA32Float, offsetof(ShadowInstance, toZ), true },
-			{ "TOW",      rhi::Format::RGBA32Float, offsetof(ShadowInstance, toW), true },
-			{ "PLACE",    rhi::Format::R32Uint,    offsetof(ShadowInstance, place), true },
-		} };
-		rhi::PipelineDesc desc;
-		desc.vertexShader = &*vertex;	// no pixel shader: only the depth
-		desc.vertexAttributes = kLayout;
-		desc.vertexStride = sizeof(Vertex);
-		desc.instanceStride = sizeof(ShadowInstance);
-		desc.depthFormat = rhi::Format::D32Float;
-		desc.cullMode = rhi::CullMode::None;	// a floor hides the light from below as well
-		desc.name = "Shadows";
-		pool->_pipeline = device.createPipeline(desc);
+		pool->_pipeline = createShadowPipeline(device, *vertex, nullptr, "Shadows");
 
 		rhi::PipelineDesc clearDesc;
 		clearDesc.vertexShader = &*clear;
@@ -137,7 +146,7 @@ namespace lattice::renderer {
 		return true;
 	}
 
-	void ShadowPool::draw(rhi::CommandList& commandList, const ShadowPages& pages, std::span<ShadowObjectConstants> objects, std::span<const ShadowBlock> blocks)
+	void ShadowPool::draw(rhi::CommandList& commandList, const ShadowPages& pages, const FrameConstants& frame, std::span<ShadowObjectConstants> objects, std::span<const ShadowBlock> blocks)
 	{
 		LATTICE_ASSERT(!_texture.isNull(), Renderer, "ShadowPool: draw() before resize()");
 		const ShadowDrawConstants constants{ .poolPages = _side / kShadowPageSize, .frame = pages.frame() };
@@ -205,11 +214,35 @@ namespace lattice::renderer {
 		// 3. All of them, in the pool.
 		drawIntoPool(_pipeline);
 		commandList.setInstanceBuffer(_instances);
-		for (std::size_t i = 0; i < blocks.size(); ++i) {
+		const auto drawBlock = [&](std::size_t i) {
 			commandList.setVertexBuffer(blocks[i].vertices);
 			commandList.setIndexBuffer(blocks[i].indices);
 			commandList.drawIndexedIndirect(_arguments, firstDraws[i] * static_cast<std::uint32_t>(sizeof(rhi::DrawIndexedArguments)), firstDraws[i + 1] - firstDraws[i],
 				_counts.buffer, (kFirstCount + static_cast<std::uint32_t>(i)) * static_cast<std::uint32_t>(sizeof(std::uint32_t)));
+		};
+		for (std::size_t i = 0; i < blocks.size(); ++i)
+			if (blocks[i].mask == nullptr)
+				drawBlock(i);
+
+		// Those with holes come last: what the others hide costs less.
+		rhi::PipelineHandle pipeline;
+		for (std::size_t i = 0; i < blocks.size(); ++i) {
+			const Material* mask = blocks[i].mask;
+			if (mask == nullptr)
+				continue;
+			if (pipeline.isNull()) {
+				commandList.setConstants(kFrameSlot, frame);
+				commandList.setConstants(2, constants);	// as in LatticeShadowMask.vs.hlsl
+			}
+			if (mask->shadowPipeline() != pipeline) {
+				pipeline = mask->shadowPipeline();
+				commandList.setPipeline(pipeline);
+			}
+			ObjectConstants object;	// a draw has many objects: only the cutoff is known
+			object.alphaCutoff = mask->alphaCutoff();
+			commandList.setConstants(kObjectSlot, object);
+			mask->bind(commandList);
+			drawBlock(i);
 		}
 		commandList.barrier(_texture, rhi::ResourceState::DepthWrite, rhi::ResourceState::ShaderRead);
 
