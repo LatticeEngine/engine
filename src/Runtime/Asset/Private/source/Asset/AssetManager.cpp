@@ -1,5 +1,6 @@
 #include "Asset/AssetManager.h"
 
+#include <chrono>
 #include <cstdint>
 #include <format>
 #include <fstream>
@@ -79,6 +80,7 @@ namespace lattice::asset {
 
 	std::shared_ptr<const Motif> AssetManager::readMotif(const std::filesystem::path& path)
 	{
+		const auto start = std::chrono::steady_clock::now();
 		const std::filesystem::path file = _folder / path;
 		const std::optional<std::vector<std::byte>> bytes = readFile(file);
 		if (!bytes) {
@@ -95,6 +97,10 @@ namespace lattice::asset {
 			destroy(*motif);
 			return nullptr;
 		}
+		// The time of this thread: the GPU may still be copying.
+		const std::chrono::duration<double, std::milli> time = std::chrono::steady_clock::now() - start;
+		LATTICE_LOG_INFO(Asset, "Motif {} loaded in {:.1f} ms: {} KB, {} meshes, {} materials, {} textures", toText(path), time.count(),
+			bytes->size() / 1024, motif->_meshes.size(), motif->_materials.size(), motif->_textures.size());
 		return motif;
 	}
 
