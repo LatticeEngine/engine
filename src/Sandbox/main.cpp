@@ -9,6 +9,8 @@
 #include <variant>
 #include <vector>
 
+#include "Asset/AssetManager.h"
+#include "Asset/Motif.h"
 #include "Engine/Application.h"
 #include "Engine/ImageTexture.h"
 #include "Image/Image.h"
@@ -33,7 +35,7 @@
 
 // The demo of ADR-0021, step 12: a floor, a crate and spheres from polished to matte, lit by
 // the sun, a bulb that goes around and a torch that sweeps; the last two are
-// seen once the sun is down. It describes a scene and draws nothing.
+// seen once the sun is down. A toy car, the first model loaded from a file (ADR-0026), drives around them. It describes a scene and draws nothing.
 //
 // Drag with the left button to turn around the scene, wheel to come closer, 1, 2 and 3 to turn
 // the sun, the bulb and the torch on or off, 4 to stop and start the automatic exposure, 5 to turn the
@@ -123,6 +125,36 @@ namespace
 		Vec3 _center;
 		float _radiusX;
 		float _radiusZ;
+	};
+
+	// Drives around the middle of the scene, facing where it goes.
+	class Drive final : public Motion
+	{
+	public:
+		Drive(float period, float radius) : Motion(period), _radius(radius) {}
+
+	protected:
+		void move(Transform& transform, float angle) override
+		{
+			transform.setPosition(Vec3(std::cos(angle), 0.0f, std::sin(angle)) * _radius);
+			transform.setRotation(Quat::fromAxisAngle(Vec3::UNIT_Y, -angle));
+		}
+
+	private:
+		float _radius;
+	};
+
+	// Rolls forwards, like a wheel.
+	class Roll final : public Motion
+	{
+	public:
+		using Motion::Motion;
+
+	protected:
+		void move(Transform& transform, float angle) override
+		{
+			transform.setRotation(Quat::fromAxisAngle(Vec3::UNIT_X, angle));
+		}
 	};
 
 	// Looks from one side to the other. Angles in radians.
@@ -241,6 +273,7 @@ namespace
 			makeCamera();
 			_camera->node().addComponent<TitleStats>(window(), *_camera, renderer());
 			makeObjects(crateImage, tileNormals);
+			makeCar();
 			makeLights();
 		}
 
@@ -326,6 +359,21 @@ namespace
 				makeSphere(Vec3(x, 0.4f, 0.0f), makeMaterial("Plastic", color(0.75f, 0.12f, 0.10f), 0.0f, roughness));
 				makeSphere(Vec3(x, 0.4f, -1.2f), makeMaterial("Gold", color(1.0f, 0.86f, 0.57f), 1.0f, roughness));
 			}
+		}
+
+		void makeCar()
+		{
+			const lattice::asset::MotifRef motif = assets().loadMotif("Car.motif");
+			if (motif == nullptr)
+				return;	// the reason is in the log
+			constexpr float kSecondsPerLap = 24.0f;
+			constexpr float kLapRadius = 4.4f;
+			constexpr float kWheelRadius = 0.17f;
+			Node& car = motif->instantiate(scene());
+			car.addComponent<Drive>(kSecondsPerLap, kLapRadius);
+			for (const std::string_view name : { "WheelFrontLeft", "WheelFrontRight", "WheelBackLeft", "WheelBackRight" })
+				if (Node* wheel = car.findChild(name))
+					wheel->addComponent<Roll>(kSecondsPerLap * kWheelRadius / kLapRadius);	// without sliding
 		}
 
 		void makeLights()

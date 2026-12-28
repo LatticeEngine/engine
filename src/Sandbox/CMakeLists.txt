@@ -13,3 +13,8 @@ lattice_add_assets(lattice_app FILES
     Assets/Crate.png
     Assets/TileNormals.png
 )
+
+# The models, converted into assets/*.motif (ADR-0026).
+lattice_add_motifs(lattice_app FILES
+    Assets/Car.glb
+)
