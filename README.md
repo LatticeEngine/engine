@@ -38,6 +38,22 @@ ctest --test-dir build -C Debug --output-on-failure
 
 Targets: `lattice_core` (engine library), `lattice_app` (sandbox), `lattice_tests`, `lattice_docs`.
 
+## Credits
+
+Lattice is built with the work of these people. Thank you!
+
+| Library | Author | Used for | License |
+|---|---|---|---|
+| [stb_image](https://github.com/nothings/stb) | Sean Barrett and contributors | Reading image files | MIT or public domain ([text](third_party/stb/LICENSE)) |
+| [cgltf](https://github.com/jkuhlmann/cgltf) | Johannes Kuhlmann and contributors | Reading glTF models | MIT ([text](third_party/cgltf/LICENSE)) |
+| [jsmn](https://github.com/zserge/jsmn), inside cgltf | Serge Zaitsev | Reading the JSON of glTF models | MIT ([text](https://github.com/zserge/jsmn/blob/master/LICENSE)) |
+| [MikkTSpace](https://github.com/mmikk/MikkTSpace) | Morten S. Mikkelsen | Computing the tangents of models | zlib ([text](third_party/mikktspace/mikktspace.h), at the start) |
+| [bc7enc and rgbcx](https://github.com/richgel999/bc7enc_rdo) | Richard Geldreich, Jr. | Compressing textures to BC7 and BC5 | MIT or public domain ([text](third_party/bc7enc/LICENSE)) |
+| [GoogleTest](https://github.com/google/googletest) | Google and contributors | Unit tests | BSD 3-Clause ([text](https://github.com/google/googletest/blob/v1.15.2/LICENSE)) |
+
+The first five are copied in [`third_party`](third_party), where each folder has a README with the exact version.
+GoogleTest is downloaded when the tests are configured.
+
 ## License
 
 [MIT](LICENSE)
