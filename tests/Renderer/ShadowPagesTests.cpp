@@ -603,10 +603,19 @@ TEST_F(D3D12ShadowPages, AnObjectThatCastsNoneIsNotDrawn)
 	object.setMaterial({});	// the camera does not draw it either
 	render(100);
 	expectDepths({}, box);
-	// No object at all: the pages are empty.
+	// No object at all: the pages given are empty. The other places keep what an older frame drew there, and which
+	// places are given depends on the order of the threads of the GPU.
 	floor->getComponent<MeshRenderer>()->setCastsShadows(false);
 	render(100);
-	EXPECT_EQ(std::count(pool.begin(), pool.end(), 0.0f), static_cast<std::ptrdiff_t>(pool.size()));
+	ASSERT_FALSE(pages.empty());
+	for (const auto& [page, entry] : pages) {
+		int drawnTexels = 0;
+		for (std::uint32_t row = 0; row < 128; ++row) {
+			const auto first = pool.begin() + static_cast<std::ptrdiff_t>(((entry >> 8 & 0xFF) * 128 + row) * poolWidth + (entry & 0xFF) * 128);
+			drawnTexels += static_cast<int>(128 - std::count(first, first + 128, 0.0f));
+		}
+		EXPECT_EQ(drawnTexels, 0) << page;
+	}
 }
 
 TEST_F(D3D12ShadowPages, TheMeshesOfAnotherBlockAreDrawn)
