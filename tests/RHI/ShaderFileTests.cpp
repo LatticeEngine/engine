@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -32,6 +33,9 @@ namespace {
 	using lattice::rhi::kMaxStorageSlots;
 	using lattice::rhi::kMaxTextureSlots;
 	using lattice::rhi::kShaderFileVersion;
+	using lattice::rhi::maxSlots;
+	using lattice::rhi::registerLetter;
+	using lattice::rhi::spirvBinding;
 
 	class CaptureSink : public lattice::logging::Sink {
 	public:
@@ -499,9 +503,20 @@ namespace {
 	TEST_F(ShaderFile, AnotherFormatThanTheExpectedOneIsRefused)
 	{
 		std::vector<std::byte> file = encodeShaderFile(sample(), ShaderFormat::DXIL);
-		file[9] = std::byte{1};	// not DXIL
+		file[9] = std::byte{2};	// no format at all
 		EXPECT_FALSE(decodeShaderFile(file, ShaderFormat::DXIL, "format.shader").has_value());
 		EXPECT_EQ(errors.size(), 1u);
+	}
+
+	TEST_F(ShaderFile, TheFileOfAnotherBackendIsRefused)
+	{
+		const std::vector<std::byte> dxil = encodeShaderFile(sample(), ShaderFormat::DXIL);
+		const std::vector<std::byte> spirv = encodeShaderFile(sample(), ShaderFormat::SPIRV);
+		EXPECT_FALSE(decodeShaderFile(spirv, ShaderFormat::DXIL, "spirv.shader").has_value());
+		EXPECT_FALSE(decodeShaderFile(dxil, ShaderFormat::SPIRV, "dxil.shader").has_value());
+		EXPECT_EQ(errors.size(), 2u);
+		EXPECT_TRUE(decodeShaderFile(spirv, ShaderFormat::SPIRV, "spirv.shader").has_value());
+		EXPECT_EQ(errors.size(), 2u);
 	}
 
 	TEST_F(ShaderFile, ATruncatedBytecodeIsRefused)
@@ -558,4 +573,36 @@ namespace {
 		ASSERT_EQ(errors.size(), 1u);
 		EXPECT_NE(errors[0].find("b2"), std::string::npos);
 	}
+}
+
+// --- The binding numbers of Vulkan (ADR-0027, section 6) ---
+
+TEST(SpirvBinding, TheLettersFollowEachOther)
+{
+	// The numbers of the ADR: CMake gives the same shifts to DXC.
+	EXPECT_EQ(spirvBinding(ShaderBindingKind::ConstantBuffer, 0), 0u);
+	EXPECT_EQ(spirvBinding(ShaderBindingKind::ConstantBuffer, 7), 7u);
+	EXPECT_EQ(spirvBinding(ShaderBindingKind::Texture, 0), 8u);
+	EXPECT_EQ(spirvBinding(ShaderBindingKind::Texture, 23), 31u);
+	EXPECT_EQ(spirvBinding(ShaderBindingKind::Sampler, 0), 32u);
+	EXPECT_EQ(spirvBinding(ShaderBindingKind::Sampler, 7), 39u);
+	EXPECT_EQ(spirvBinding(ShaderBindingKind::StorageBuffer, 0), 40u);
+	EXPECT_EQ(spirvBinding(ShaderBindingKind::StorageBuffer, 7), 47u);
+}
+
+TEST(SpirvBinding, TheKindsOfALetterShareItsNumbers)
+{
+	EXPECT_EQ(spirvBinding(ShaderBindingKind::Buffer, 3), spirvBinding(ShaderBindingKind::Texture, 3));
+	EXPECT_EQ(spirvBinding(ShaderBindingKind::TextureCube, 3), spirvBinding(ShaderBindingKind::Texture, 3));
+	EXPECT_EQ(spirvBinding(ShaderBindingKind::StorageTexture, 3), spirvBinding(ShaderBindingKind::StorageBuffer, 3));
+	EXPECT_EQ(spirvBinding(ShaderBindingKind::StorageTextureArray, 3), spirvBinding(ShaderBindingKind::StorageBuffer, 3));
+}
+
+TEST(SpirvBinding, TwoRegistersNeverHaveTheSameNumber)
+{
+	std::set<std::uint32_t> numbers;
+	for (const ShaderBindingKind kind : { ShaderBindingKind::ConstantBuffer, ShaderBindingKind::Texture, ShaderBindingKind::Sampler, ShaderBindingKind::StorageBuffer })
+		for (std::uint32_t slot = 0; slot < maxSlots(kind); ++slot)
+			EXPECT_TRUE(numbers.insert(spirvBinding(kind, slot)).second) << registerLetter(kind) << slot;
+	EXPECT_EQ(numbers.size(), kMaxConstantBufferSlots + kMaxTextureSlots + kMaxSamplerSlots + kMaxStorageSlots);
 }

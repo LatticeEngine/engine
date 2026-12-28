@@ -82,6 +82,19 @@ else()
     message(STATUS "Lattice: dxc not found, shaders will not be compiled")
 endif()
 
+# The DXC that writes SPIR-V, for Vulkan (ADR-0027, section 6): the one of the Windows SDK cannot. Only looked for in
+# the Vulkan SDK, because the first dxc of the PATH is often the other one.
+find_program(LATTICE_DXC_SPIRV NAMES dxc HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin" NO_DEFAULT_PATH
+             DOC "Path to the dxc of the Vulkan SDK, which writes SPIR-V")
+if(LATTICE_DXC_SPIRV)
+    message(STATUS "Lattice: SPIR-V compiler ${LATTICE_DXC_SPIRV}")
+elseif(LATTICE_REQUIRE_VULKAN)
+    message(FATAL_ERROR "Lattice: the dxc of the Vulkan SDK was not found. Install the SDK and open a new terminal, or "
+                        "set LATTICE_DXC_SPIRV to its path.")
+else()
+    message(STATUS "Lattice: Vulkan SDK not found, no shaders for Vulkan")
+endif()
+
 # The folder of <target>'s executable, as the build lays it out: <binary dir>/<Config>/ with Visual
 # Studio, <binary dir>/ with single-configuration generators. OUTPUT cannot use $<TARGET_FILE_DIR>.
 # baseVar receives the same folder without the configuration.
@@ -100,15 +113,23 @@ function(_lattice_executable_dir target baseVar dirVar)
     endif()
 endfunction()
 
+# How DXC writes SPIR-V (ADR-0027, section 6): the structs have the same bytes as in D3D12, an image has the format
+# the C++ gave it, and SV_VertexID and SV_InstanceID count from 0 at each draw, as in D3D12.
+# HLSL has four rows of registers and Vulkan one: b is at 0, t at 8, s at 32 and u at 40. These are the numbers of
+# rhi::spirvBinding, and lattice_shader_tool stops the build if they differ.
+set(LATTICE_SPIRV_FLAGS -spirv -fspv-target-env=vulkan1.3 -fvk-use-dx-layout -fspv-use-unknown-image-format
+    -fvk-support-nonzero-base-vertex -fvk-support-nonzero-base-instance
+    -fvk-b-shift 0 0 -fvk-t-shift 8 0 -fvk-s-shift 32 0 -fvk-u-shift 40 0)
+
 # The command that compiles one shader for <target>, common to lattice_add_shaders and
-# lattice_add_surfaces.
+# lattice_add_surfaces: for D3D12, and for Vulkan if its SDK is there.
 #     STEM          <Name>.<stage>, the start of the names of the files it writes
 #     STAGE         vs, ps or cs
 #     KIND          shader, or surface: the tool then checks the slots it reads (ADR-0021)
 #     COMPILED      the file given to DXC
 #     SOURCE        the file its author edits, named in the messages; often the same
 #     INCLUDE_DIRS  where #include looks
-#     OUTPUT        the variable that receives the path of the .shader file
+#     OUTPUT        the variable that receives the paths of the .shader files
 function(_lattice_add_shader_command target)
     cmake_parse_arguments(PARSE_ARGV 1 ARG "" "STEM;STAGE;KIND;COMPILED;SOURCE;OUTPUT" "INCLUDE_DIRS")
 
@@ -124,7 +145,8 @@ function(_lattice_add_shader_command target)
     set(intermediateDir "${binaryDir}/shaders.dir/$<CONFIG>")
     set(dxil "${intermediateDir}/${ARG_STEM}.dxil")
     set(depfile "${intermediateDir}/${ARG_STEM}.dxil.d")
-    set(output "${outputDir}/${ARG_STEM}.d3d12.shader")
+    set(d3d12Output "${outputDir}/${ARG_STEM}.d3d12.shader")
+    set(output ${d3d12Output})
     get_filename_component(fileName ${ARG_SOURCE} NAME)
 
     set(includes "")
@@ -134,15 +156,31 @@ function(_lattice_add_shader_command target)
 
     # -MF only writes the list of included files, it does not compile: two calls.
     # $<SEMICOLON> keeps the Debug flags in one list item until COMMAND_EXPAND_LISTS splits them.
-    set(flags -HV 2021 -WX -Zpc -E main -T ${ARG_STAGE}_6_0 ${includes}
-        "$<IF:$<CONFIG:Debug>,-Od$<SEMICOLON>-Zi$<SEMICOLON>-Qembed_debug,-O3>")
+    set(commonFlags -HV 2021 -WX -Zpc -E main -T ${ARG_STAGE}_6_0 ${includes})
+    set(flags ${commonFlags} "$<IF:$<CONFIG:Debug>,-Od$<SEMICOLON>-Zi$<SEMICOLON>-Qembed_debug,-O3>")
+
+    # The same shader for Vulkan. The tool writes both files in one run: it finds the bindings in the DXIL.
+    set(spirvCommand "")
+    set(spirvOptions "")
+    if(LATTICE_DXC_SPIRV)
+        set(spirv "${intermediateDir}/${ARG_STEM}.spv")
+        set(spirvOutput "${outputDir}/${ARG_STEM}.vulkan.shader")
+        # -O1 in Debug, not -Od, which leaves in the SPIR-V the resources the shader never reads: the pipeline does
+        # not have them.
+        set(spirvCommand COMMAND ${LATTICE_DXC_SPIRV} ${commonFlags} ${LATTICE_SPIRV_FLAGS}
+            "$<IF:$<CONFIG:Debug>,-O1$<SEMICOLON>-Zi,-O3>" -Fo ${spirv} ${ARG_COMPILED})
+        set(spirvOptions --spirv ${spirv} --spirv-output ${spirvOutput})
+        list(APPEND output ${spirvOutput})
+    endif()
+
     add_custom_command(
         OUTPUT ${output}
         COMMAND ${CMAKE_COMMAND} -E make_directory ${outputDir} ${intermediateDir}
         COMMAND ${LATTICE_DXC} ${flags} -Fo ${dxil} -MF ${depfile} ${ARG_COMPILED}
         COMMAND ${LATTICE_DXC} ${flags} -Fo ${dxil} ${ARG_COMPILED}
+        ${spirvCommand}
         COMMAND $<TARGET_FILE:lattice_shader_tool> --dxc-dir ${dxcDir} --stage ${ARG_STAGE} --kind ${ARG_KIND}
-                --input ${dxil} --output ${output} --source ${ARG_SOURCE}
+                --input ${dxil} --output ${d3d12Output} --source ${ARG_SOURCE} ${spirvOptions}
         MAIN_DEPENDENCY ${ARG_SOURCE}
         # The tool is built first, and a new tool rewrites every .shader file.
         DEPENDS lattice_shader_tool ${ARG_COMPILED}
@@ -151,7 +189,7 @@ function(_lattice_add_shader_command target)
         COMMAND_EXPAND_LISTS
         VERBATIM
     )
-    set(${ARG_OUTPUT} ${output} PARENT_SCOPE)
+    set(${ARG_OUTPUT} "${output}" PARENT_SCOPE)
 endfunction()
 
 # lattice_add_shaders(<target>
@@ -161,6 +199,7 @@ endfunction()
 # Compiles each shader at build time into the shaders/ folder next to <target>'s executable
 # (ADR-0017): DXC writes Triangle.vs.dxil in the build's shaders.dir/, then lattice_shader_tool
 # reads its reflection and writes shaders/Triangle.vs.d3d12.shader (ADR-0018, section 4).
+# With the Vulkan SDK, it also makes shaders/Triangle.vs.vulkan.shader from the same source (ADR-0027, section 6).
 # <target> is built after its shaders, a shader that does not compile or that uses a resource the
 # engine cannot bind fails the build, and editing a shader, one of the .hlsli files it includes or
 # the tool rebuilds it. The shader's own folder is on the include path.

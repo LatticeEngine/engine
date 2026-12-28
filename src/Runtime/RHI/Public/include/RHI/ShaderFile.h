@@ -27,9 +27,10 @@
 #include "RHI/Shader.h"
 
 namespace lattice::rhi {
-	/// The bytecode format inside a .shader file.
+	/// The bytecode format inside a .shader file. The numbers are written in the files.
 	enum class ShaderFormat : std::uint8_t {
-		DXIL = 0,	///< D3D12; SPIR-V comes with the Vulkan backend
+		DXIL = 0,	///< D3D12
+		SPIRV = 1	///< Vulkan (ADR-0027, section 6)
 	};
 
 	/// The first four bytes of every .shader file.
@@ -78,6 +79,26 @@ namespace lattice::rhi {
 		case ShaderBindingKind::StorageTextureArray: return 'u';
 		}
 		return '?';
+	}
+
+	/// The binding number of a register in Vulkan, which has one row of numbers where HLSL has four letters
+	/// (ADR-0027, section 6): b0-b7 are 0-7, t0-t23 are 8-31, s0-s7 are 32-39 and u0-u7 are 40-47. The shifts
+	/// given to DXC when it writes the SPIR-V must be the same.
+	/// @param slot Less than maxSlots(kind).
+	[[nodiscard]] constexpr std::uint32_t spirvBinding(ShaderBindingKind kind, std::uint32_t slot) noexcept
+	{
+		// Each letter starts where the one before ends.
+		constexpr std::uint32_t firstTexture = kMaxConstantBufferSlots;
+		constexpr std::uint32_t firstSampler = firstTexture + kMaxTextureSlots;
+		constexpr std::uint32_t firstStorage = firstSampler + kMaxSamplerSlots;
+
+		switch (registerLetter(kind)) {
+		case 'b': return slot;
+		case 't': return firstTexture + slot;
+		case 's': return firstSampler + slot;
+		case 'u': return firstStorage + slot;
+		}
+		return 0;
 	}
 
 	/// Builds the whole .shader file in memory, in the layout above.

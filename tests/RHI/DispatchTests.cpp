@@ -11,12 +11,9 @@
 #include <utility>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/DescriptorHeaps.h"
-#include "D3D12/Device.h"
 #include "Logging/Logger.h"
 #include "RHI/Buffer.h"
+#include "RHI/BufferStates.h"
 #include "RHI/CommandList.h"
 #include "RHI/Device.h"
 #include "RHI/Format.h"
@@ -24,16 +21,15 @@
 #include "RHI/Readback.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0022, step 2: compute shaders run, and the CPU reads what they wrote. The shader is
-// tests/Shaders/Accumulate.cs.hlsl: result = result * factor + input. The debug layer must have
-// nothing to say about any of these tests. They need a GPU that runs Direct3D 12; without one (CI),
-// they are skipped.
+// tests/Shaders/Accumulate.cs.hlsl: result = result * factor + input. The validation layer must
+// have nothing to say about any of these tests. These tests run on each backend.
 
 namespace {
+	using lattice::tests::DeviceTest;
 	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::rhi::BufferDesc;
 	using lattice::rhi::BufferHandle;
 	using lattice::rhi::BufferUsage;
@@ -57,77 +53,15 @@ namespace {
 		std::uint32_t reserved[2]{};
 	};
 
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
-
-	ShaderBytecode load(std::string_view name, ShaderStage stage)
-	{
-		std::optional<ShaderBytecode> shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, name, stage);
-		return shader ? std::move(*shader) : ShaderBytecode{};
-	}
-
-	class D3D12Dispatch : public ::testing::Test {
+	class GpuDispatch : public DeviceTest {
 	protected:
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			accumulate = createPipeline("Accumulate");
 			ASSERT_FALSE(accumulate.isNull());
-		}
-
-		void TearDown() override
-		{
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
 		}
 
 		ComputePipelineHandle createPipeline(std::string_view name)
@@ -211,24 +145,19 @@ namespace {
 			EXPECT_NE(error.find(text), std::string::npos) << error;
 		}
 
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		ComputePipelineHandle accumulate;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel = Level::Info;
 	};
 }
 
 // --- What runs ---
 
-TEST_F(D3D12Dispatch, AShaderComputesWhatTheCpuReads)
+TEST_P(GpuDispatch, AShaderComputesWhatTheCpuReads)
 {
 	const BufferHandle input = buffer({ 1, 2, 3, 4 });
 	const BufferHandle result = buffer({ 10, 20, 30, 40 });
 	ReadbackHandle readback;
 	frame([&] {
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 		setAll(input, result, { 2, 3 });
 		list->dispatch(1);
 		list->barrier(result, ResourceState::ShaderWrite, ResourceState::CopySource);
@@ -237,7 +166,7 @@ TEST_F(D3D12Dispatch, AShaderComputesWhatTheCpuReads)
 	EXPECT_EQ(take(readback), (Numbers{ 21, 42, 63, 40 }));	// count is 3: the last one does not change
 }
 
-TEST_F(D3D12Dispatch, SeveralGroupsShareTheWork)
+TEST_P(GpuDispatch, SeveralGroupsShareTheWork)
 {
 	Numbers values(1000);
 	Numbers expected(1000);
@@ -249,6 +178,7 @@ TEST_F(D3D12Dispatch, SeveralGroupsShareTheWork)
 	const BufferHandle result = buffer(Numbers(1000, 5));
 	ReadbackHandle readback;
 	frame([&] {
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 		setAll(input, result, { 1, 1000 });
 		list->dispatch(16);	// 16 * 64 = 1024 threads
 		list->barrier(result, ResourceState::ShaderWrite, ResourceState::CopySource);
@@ -257,12 +187,13 @@ TEST_F(D3D12Dispatch, SeveralGroupsShareTheWork)
 	EXPECT_EQ(take(readback), expected);
 }
 
-TEST_F(D3D12Dispatch, ADispatchSeesWhatThePreviousOneWrote)
+TEST_P(GpuDispatch, ADispatchSeesWhatThePreviousOneWrote)
 {
 	const BufferHandle input = buffer({ 1, 2 });
 	const BufferHandle result = buffer({ 0, 0 });
 	ReadbackHandle readback;
 	frame([&] {
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 		setAll(input, result, { 1, 2 });
 		list->dispatch(1);													// 1, 2
 		list->barrier(result, ResourceState::ShaderWrite, ResourceState::ShaderWrite);
@@ -276,13 +207,15 @@ TEST_F(D3D12Dispatch, ADispatchSeesWhatThePreviousOneWrote)
 	EXPECT_EQ(take(readback), (Numbers{ 111, 222 }));
 }
 
-TEST_F(D3D12Dispatch, TheResultOfOneIsTheInputOfTheNext)
+TEST_P(GpuDispatch, TheResultOfOneIsTheInputOfTheNext)
 {
 	const BufferHandle first = buffer({ 1, 2 });
 	const BufferHandle second = buffer({ 0, 0 });
 	const BufferHandle third = buffer({ 100, 100 });
 	ReadbackHandle readback;
 	frame([&] {
+		list->barrier(second, ResourceState::ShaderRead, ResourceState::ShaderWrite);
+		list->barrier(third, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 		setAll(first, second, { 1, 2 });
 		list->dispatch(1);
 		list->barrier(second, ResourceState::ShaderWrite, ResourceState::ShaderRead);
@@ -295,14 +228,53 @@ TEST_F(D3D12Dispatch, TheResultOfOneIsTheInputOfTheNext)
 	EXPECT_EQ(take(readback), (Numbers{ 101, 102 }));
 }
 
-TEST_F(D3D12Dispatch, ADispatchReadsWhatTheCpuJustWrote)
+TEST_P(GpuDispatch, BothQueuesKnowTheStatesOfComputeAndCopies)
+{
+	// ComputeRead and CopyDest (ADR-0027, section 1). A state the backend does not translate would be
+	// COMMON for D3D12, and the debug layer would complain at the next barrier.
+	for (const lattice::rhi::QueueType queue : { lattice::rhi::QueueType::Graphics, lattice::rhi::QueueType::Compute }) {
+		SCOPED_TRACE(queue == lattice::rhi::QueueType::Compute ? "compute queue" : "graphics queue");
+		const BufferHandle first = buffer({ 1, 2 });
+		const BufferHandle second = buffer({ 0, 0 });
+		const BufferHandle third = buffer({ 100, 100 });
+		// Out of ShaderRead, which the compute queue cannot do.
+		list = device->createCommandList();
+		ASSERT_NE(list, nullptr);
+		frame([&] {
+			list->barrier(second, ResourceState::ShaderRead, ResourceState::ShaderWrite);
+			list->barrier(third, ResourceState::ShaderRead, ResourceState::ShaderWrite);
+		});
+		device->waitIdle();
+		list = device->createCommandList(queue);
+		ASSERT_NE(list, nullptr);
+		ReadbackHandle readback;
+		frame([&] {
+			setAll(first, second, { 1, 2 });
+			list->dispatch(1);
+			list->barrier(second, ResourceState::ShaderWrite, ResourceState::ComputeRead);
+			list->setBuffer(0, second);
+			list->setStorageBuffer(0, third);
+			list->dispatch(1);
+			list->barrier(second, ResourceState::ComputeRead, ResourceState::CopyDest);
+			list->barrier(second, ResourceState::CopyDest, ResourceState::CopySource);
+			list->barrier(third, ResourceState::ShaderWrite, ResourceState::CopySource);
+			readback = list->readBuffer(third, 0, 8);
+		});
+		EXPECT_EQ(take(readback), (Numbers{ 101, 102 }));
+	}
+}
+
+TEST_P(GpuDispatch, ADispatchReadsWhatTheCpuJustWrote)
 {
 	const BufferHandle input = buffer({ 1, 2 });
 	const BufferHandle result = buffer({ 0, 0 });
 	const Numbers update{ 7, 8 };
 	ReadbackHandle readback;
 	frame([&] {
+		list->barrier(input, ResourceState::ShaderRead, ResourceState::CopyDest);
 		list->updateBuffer(input, 0, update.data(), 8);
+		list->barrier(input, ResourceState::CopyDest, ResourceState::ShaderRead);
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 		setAll(input, result, { 1, 2 });
 		list->dispatch(1);
 		list->barrier(result, ResourceState::ShaderWrite, ResourceState::CopySource);
@@ -311,28 +283,99 @@ TEST_F(D3D12Dispatch, ADispatchReadsWhatTheCpuJustWrote)
 	EXPECT_EQ(take(readback), update);
 }
 
-TEST_F(D3D12Dispatch, ABufferIsReadyAgainInTheNextFrame)
+TEST_P(GpuDispatch, ABufferIsReadyAgainInTheNextFrame)
 {
-	// No barrier between two lists: the buffer is back in Common at the start of each one.
+	// Each list starts from the state the one before left the buffer in.
 	const BufferHandle input = buffer({ 1, 2 });
 	const BufferHandle result = buffer({ 0, 0 });
 	for (int i = 0; i < 5; ++i) {
 		frame([&] {
+			list->barrier(result, i == 0 ? ResourceState::ShaderRead : ResourceState::ShaderWrite, ResourceState::ShaderWrite);
 			setAll(input, result, { 1, 2 });
 			list->dispatch(1);
 		});
 	}
 	ReadbackHandle readback;
-	frame([&] { readback = list->readBuffer(result, 0, 8); });
+	frame([&] {
+		list->barrier(result, ResourceState::ShaderWrite, ResourceState::CopySource);
+		readback = list->readBuffer(result, 0, 8);
+	});
 	EXPECT_EQ(take(readback), (Numbers{ 5, 10 }));
 }
 
-TEST_F(D3D12Dispatch, ZeroGroupsDoNothing)
+TEST_P(GpuDispatch, ABufferKeepsItsStateFromOneListToTheNext)
+{
+	// The first thing a list does with a buffer can be a barrier from the state the previous list left it
+	// in (ADR-0027, section 1). D3D12 has put it back in COMMON meanwhile: the backend must hide it.
+	const BufferHandle input = buffer({ 1, 2 });
+	const BufferHandle result = buffer({ 0, 0 });
+	frame([&] {
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::ShaderWrite);
+		setAll(input, result, { 1, 2 });
+		list->dispatch(1);													// 1, 2
+	});
+	frame([&] {
+		list->barrier(result, ResourceState::ShaderWrite, ResourceState::ShaderWrite);
+		setAll(input, result, { 1, 2 });
+		list->dispatch(1);													// 2, 4
+		list->barrier(result, ResourceState::ShaderWrite, ResourceState::ShaderRead);
+	});
+	const BufferHandle total = buffer({ 100, 100 });
+	frame([&] {
+		list->barrier(total, ResourceState::ShaderRead, ResourceState::ShaderWrite);
+		setAll(result, total, { 1, 2 });
+		list->dispatch(1);													// 102, 104
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::ShaderWrite);
+	});
+	ReadbackHandle readback;
+	frame([&] {
+		list->barrier(total, ResourceState::ShaderWrite, ResourceState::CopySource);
+		readback = list->readBuffer(total, 0, 8);
+	});
+	EXPECT_EQ(take(readback), (Numbers{ 102, 104 }));
+}
+
+TEST_P(GpuDispatch, ABarrierAloneInAListIsEnough)
+{
+	// Nothing uses the buffer in the second list: the third one still finds it in the state it gave.
+	const BufferHandle input = buffer({ 1, 2 });
+	const BufferHandle result = buffer({ 0, 0 });
+	frame([&] {
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::ShaderWrite);
+		setAll(input, result, { 1, 2 });
+		list->dispatch(1);
+	});
+	frame([&] { list->barrier(result, ResourceState::ShaderWrite, ResourceState::ComputeRead); });
+	ReadbackHandle readback;
+	frame([&] {
+		list->barrier(result, ResourceState::ComputeRead, ResourceState::CopySource);
+		readback = list->readBuffer(result, 0, 8);
+	});
+	EXPECT_EQ(take(readback), (Numbers{ 1, 2 }));
+}
+
+TEST_P(GpuDispatch, ABarrierBetweenEqualStatesIsAccepted)
+{
+	// Two copies in a row need one in the RHI (ADR-0027, section 1). D3D12 refuses a transition to the same
+	// state: the backend must not record it.
+	const BufferHandle numbers = buffer({ 1, 2 });
+	ReadbackHandle readback;
+	frame([&] {
+		list->barrier(numbers, ResourceState::ShaderRead, ResourceState::CopyDest);
+		list->barrier(numbers, ResourceState::CopyDest, ResourceState::CopyDest);
+		list->barrier(numbers, ResourceState::CopyDest, ResourceState::CopySource);
+		readback = list->readBuffer(numbers, 0, 8);
+	});
+	EXPECT_EQ(take(readback), (Numbers{ 1, 2 }));
+}
+
+TEST_P(GpuDispatch, ZeroGroupsDoNothing)
 {
 	const BufferHandle input = buffer({ 1, 2 });
 	const BufferHandle result = buffer({ 3, 4 });
 	ReadbackHandle readback;
 	frame([&] {
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 		setAll(input, result, { 1, 2 });
 		list->dispatch(0);
 		list->barrier(result, ResourceState::ShaderWrite, ResourceState::CopySource);
@@ -341,9 +384,50 @@ TEST_F(D3D12Dispatch, ZeroGroupsDoNothing)
 	EXPECT_EQ(take(readback), (Numbers{ 3, 4 }));
 }
 
+// --- Forgotten barriers (ADR-0027, section 1) ---
+
+TEST_P(GpuDispatch, AForgottenFirstBarrierIsAnError)
+{
+	if (!lattice::rhi::kChecksStates)
+		GTEST_SKIP() << "checked in Debug only";
+	// D3D12 accepts all of this: only our check can see it, when the list is submitted.
+	const BufferHandle input = buffer({ 1, 2 });
+	const BufferHandle result = buffer({ 0, 0 });
+	frame([&] {
+		setAll(input, result, { 1, 2 });
+		list->dispatch(1);
+	});
+	expectError("Wrong or missing barrier on buffer \"Test numbers\"");
+	frame([&] { list->barrier(result, ResourceState::ShaderWrite, ResourceState::CopySource); });
+	expectError("first needs it in ShaderWrite, and the lists before left it in ShaderRead");
+}
+
+TEST_P(GpuDispatch, ABarrierForgottenBetweenTwoCommandsIsAnError)
+{
+	if (!lattice::rhi::kChecksStates)
+		GTEST_SKIP() << "checked in Debug only";
+	const BufferHandle input = buffer({ 1, 2 });
+	const BufferHandle result = buffer({ 0, 0 });
+	frame([&] {
+		list->barrier(input, ResourceState::ShaderRead, ResourceState::CopyDest);
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::ShaderWrite);
+		setAll(input, result, { 1, 2 });
+		list->dispatch(1);
+		expectError("a command needs it in ShaderRead or ComputeRead, and it is in CopyDest");
+		// The table is not built again for this one: it is checked all the same.
+		list->barrier(input, ResourceState::CopyDest, ResourceState::ShaderRead);
+		list->barrier(result, ResourceState::ShaderWrite, ResourceState::ComputeRead);
+		list->dispatch(1);
+		expectError("a command needs it in ShaderWrite, and it is in ComputeRead");
+	});
+	// Each buffer had its error: submitting adds none.
+	Logger::getInstance().flush();
+	EXPECT_TRUE(errors.empty());
+}
+
 // --- Draws and dispatches together ---
 
-TEST_F(D3D12Dispatch, ADrawReadsWhatADispatchWrote)
+TEST_P(GpuDispatch, ADrawReadsWhatADispatchWrote)
 {
 	const PipelineHandle draw = createDrawPipeline();
 	ASSERT_FALSE(draw.isNull());
@@ -369,6 +453,7 @@ TEST_F(D3D12Dispatch, ADrawReadsWhatADispatchWrote)
 		return image;
 	};
 	frame([&] {
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 		// Everything is set once, both pipelines first. The constants serve both.
 		list->setRenderTarget(target);
 		list->setViewport({ 0, 0, 4, 4 });
@@ -393,7 +478,7 @@ TEST_F(D3D12Dispatch, ADrawReadsWhatADispatchWrote)
 	}
 }
 
-TEST_F(D3D12Dispatch, ADrawWithoutItsBufferIsSkipped)
+TEST_P(GpuDispatch, ADrawWithoutItsBufferIsSkipped)
 {
 	const PipelineHandle draw = createDrawPipeline();
 	lattice::rhi::TextureDesc desc;
@@ -413,12 +498,13 @@ TEST_F(D3D12Dispatch, ADrawWithoutItsBufferIsSkipped)
 
 // --- What is refused ---
 
-TEST_F(D3D12Dispatch, ADispatchNeedsEverythingItsShaderUses)
+TEST_P(GpuDispatch, ADispatchNeedsEverythingItsShaderUses)
 {
 	const BufferHandle input = buffer({ 1, 2 });
 	const BufferHandle result = buffer({ 3, 4 });
 	ReadbackHandle readback;
 	frame([&] {
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 		list->dispatch(1);
 		expectError("Dispatch skipped: no compute pipeline is set");
 		list->setComputePipeline(accumulate);
@@ -440,7 +526,7 @@ TEST_F(D3D12Dispatch, ADispatchNeedsEverythingItsShaderUses)
 	EXPECT_EQ(take(readback), (Numbers{ 4, 6 }));
 }
 
-TEST_F(D3D12Dispatch, ANewListForgetsEverything)
+TEST_P(GpuDispatch, ANewListForgetsEverything)
 {
 	const BufferHandle input = buffer({ 1 });
 	const BufferHandle result = buffer({ 0 });
@@ -455,7 +541,7 @@ TEST_F(D3D12Dispatch, ANewListForgetsEverything)
 	});
 }
 
-TEST_F(D3D12Dispatch, TheElementsMustHaveTheSizeOfTheShader)
+TEST_P(GpuDispatch, TheElementsMustHaveTheSizeOfTheShader)
 {
 	const BufferHandle pairs = buffer({ 1, 2, 3, 4 }, 8);
 	const BufferHandle numbers = buffer({ 1, 2, 3, 4 });
@@ -470,7 +556,7 @@ TEST_F(D3D12Dispatch, TheElementsMustHaveTheSizeOfTheShader)
 	});
 }
 
-TEST_F(D3D12Dispatch, AWrongBufferIsNotSet)
+TEST_P(GpuDispatch, AWrongBufferIsNotSet)
 {
 	const BufferHandle vertices = buffer({ 1, 2 }, 4, BufferUsage::Vertex);
 	const BufferHandle numbers = buffer({ 1, 2 });
@@ -492,7 +578,7 @@ TEST_F(D3D12Dispatch, AWrongBufferIsNotSet)
 	});
 }
 
-TEST_F(D3D12Dispatch, ATextureTakesThePlaceOfABuffer)
+TEST_P(GpuDispatch, ATextureTakesThePlaceOfABuffer)
 {
 	const std::uint32_t pixel = 0xFFFFFFFF;
 	const std::array<lattice::rhi::TextureLevel, 1> levels{ { { &pixel } } };
@@ -507,6 +593,7 @@ TEST_F(D3D12Dispatch, ATextureTakesThePlaceOfABuffer)
 	const BufferHandle result = buffer({ 0 });
 	ReadbackHandle readback;
 	frame([&] {
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 		setAll(input, result, { 1, 1 });
 		list->setTexture(0, texture);
 		list->dispatch(1);
@@ -519,7 +606,7 @@ TEST_F(D3D12Dispatch, ATextureTakesThePlaceOfABuffer)
 	EXPECT_EQ(take(readback), (Numbers{ 1 }));
 }
 
-TEST_F(D3D12Dispatch, ADestroyedBufferSkipsTheDispatch)
+TEST_P(GpuDispatch, ADestroyedBufferSkipsTheDispatch)
 {
 	const BufferHandle input = buffer({ 1 });
 	const BufferHandle result = buffer({ 0 });
@@ -532,21 +619,4 @@ TEST_F(D3D12Dispatch, ADestroyedBufferSkipsTheDispatch)
 	});
 }
 
-TEST_F(D3D12Dispatch, ADestroyedBufferGivesItsViewsBack)
-{
-	// Two views each: without them back, the heap would be full halfway.
-	for (std::uint32_t i = 0; i < 4; ++i) {
-		std::vector<BufferHandle> buffers;
-		for (std::uint32_t j = 0; j < lattice::d3d12::DescriptorHeaps::kMaxViews / 6; ++j) {
-			BufferDesc desc;
-			desc.usage = BufferUsage::Storage;
-			desc.size = 16;
-			desc.stride = 16;
-			buffers.push_back(device->createBuffer(desc));
-			ASSERT_FALSE(buffers.back().isNull()) << i << ", " << j;
-		}
-		for (const BufferHandle handle : buffers)
-			device->destroy(handle);
-		device->waitIdle();
-	}
-}
+LATTICE_TEST_ON_EACH_BACKEND(GpuDispatch);

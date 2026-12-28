@@ -68,7 +68,7 @@ namespace lattice::renderer {
 		/// @param objects firstDraw and maxDraws are filled here.
 		/// @param blocks Those of the objects: ShadowObjectConstants::block is a place in it.
 		void draw(rhi::CommandList& commandList, const ShadowPages& pages, const FrameConstants& frame, std::span<ShadowObjectConstants> objects, std::span<const ShadowBlock> blocks);
-		/// Puts everything back as it was before draw(), which the same list can then call again.
+		/// Puts the pool back in the DepthWrite state, once nothing reads it: the same list can then call draw() again.
 		void finish(rhi::CommandList& commandList);
 
 		/// A D32Float depth target, in the DepthWrite state outside of draw() and finish(). Null before resize().
@@ -101,7 +101,6 @@ namespace lattice::renderer {
 		bool _isNew{ false };				// the texture has never been cleared
 		rhi::PipelineHandle _clear;			// of the pages to draw
 		rhi::PipelineHandle _pipeline;
-		bool _hasDrawn{ false };			// draw() has used the lists
 
 		std::vector<rhi::ReadbackHandle> _lost;	// the start of _counts, on its way to the CPU, the oldest first
 		bool _lostLogged{ false };

@@ -1,0 +1,213 @@
+#include "Support/DeviceTest.h"
+
+#include <algorithm>
+#include <optional>
+#include <utility>
+
+#include <d3d12sdklayers.h>
+#include <wrl/client.h>
+
+#include "D3D12/Buffer.h"
+#include "D3D12/Device.h"
+#include "D3D12/Pipeline.h"
+#include "D3D12RHI/ReadBuffer.h"
+
+namespace lattice::tests {
+	namespace {
+		using logging::Level;
+
+		class CaptureSink : public logging::Sink {
+		public:
+			CaptureSink(std::vector<std::string>& errors, std::vector<std::string>& warnings) : _errors(errors), _warnings(warnings) {}
+			void write(Level level, logging::Category, std::string_view message, std::string_view) override
+			{
+				if (level >= Level::Error)
+					_errors.emplace_back(message);
+				else if (level == Level::Warn)
+					_warnings.emplace_back(message);
+			}
+		private:
+			std::vector<std::string>& _errors;
+			std::vector<std::string>& _warnings;
+		};
+
+		class D3D12Messages : public ValidationMessages {
+		public:
+			explicit D3D12Messages(d3d12::Device& device)
+			{
+				// Missing without the debug layer.
+				if (SUCCEEDED(device.nativeDevice().QueryInterface(IID_PPV_ARGS(&_queue))))
+					_queue->ClearStoredMessages();
+			}
+
+			std::vector<std::string> take() override
+			{
+				std::vector<std::string> messages;
+				if (!_queue)
+					return messages;
+				for (UINT64 i = 0; i < _queue->GetNumStoredMessages(); ++i) {
+					SIZE_T length = 0;
+					_queue->GetMessage(i, nullptr, &length);
+					std::vector<std::byte> storage(length);
+					auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
+					if (FAILED(_queue->GetMessage(i, message, &length)))
+						messages.emplace_back("a message of the debug layer could not be read");
+					else if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
+						messages.emplace_back(message->pDescription);
+				}
+				_queue->ClearStoredMessages();
+				return messages;
+			}
+
+		private:
+			Microsoft::WRL::ComPtr<ID3D12InfoQueue> _queue;
+		};
+
+		// device as the one of Direct3D 12; nullptr, and a failure, if it is of a backend this file does
+		// not know yet.
+		d3d12::Device* asD3D12(rhi::Device& device)
+		{
+			if (device.backend() == rhi::Backend::D3D12)
+				return static_cast<d3d12::Device*>(&device);
+			ADD_FAILURE() << "DeviceTest.cpp does not know this backend";
+			return nullptr;
+		}
+	}
+
+	std::vector<rhi::Backend> testedBackends()
+	{
+		return { rhi::Backend::D3D12 };
+	}
+
+	std::string backendName(const testing::TestParamInfo<rhi::Backend>& info)
+	{
+		switch (info.param) {
+		case rhi::Backend::D3D12:  return "D3D12";
+		case rhi::Backend::Vulkan: return "Vulkan";
+		case rhi::Backend::OpenGL: return "OpenGL";
+		case rhi::Backend::Auto:   break;
+		}
+		return "Auto";
+	}
+
+	std::unique_ptr<rhi::Device> createDevice(rhi::Backend backend)
+	{
+		if (backend == rhi::Backend::D3D12)
+			return d3d12::Device::create();
+		return nullptr;
+	}
+
+	bool canRun(rhi::Backend backend)
+	{
+		static std::vector<std::pair<rhi::Backend, bool>> known;
+		for (const auto& [tried, works] : known)
+			if (tried == backend)
+				return works;
+		return known.emplace_back(backend, createDevice(backend) != nullptr).second;
+	}
+
+	std::unique_ptr<ValidationMessages> ValidationMessages::watch(rhi::Device& device)
+	{
+		d3d12::Device* native = asD3D12(device);
+		return native != nullptr ? std::make_unique<D3D12Messages>(*native) : nullptr;
+	}
+
+	bool exists(rhi::Device& device, rhi::BufferHandle buffer)
+	{
+		d3d12::Device* native = asD3D12(device);
+		return native != nullptr && native->buffer(buffer) != nullptr;
+	}
+
+	bool exists(rhi::Device& device, rhi::PipelineHandle pipeline)
+	{
+		d3d12::Device* native = asD3D12(device);
+		return native != nullptr && native->pipeline(pipeline) != nullptr;
+	}
+
+	std::vector<std::byte> bytesOf(rhi::Device& device, rhi::BufferHandle buffer)
+	{
+		if (!exists(device, buffer)) {
+			ADD_FAILURE() << "bytesOf a buffer that does not exist";
+			return {};
+		}
+		d3d12::Device* native = asD3D12(device);
+		return readBuffer(native->nativeDevice(), *native->buffer(buffer)->resource.Get());
+	}
+
+	void LogTest::SetUp()
+	{
+		Logger& logger = Logger::getInstance();
+		_previousLevel = logger.getMinLevel();
+		logger.clearSinks();
+		logger.setMinLevel(Level::Debug);
+		logger.addSink(std::make_unique<CaptureSink>(errors, warningsAreErrors ? errors : warnings));
+	}
+
+	void LogTest::TearDown()
+	{
+		Logger& logger = Logger::getInstance();
+		logger.clearSinks();
+		logger.setMinLevel(_previousLevel);
+	}
+
+	void DeviceTest::SetUp()
+	{
+		LogTest::SetUp();
+		device = createDevice(backend());
+		if (device == nullptr)
+			GTEST_SKIP() << "this machine cannot run the backend";
+		_messages = ValidationMessages::watch(*device);
+		list = device->createCommandList();
+		ASSERT_NE(list, nullptr);
+	}
+
+	void DeviceTest::TearDown()
+	{
+		if (device != nullptr) {
+			// The GPU may still use what the test drew with.
+			device->waitIdle();
+			Logger::getInstance().flush();
+			if (errorsAreFailures)
+				for (const std::string& error : errors)
+					ADD_FAILURE() << error;
+			if (_messages != nullptr)
+				for (const std::string& message : _messages->take())
+					if (std::none_of(_allowedMessages.begin(), _allowedMessages.end(), [&](const std::string& text) { return message.find(text) != std::string::npos; }))
+						ADD_FAILURE() << message;
+		}
+		_messages.reset();
+		list.reset();
+		device.reset();
+		LogTest::TearDown();
+	}
+
+	rhi::ShaderBytecode DeviceTest::load(std::string_view name, rhi::ShaderStage stage) const
+	{
+		std::optional<rhi::ShaderBytecode> shader = rhi::loadShader(backend(), name, stage);
+		return shader ? std::move(*shader) : rhi::ShaderBytecode{};
+	}
+
+	void SwapChainTest::SetUp()
+	{
+		DeviceTest::SetUp();
+		if (list == nullptr)
+			return;
+		platform::WindowDesc desc;
+		desc.title = "Lattice test";
+		desc.width = _width;
+		desc.height = _height;
+		desc.visible = false;
+		window = platform::Window::create(desc);
+		ASSERT_NE(window, nullptr);
+		swapChain = device->createSwapChain(*window);
+		ASSERT_NE(swapChain, nullptr);
+	}
+
+	void SwapChainTest::TearDown()
+	{
+		if (device != nullptr)
+			device->waitIdle();
+		swapChain.reset();
+		DeviceTest::TearDown();
+	}
+}

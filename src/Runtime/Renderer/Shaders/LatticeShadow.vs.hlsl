@@ -15,14 +15,14 @@ cbuffer Settings : register(SETTINGS_SLOT)
 
 struct VertexInput
 {
-    float3 position : POSITION;
-    float4 toX      : TOX;      // a LatticeShadowInstance
-    float4 toY      : TOY;
-    float4 toZ      : TOZ;
-    float4 toW      : TOW;
-    uint   place    : PLACE;
+    float3 position : ATTRIBUTE0;
+    float4 toX      : ATTRIBUTE1;   // a LatticeShadowInstance
+    float4 toY      : ATTRIBUTE2;
+    float4 toZ      : ATTRIBUTE3;
+    float4 toW      : ATTRIBUTE4;
+    uint   place    : ATTRIBUTE5;
 #ifdef LATTICE_MASKED
-    float2 uv       : TEXCOORD;
+    float2 uv       : ATTRIBUTE6;
 #endif
 };
 struct VertexOutput

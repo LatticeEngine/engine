@@ -77,7 +77,7 @@ namespace lattice::rhi {
 		std::vector<ShaderMember> members;	///< of a constant buffer, those the shader does not read included; empty for the others
 	};
 
-	/// One compiled shader, in the format of one backend (DXIL for D3D12), with its bindings.
+	/// One compiled shader, in the format of one backend (DXIL for D3D12, SPIR-V for Vulkan), with its bindings.
 	struct ShaderBytecode {
 		ShaderStage stage{ShaderStage::Vertex};
 		std::vector<std::byte> code;	///< the bytecode, as the backend's API takes it
@@ -88,7 +88,8 @@ namespace lattice::rhi {
 
 	/// Reads the .shader file shaders/<name>.<stage>.<backend>.shader next to the executable:
 	/// loadShader(Backend::D3D12, "Triangle", ShaderStage::Vertex) reads
-	/// shaders/Triangle.vs.d3d12.shader. Only D3D12 has compiled shaders for now.
+	/// shaders/Triangle.vs.d3d12.shader, and Backend::Vulkan shaders/Triangle.vs.vulkan.shader. OpenGL has
+	/// no compiled shaders for now.
 	/// On failure (a backend without shaders, a missing, unreadable or invalid file, a file of
 	/// another stage) logs an error with the full path, in category Renderer, and returns nothing.
 	[[nodiscard]] std::optional<ShaderBytecode> loadShader(Backend backend, std::string_view name, ShaderStage stage);

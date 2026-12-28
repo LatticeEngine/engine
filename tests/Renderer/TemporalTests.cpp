@@ -14,10 +14,6 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
-#include "Logging/Logger.h"
 #include "Math/Quaternion.h"
 #include "Math/Vector.h"
 #include "RHI/CommandList.h"
@@ -35,14 +31,13 @@
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0023: the depth and motion pass, the temporal anti-aliasing, the render scale and the sharpness. The
-// tests of drawing are skipped on a machine without Direct3D 12.
+// tests of drawing run on each backend.
 
 namespace {
-	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
+	using lattice::tests::DeviceTest;
 	using lattice::math::Quat;
 	using lattice::math::Vec2;
 	using lattice::math::Vec3;
@@ -64,18 +59,6 @@ namespace {
 	using lattice::scene::Transform;
 
 	constexpr std::uint32_t kSize = 32;
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	// The value of a 16-bit float; no infinity, no NaN.
 	float fromHalf(std::uint16_t half)
@@ -136,28 +119,16 @@ namespace {
 	// A camera 2 metres in front of the origin, looking at it, in an image of 32 x 32 pixels, with a field of
 	// view of 90 degrees: at a distance d, the image is 2 d metres wide. The background is black, and the
 	// objects give out their own light.
-	class D3D12Temporal : public ::testing::Test {
+	class GpuTemporal : public DeviceTest {
 	protected:
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			renderer = std::make_unique<Renderer>(*device, lattice::renderer::RendererDesc{ Format::RGBA16Float, Format::D32Float });
 			scene = std::make_unique<Scene>();
 			scene->addSystem(*renderer);
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-
 			cameraNode = &scene->createNode("camera");
 			cameraNode->addComponent<Transform>(Vec3(0.0f, 0.0f, -2.0f));
 			camera = &cameraNode->addComponent<Camera>();
@@ -170,35 +141,7 @@ namespace {
 		{
 			scene.reset();	// before the renderer its components use
 			renderer.reset();
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
+			DeviceTest::TearDown();
 		}
 
 		// A cube that gives out white light, in cd/m2.
@@ -315,22 +258,17 @@ namespace {
 			return result;
 		}
 
-		std::vector<std::string> errors;
 		std::function<void(TextureHandle, TextureHandle)> onTop;	// draws after the scene, given the target and its depth
 		Plane screen;
 		Plane sceneRed;
 		Plane motionX;
 		Plane motionY;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		std::unique_ptr<Renderer> renderer;
 		std::unique_ptr<Scene> scene;
 		Node* cameraNode = nullptr;
 		Camera* camera = nullptr;
 	private:
 		MeshHandle _cube;
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel{ Level::Info };
 	};
 }
 
@@ -379,7 +317,7 @@ TEST(RendererTemporal, TheBiasOfTheMipmaps)
 
 // --- The motion ---
 
-TEST_F(D3D12Temporal, NothingMovesInAStillScene)
+TEST_P(GpuTemporal, NothingMovesInAStillScene)
 {
 	makeSlantedScene();
 	render(kSize, 3);	// the jitter must not count as a motion
@@ -387,7 +325,7 @@ TEST_F(D3D12Temporal, NothingMovesInAStillScene)
 	EXPECT_LT(largestDifference(motionY, Plane{ kSize, kSize, std::vector<float>(kSize * kSize) }), 1e-5f);
 }
 
-TEST_F(D3D12Temporal, AnObjectThatMoves)
+TEST_P(GpuTemporal, AnObjectThatMoves)
 {
 	Node& lamp = makeLamp(Vec3(0.0f, 0.0f, 0.0f));
 	render();
@@ -401,7 +339,7 @@ TEST_F(D3D12Temporal, AnObjectThatMoves)
 	EXPECT_NEAR(motionX.at(17, 15), 0.0f, 1e-5f);	// it has stopped
 }
 
-TEST_F(D3D12Temporal, AMaskedObjectThatMoves)
+TEST_P(GpuTemporal, AMaskedObjectThatMoves)
 {
 	Node& lamp = makeLamp(Vec3(0.0f, 0.0f, 0.0f));
 	const auto look = renderer->createStandardMaterial(lattice::renderer::MaterialDesc{ .name = "Mask", .masked = true });
@@ -420,7 +358,7 @@ TEST_F(D3D12Temporal, AMaskedObjectThatMoves)
 	EXPECT_EQ(motionX.at(17, 15), 0.0f);
 }
 
-TEST_F(D3D12Temporal, ACameraThatMoves)
+TEST_P(GpuTemporal, ACameraThatMoves)
 {
 	makeLamp(Vec3(0.0f, 0.0f, 0.0f));
 	render();
@@ -430,7 +368,7 @@ TEST_F(D3D12Temporal, ACameraThatMoves)
 	EXPECT_NEAR(motionY.at(14, 16), 0.0f, 1e-5f);
 }
 
-TEST_F(D3D12Temporal, AnObjectThatComesBackCountsAsStill)
+TEST_P(GpuTemporal, AnObjectThatComesBackCountsAsStill)
 {
 	Node& lamp = makeLamp(Vec3(0.0f, 0.0f, 0.0f));
 	render();
@@ -442,7 +380,7 @@ TEST_F(D3D12Temporal, AnObjectThatComesBackCountsAsStill)
 	EXPECT_NEAR(motionX.at(17, 16), 0.0f, 1e-5f);
 }
 
-TEST_F(D3D12Temporal, NothingMovesAcrossACut)
+TEST_P(GpuTemporal, NothingMovesAcrossACut)
 {
 	makeLamp(Vec3(0.0f, 0.0f, 0.0f));
 	render();
@@ -454,7 +392,7 @@ TEST_F(D3D12Temporal, NothingMovesAcrossACut)
 
 // --- The images blended together ---
 
-TEST_F(D3D12Temporal, AStillImageBecomesTheAverageOfManySamples)
+TEST_P(GpuTemporal, AStillImageBecomesTheAverageOfManySamples)
 {
 	makeSlantedScene();
 	const Plane wanted = reference();
@@ -463,7 +401,7 @@ TEST_F(D3D12Temporal, AStillImageBecomesTheAverageOfManySamples)
 	EXPECT_LT(difference(screen, wanted), jagged * 0.25f) << "without anti-aliasing: " << jagged;
 }
 
-TEST_F(D3D12Temporal, AStillImageStaysStill)
+TEST_P(GpuTemporal, AStillImageStaysStill)
 {
 	makeSlantedScene();
 	render(kSize, 48);
@@ -475,7 +413,7 @@ TEST_F(D3D12Temporal, AStillImageStaysStill)
 	}
 }
 
-TEST_F(D3D12Temporal, WithoutItEachImageIsTheSame)
+TEST_P(GpuTemporal, WithoutItEachImageIsTheSame)
 {
 	makeSlantedScene();
 	const Plane first = plain();
@@ -489,7 +427,7 @@ TEST_F(D3D12Temporal, WithoutItEachImageIsTheSame)
 		EXPECT_TRUE(value == 0.0f || std::abs(value - bright) < 0.01f || std::abs(value - dim) < 0.01f) << value;
 }
 
-TEST_F(D3D12Temporal, AnObjectLeavesNoTrail)
+TEST_P(GpuTemporal, AnObjectLeavesNoTrail)
 {
 	Node& lamp = makeLamp(Vec3(-1.0f, 0.0f, 0.0f));
 	render(kSize, 16);
@@ -503,7 +441,7 @@ TEST_F(D3D12Temporal, AnObjectLeavesNoTrail)
 	EXPECT_NEAR(screen.at(25, 16), toneMapped(1.0f), 0.02f);
 }
 
-TEST_F(D3D12Temporal, TheEdgesOfWhatMovesAreSmoothToo)
+TEST_P(GpuTemporal, TheEdgesOfWhatMovesAreSmoothToo)
 {
 	Node& lamp = makeLamp(Vec3(-0.5f, 0.0f, 0.0f));
 	lamp.transform()->setRotation(Quat::fromEuler(0.0f, 0.0f, 0.35f));
@@ -517,7 +455,7 @@ TEST_F(D3D12Temporal, TheEdgesOfWhatMovesAreSmoothToo)
 	EXPECT_LT(difference(moving, wanted), jagged) << "without anti-aliasing: " << jagged;
 }
 
-TEST_F(D3D12Temporal, AfterAResetThePreviousImagesAreForgotten)
+TEST_P(GpuTemporal, AfterAResetThePreviousImagesAreForgotten)
 {
 	makeSlantedScene();
 	render();
@@ -529,7 +467,7 @@ TEST_F(D3D12Temporal, AfterAResetThePreviousImagesAreForgotten)
 	EXPECT_LT(largestDifference(screen, first), 1e-3f);
 }
 
-TEST_F(D3D12Temporal, AnotherSizeForgetsThemAsWell)
+TEST_P(GpuTemporal, AnotherSizeForgetsThemAsWell)
 {
 	makeSlantedScene();
 	render();
@@ -540,7 +478,7 @@ TEST_F(D3D12Temporal, AnotherSizeForgetsThemAsWell)
 	EXPECT_LT(largestDifference(screen, first), 1e-3f);
 }
 
-TEST_F(D3D12Temporal, AnotherExposureIsNotATrail)
+TEST_P(GpuTemporal, AnotherExposureIsNotATrail)
 {
 	makeSlantedScene();
 	render(kSize, 48);
@@ -552,7 +490,7 @@ TEST_F(D3D12Temporal, AnotherExposureIsNotATrail)
 	EXPECT_LT(largestDifference(atOnce, screen), 0.08f);
 }
 
-TEST_F(D3D12Temporal, AVeryBrightPixelStaysFinite)
+TEST_P(GpuTemporal, AVeryBrightPixelStaysFinite)
 {
 	makeLamp(Vec3(0.1f, 0.0f, 0.0f), 1.0e9f, 0.7f);
 	render(kSize, 12);
@@ -565,7 +503,7 @@ TEST_F(D3D12Temporal, AVeryBrightPixelStaysFinite)
 
 // --- A scene smaller than the window ---
 
-TEST_F(D3D12Temporal, TheSceneHasItsOwnSize)
+TEST_P(GpuTemporal, TheSceneHasItsOwnSize)
 {
 	makeSlantedScene();
 	camera->setRenderScale(0.5f);
@@ -578,7 +516,7 @@ TEST_F(D3D12Temporal, TheSceneHasItsOwnSize)
 	EXPECT_EQ(sceneRed.width, kSize);
 }
 
-TEST_F(D3D12Temporal, TheDetailsAreFoundAgain)
+TEST_P(GpuTemporal, TheDetailsAreFoundAgain)
 {
 	makeSlantedScene();
 	const Plane wanted = reference();
@@ -610,7 +548,7 @@ TEST_F(D3D12Temporal, TheDetailsAreFoundAgain)
 	}
 }
 
-TEST_F(D3D12Temporal, AMovingReflectionShowsNoGrid)
+TEST_P(GpuTemporal, AMovingReflectionShowsNoGrid)
 {
 	// A reflection does not stay on its surface: the history is always a little late there, and is brought back to
 	// the colours of the scene, whose pixels are larger.
@@ -652,7 +590,7 @@ TEST_F(D3D12Temporal, AMovingReflectionShowsNoGrid)
 	}
 }
 
-TEST_F(D3D12Temporal, TheSceneHidesWhatIsDrawnOnTopAtEveryScale)
+TEST_P(GpuTemporal, TheSceneHidesWhatIsDrawnOnTopAtEveryScale)
 {
 	makeLamp(Vec3(0.0f, 0.0f, 0.0f));
 	const auto shader = lattice::rhi::loadShader(device->backend(), "CopyDepth", lattice::rhi::ShaderStage::Compute);
@@ -700,7 +638,7 @@ TEST_F(D3D12Temporal, TheSceneHidesWhatIsDrawnOnTopAtEveryScale)
 	device->destroy(copy);
 }
 
-TEST_F(D3D12Temporal, ASmallerSceneReadsTheSameMipmaps)
+TEST_P(GpuTemporal, ASmallerSceneReadsTheSameMipmaps)
 {
 	// Each level has its own grey.
 	std::vector<std::vector<std::uint8_t>> pixels;
@@ -740,7 +678,7 @@ TEST_F(D3D12Temporal, ASmallerSceneReadsTheSameMipmaps)
 
 // --- The sharpness ---
 
-TEST_F(D3D12Temporal, TheSharpnessMakesEdgesSteeperWithoutGoingPastTheirColours)
+TEST_P(GpuTemporal, TheSharpnessMakesEdgesSteeperWithoutGoingPastTheirColours)
 {
 	makeSlantedScene();
 	const auto steepness = [this] {
@@ -768,3 +706,5 @@ TEST_F(D3D12Temporal, TheSharpnessMakesEdgesSteeperWithoutGoingPastTheirColours)
 	EXPECT_GT(steep[1], steep[0]);
 	EXPECT_GT(steep[2], steep[1]);
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuTemporal);

@@ -61,7 +61,8 @@ namespace lattice::renderer {
 		/// up to kMaxShadowCoarser levels coarser, and if this is not enough, some have none.
 		/// Changes the slots b0, t0 to t2 and u0 to u3, shared with the draws.
 		void update(rhi::CommandList& commandList, const ShadowView& view);
-		/// Puts the buffers back in the Common state: the same list can then call update() again.
+		/// Copies the counters for usage(), once nothing reads them any more. All the buffers are then in the
+		/// ShaderRead state, as before update(), which the same list can call again.
 		void finish(rhi::CommandList& commandList);
 
 		/// The ShadowMapConstants of the frame, in the ShaderRead state after update().

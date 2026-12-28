@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <cstdint>
+#include <array>
 #include <memory>
 #include <string_view>
 #include <type_traits>
@@ -8,6 +10,7 @@
 #include <wrl/client.h>
 
 #include "D3D12/Device.h"
+#include "RHI/CommandList.h"
 #include "RHI/Backend.h"
 #include "RHI/Device.h"
 
@@ -128,4 +131,31 @@ TEST(D3D12Device, TwoDevicesCanLiveAtTheSameTime)
 	const std::unique_ptr<Device> second = Device::create();
 	ASSERT_NE(second, nullptr);
 	EXPECT_EQ(first->adapterName(), second->adapterName());
+}
+
+TEST(D3D12Device, TheSlotsTakeTurnsAtEachEndOfFrame)
+{
+	LATTICE_CREATE_D3D12_DEVICE(device);
+	for (std::uint32_t frame = 0; frame < 5; ++frame) {
+		EXPECT_EQ(device->frameIndex(), frame % lattice::rhi::kFramesInFlight);	// 0 first
+		device->beginFrame();
+		device->endFrame();
+	}
+}
+
+TEST(D3D12Device, ThePagesOfTheConstantsAreRecycled)
+{
+	LATTICE_CREATE_D3D12_DEVICE(device);
+	const std::unique_ptr<lattice::rhi::CommandList> list = device->createCommandList();
+	ASSERT_NE(list, nullptr);
+	for (int i = 0; i < 10; ++i) {
+		device->beginFrame();
+		list->begin();
+		list->setConstants(0, std::array<float, 4>{});
+		list->end();
+		device->submit(*list);
+		device->endFrame();
+	}
+	EXPECT_LE(device->constants().pageCount(), lattice::rhi::kFramesInFlight + 1);
+	device->waitIdle();
 }

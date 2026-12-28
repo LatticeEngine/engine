@@ -1,13 +1,13 @@
 # Compiles shaders the engine cannot bind, and checks that lattice_shader_tool refuses each one with
 # the right message, and writes no .shader (ADR-0018, section 4; ADR-0020, section 8; ADR-0021,
-# section 6; ADR-0022, sections 2 to 4; ADR-0025, section 6). Run by CTest:
+# section 6; ADR-0022, sections 2 to 4; ADR-0025, section 6; ADR-0027, section 3). Run by CTest:
 #
 #     cmake -DDXC=<dxc.exe> -DTOOL=<lattice_shader_tool.exe> -DWORK_DIR=<folder> -P RefusedShaders.cmake
 get_filename_component(dxcDir ${DXC} DIRECTORY)
 file(MAKE_DIRECTORY ${WORK_DIR})
 set(failures 0)
 
-# Runs at the stage of the variable stage: ps or cs.
+# Runs at the stage of the variable stage: vs, ps or cs.
 # run(<name> <expected text of the error, empty if the shader must be accepted> <HLSL>)
 function(run name expected hlsl)
     set(source ${WORK_DIR}/${name}.${stage}.hlsl)
@@ -76,6 +76,33 @@ run(ReadBuffer "" "StructuredBuffer<float4> b : register(t15); ${main} { return 
 run(WriteCubePixel "t uses u0: only a compute shader can write" "RWTexture2DArray<float4> t : register(u0); ${main} { t[uint3(p.xyz)] = p; return p; }")
 run(WriteBufferPixel "b uses u2: only a compute shader can write" "RWStructuredBuffer<float4> b : register(u2); ${main} { b[int(p.x)] = p; return p; }")
 run(BufferSlot "b uses t24, the last slot is t23" "StructuredBuffer<float4> b : register(t24); ${main} { return b[int(p.x)]; }")
+
+# The inputs of a vertex shader are numbered in their order (ADR-0027, section 3).
+# inputs(<name> <expected> <members of the input>)
+set(stage vs)
+function(inputs name expected members)
+    run(Inputs${name} "${expected}" "struct Input { ${members} }; float4 main(Input input) : SV_Position { return 0; }")
+endfunction()
+inputs(InOrder "" "float3 a : ATTRIBUTE0; float2 b : ATTRIBUTE1; uint c : ATTRIBUTE2;")
+inputs(LowerCase "" "float3 a : attribute0; float2 b : Attribute1;")
+inputs(NoNumber "" "float3 a : ATTRIBUTE; float2 b : ATTRIBUTE1;")
+inputs(MadeByTheGpu "" "uint v : SV_VertexID; float3 a : ATTRIBUTE0; uint i : SV_InstanceID; float2 b : ATTRIBUTE1;")
+inputs(OnlyMadeByTheGpu "" "uint v : SV_VertexID;")
+inputs(Name "reads POSITION where ATTRIBUTE0 is expected" "float3 a : POSITION;")
+inputs(NameLater "reads TEXCOORD1 where ATTRIBUTE1 is expected" "float3 a : ATTRIBUTE0; float2 b : TEXCOORD1;")
+inputs(WrongOrder "reads ATTRIBUTE1 where ATTRIBUTE0 is expected" "float2 b : ATTRIBUTE1; float3 a : ATTRIBUTE0;")
+inputs(MissingNumber "reads ATTRIBUTE2 where ATTRIBUTE1 is expected" "float3 a : ATTRIBUTE0; float2 b : ATTRIBUTE2;")
+inputs(MissingFirst "reads ATTRIBUTE1 where ATTRIBUTE0 is expected" "float3 a : ATTRIBUTE1;")
+set(members "")
+foreach(i RANGE 15)
+    string(APPEND members "float a${i} : ATTRIBUTE${i}; ")
+endforeach()
+inputs(Sixteen "" "${members}")
+inputs(Seventeen "reads ATTRIBUTE16, the last one is ATTRIBUTE15" "${members} float last : ATTRIBUTE16;")
+# What goes from the vertex shader to the pixel shader keeps its names.
+run(Interpolants "" "struct Output { float2 uv : TEXCOORD; float4 position : SV_Position; }; Output main(float3 a : ATTRIBUTE0) { Output o; o.uv = a.xy; o.position = 0; return o; }")
+set(stage ps)
+run(InterpolantsRead "" "float4 main(float2 uv : TEXCOORD) : SV_Target { return uv.xyxy; }")
 
 set(stage cs)
 set(main "[numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID)")

@@ -27,6 +27,7 @@ namespace lattice::d3d12 {
 		case rhi::Format::BC5Unorm:    return DXGI_FORMAT_BC5_UNORM;
 		case rhi::Format::BC7Unorm:    return DXGI_FORMAT_BC7_UNORM;
 		case rhi::Format::BC7UnormSrgb: return DXGI_FORMAT_BC7_UNORM_SRGB;
+		case rhi::Format::BGRA8UnormSrgb: return DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
 		}
 		return DXGI_FORMAT_UNKNOWN;
 	}

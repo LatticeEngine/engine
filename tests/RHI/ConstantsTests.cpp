@@ -8,8 +8,6 @@
 #include <string_view>
 #include <vector>
 
-#include "D3D12/Device.h"
-#include "Logging/Logger.h"
 #include "Math/Vector.h"
 #include "Platform/Window.h"
 #include "RHI/Buffer.h"
@@ -19,6 +17,7 @@
 #include "RHI/Pipeline.h"
 #include "RHI/Shader.h"
 #include "RHI/SwapChain.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0018, sections 2 and 3: CommandList::setConstants, binding again when the root signature
 // changes, and the check in draw. Three pipelines, of three tiers:
@@ -27,17 +26,10 @@
 //   constants   Constants.vs + Test.ps       b0 (64), b2 (32)  tier 4
 //   both        Constants.vs + Constants.ps  b0, b2, b5 (16)   tier 8
 //
-// The D3D12 debug layer checks the commands; run under a debug output viewer, these tests must
-// show no D3D12 error. The windows are hidden. These tests need a GPU that runs Direct3D 12;
-// without one, they are skipped.
+// The validation layer checks the commands. The windows are hidden. These tests run on each backend.
 
 namespace {
-	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
-	using lattice::platform::Window;
-	using lattice::platform::WindowDesc;
-	using lattice::rhi::Backend;
+	using lattice::tests::SwapChainTest;
 	using lattice::rhi::BufferHandle;
 	using lattice::rhi::Format;
 	using lattice::rhi::PipelineHandle;
@@ -47,23 +39,11 @@ namespace {
 	using lattice::rhi::TextureHandle;
 	using lattice::rhi::VertexAttribute;
 
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
-
 	struct Position {
 		float x, y, z;
 	};
 	const std::array<Position, 3> kTriangle{ { { 0.0f, 0.5f, 0.0f }, { 0.5f, -0.5f, 0.0f }, { -0.5f, -0.5f, 0.0f } } };
-	const std::array<VertexAttribute, 1> kLayout{ { { "POSITION", Format::RGB32Float, 0 } } };
+	const std::array<VertexAttribute, 1> kLayout{ { { 0, Format::RGB32Float, 0 } } };
 	const lattice::math::Vec4 kBlue{ 0.1f, 0.2f, 0.6f, 1.0f };
 
 	// The cbuffers of the Constants shaders, with HLSL's layout.
@@ -82,39 +62,15 @@ namespace {
 	static_assert(sizeof(Object) == 32);
 	static_assert(sizeof(Material) == 16);
 
-	ShaderBytecode load(std::string_view name, ShaderStage stage)
-	{
-		std::optional<ShaderBytecode> shader = lattice::rhi::loadShader(Backend::D3D12, name, stage);
-		return shader ? std::move(*shader) : ShaderBytecode{};
-	}
-
-	class D3D12Constants : public ::testing::Test {
+	class GpuConstants : public SwapChainTest {
 	protected:
+		GpuConstants() { errorsAreFailures = false; }
+
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			WindowDesc desc;
-			desc.title = "Lattice test";
-			desc.width = 320;
-			desc.height = 200;
-			desc.visible = false;
-			window = Window::create(desc);
-			ASSERT_NE(window, nullptr);
-
-			d3d12Device = lattice::d3d12::Device::create();
-			if (d3d12Device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			device = d3d12Device.get();
-			swapChain = device->createSwapChain(*window);
-			ASSERT_NE(swapChain, nullptr);
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
-
+			SwapChainTest::SetUp();
+			if (swapChain == nullptr)
+				return;
 			plainVertex = load("Test", ShaderStage::Vertex);
 			plainPixel = load("Test", ShaderStage::Pixel);
 			constantsVertex = load("Constants", ShaderStage::Vertex);
@@ -136,19 +92,6 @@ namespace {
 			bufferDesc.name = "Test triangle";
 			vertices = device->createBuffer(bufferDesc);
 			ASSERT_FALSE(vertices.isNull());
-		}
-
-		void TearDown() override
-		{
-			if (device != nullptr)
-				device->waitIdle();
-			list.reset();
-			swapChain.reset();
-			d3d12Device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
 		}
 
 		PipelineHandle createPipeline(const ShaderBytecode& vertex, const ShaderBytecode& pixel)
@@ -192,24 +135,15 @@ namespace {
 			list->setConstants(2, Object{});
 		}
 
-		std::vector<std::string> errors;
-		std::unique_ptr<Window> window;
-		std::unique_ptr<lattice::d3d12::Device> d3d12Device;
-		lattice::rhi::Device* device{ nullptr };
-		std::unique_ptr<lattice::rhi::SwapChain> swapChain;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		ShaderBytecode plainVertex, plainPixel, constantsVertex, constantsPixel;
 		PipelineHandle plain, constants, both;
 		BufferHandle vertices;
-
-	private:
-		Level _previousLevel{ Level::Info };
 	};
 }
 
 // ---- Drawing with constants ---------------------------------------------------------------------
 
-TEST_F(D3D12Constants, DrawsWithItsConstants)
+TEST_P(GpuConstants, DrawsWithItsConstants)
 {
 	frame([&] {
 		list->setPipeline(constants);
@@ -219,7 +153,7 @@ TEST_F(D3D12Constants, DrawsWithItsConstants)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Constants, ConstantsSetBeforeThePipelineAreBoundBySetPipeline)
+TEST_P(GpuConstants, ConstantsSetBeforeThePipelineAreBoundBySetPipeline)
 {
 	frame([&] {
 		setVertexConstants();
@@ -229,7 +163,7 @@ TEST_F(D3D12Constants, ConstantsSetBeforeThePipelineAreBoundBySetPipeline)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Constants, TheTemplateAndTheRawCallAreTheSame)
+TEST_P(GpuConstants, TheTemplateAndTheRawCallAreTheSame)
 {
 	const Camera camera;
 	const Object object;
@@ -242,7 +176,7 @@ TEST_F(D3D12Constants, TheTemplateAndTheRawCallAreTheSame)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Constants, ConstantsCanChangeBetweenDraws)
+TEST_P(GpuConstants, ConstantsCanChangeBetweenDraws)
 {
 	frame([&] {
 		list->setPipeline(constants);
@@ -256,7 +190,7 @@ TEST_F(D3D12Constants, ConstantsCanChangeBetweenDraws)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Constants, ConstantsStayBoundAcrossPipelinesOfOneTier)
+TEST_P(GpuConstants, ConstantsStayBoundAcrossPipelinesOfOneTier)
 {
 	const PipelineHandle sameTier = createPipeline(constantsVertex, plainPixel);
 	ASSERT_FALSE(sameTier.isNull());
@@ -270,7 +204,7 @@ TEST_F(D3D12Constants, ConstantsStayBoundAcrossPipelinesOfOneTier)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Constants, ConstantsAreBoundAgainWhenTheRootSignatureChanges)
+TEST_P(GpuConstants, ConstantsAreBoundAgainWhenTheRootSignatureChanges)
 {
 	frame([&] {
 		setVertexConstants();
@@ -287,9 +221,9 @@ TEST_F(D3D12Constants, ConstantsAreBoundAgainWhenTheRootSignatureChanges)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Constants, ConstantsAreSetFrameAfterFrame)
+TEST_P(GpuConstants, ConstantsAreSetFrameAfterFrame)
 {
-	// More frames than slots: the pages of the constants are recycled.
+	// More frames than slots: the memory of the constants is recycled.
 	for (int i = 0; i < 10; ++i) {
 		frame([&] {
 			list->setPipeline(both);
@@ -299,10 +233,9 @@ TEST_F(D3D12Constants, ConstantsAreSetFrameAfterFrame)
 		});
 	}
 	EXPECT_TRUE(errors.empty());
-	EXPECT_LE(d3d12Device->constants().pageCount(), lattice::rhi::kFramesInFlight + 1);
 }
 
-TEST_F(D3D12Constants, APipelineWithoutConstantsNeedsNone)
+TEST_P(GpuConstants, APipelineWithoutConstantsNeedsNone)
 {
 	frame([&] {
 		list->setPipeline(plain);
@@ -313,7 +246,7 @@ TEST_F(D3D12Constants, APipelineWithoutConstantsNeedsNone)
 
 // ---- Draws that are skipped ---------------------------------------------------------------------
 
-TEST_F(D3D12Constants, ADrawWithoutItsConstantsIsSkipped)
+TEST_P(GpuConstants, ADrawWithoutItsConstantsIsSkipped)
 {
 	frame([&] {
 		list->setPipeline(constants);
@@ -324,7 +257,7 @@ TEST_F(D3D12Constants, ADrawWithoutItsConstantsIsSkipped)
 	EXPECT_NE(errors[0].find("b2"), std::string::npos);
 }
 
-TEST_F(D3D12Constants, ADrawWithTooFewBytesIsSkipped)
+TEST_P(GpuConstants, ADrawWithTooFewBytesIsSkipped)
 {
 	frame([&] {
 		list->setPipeline(constants);
@@ -338,7 +271,7 @@ TEST_F(D3D12Constants, ADrawWithTooFewBytesIsSkipped)
 	EXPECT_NE(errors[0].find("16"), std::string::npos);
 }
 
-TEST_F(D3D12Constants, BeginForgetsTheConstantsOfTheLastFrame)
+TEST_P(GpuConstants, BeginForgetsTheConstantsOfTheLastFrame)
 {
 	frame([&] {
 		list->setPipeline(constants);
@@ -355,7 +288,7 @@ TEST_F(D3D12Constants, BeginForgetsTheConstantsOfTheLastFrame)
 	EXPECT_NE(errors[0].find("b0"), std::string::npos);
 }
 
-TEST_F(D3D12Constants, ADrawWithoutAPipelineIsSkipped)
+TEST_P(GpuConstants, ADrawWithoutAPipelineIsSkipped)
 {
 	frame([&] { list->draw(3); });
 	ASSERT_EQ(errors.size(), 1u);
@@ -364,23 +297,25 @@ TEST_F(D3D12Constants, ADrawWithoutAPipelineIsSkipped)
 
 // ---- What setConstants refuses ------------------------------------------------------------------
 
-TEST_F(D3D12Constants, ASlotPastTheLastIsLogged)
+TEST_P(GpuConstants, ASlotPastTheLastIsLogged)
 {
 	frame([&] { list->setConstants(8, Material{}); });
 	ASSERT_EQ(errors.size(), 1u);
 	EXPECT_NE(errors[0].find("b8"), std::string::npos);
 }
 
-TEST_F(D3D12Constants, NullDataIsLogged)
+TEST_P(GpuConstants, NullDataIsLogged)
 {
 	frame([&] { list->setConstants(0, nullptr, 16); });
 	ASSERT_EQ(errors.size(), 1u);
 	EXPECT_NE(errors[0].find("null"), std::string::npos);
 }
 
-TEST_F(D3D12Constants, ZeroBytesAreLogged)
+TEST_P(GpuConstants, ZeroBytesAreLogged)
 {
 	const Material material;
 	frame([&] { list->setConstants(0, &material, 0); });
 	EXPECT_EQ(errors.size(), 1u);
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuConstants);

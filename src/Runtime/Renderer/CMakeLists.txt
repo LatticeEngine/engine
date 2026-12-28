@@ -29,6 +29,7 @@ lattice_add_module(Renderer
         Private/include/Renderer/AtmosphereImages.h
         Private/include/Renderer/DepthPyramid.h
         Private/include/Renderer/Exposure.h
+        Private/include/Renderer/FillBuffer.h
         Private/include/Renderer/GeometryBuffers.h
         Private/include/Renderer/ImagePyramid.h
         Private/include/Renderer/RangeAllocator.h

@@ -6,7 +6,7 @@ struct Output
     float4 position : SV_Position;
 };
 
-Output main(float2 position : POSITION, float2 uv : TEXCOORD)
+Output main(float2 position : ATTRIBUTE0, float2 uv : ATTRIBUTE1)
 {
     Output output;
     output.uv = uv;

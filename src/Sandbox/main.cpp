@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <format>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -22,6 +24,7 @@
 #include "Platform/Input.h"
 #include "Platform/Platform.h"
 #include "Platform/Window.h"
+#include "RHI/Backend.h"
 #include "RHI/Handle.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Light.h"
@@ -43,6 +46,8 @@
 // the sun, the bulb and the torch on or off, 4 to stop and start the automatic exposure, 5 to turn the
 // anti-aliasing on or off, 6 to draw the scene at 100, 67 or 50 % of the window, 7 to turn the sharpness
 // on or off, 8 the shadows, 9 the screen reflections, Up and Down to move the sun, Escape to quit.
+//
+// Started with -d3d12 or -vulkan, it uses this graphics API.
 
 namespace
 {
@@ -531,10 +536,13 @@ namespace
 	};
 }
 
-int main()
+int main(int argc, char** argv)
 {
 	lattice::engine::ApplicationDesc desc;
 	desc.window.title = "Lattice Sandbox";
+	// -d3d12 or -vulkan: the command line wins over the code (ADR-0016, section 4).
+	if (const auto backend = lattice::rhi::parseBackend(std::span<const char* const>(argv, static_cast<std::size_t>(argc))))
+		desc.backend = *backend;
 
 	SandboxApp app(desc);
 	return app.run();

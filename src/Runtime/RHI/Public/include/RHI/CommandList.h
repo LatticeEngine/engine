@@ -16,12 +16,13 @@ namespace lattice::rhi {
 	enum class ResourceState : std::uint8_t {
 		Present = 0,		///< shown on screen, or ready to be: a back buffer outside the frame
 		RenderTarget = 1,	///< drawn into
-		Common = 2,			///< no particular use, or going from one queue to the other (ADR-0022, section 7)
-		DepthWrite = 3,		///< a depth target being drawn with; it is created in this state, and leaves it only to be read by the shaders (ADR-0022)
-		CopySource = 4,		///< being copied from, by readTexture or readBuffer
+		DepthWrite = 2,		///< a depth target being drawn with; it is created in this state, and leaves it only to be read by the shaders (ADR-0022)
+		CopySource = 3,		///< being copied from, by readTexture or readBuffer
+		CopyDest = 4,		///< being copied to, by updateBuffer (ADR-0027, section 1)
 		ShaderRead = 5,		///< read by the shaders of any stage: a TextureUsage::RenderTarget once drawn (ADR-0021), or a storage buffer, as an instance buffer too
-		ShaderWrite = 6,	///< read and written by compute shaders, through a u register (ADR-0022, section 5)
-		IndirectArgument = 7	///< a storage buffer an indirect draw or dispatch reads its numbers from (ADR-0022, section 6)
+		ComputeRead = 6,	///< read by compute shaders only: the reading state of the compute queue, which knows nothing of the pixel shaders (ADR-0027, section 1)
+		ShaderWrite = 7,	///< read and written by compute shaders, through a u register (ADR-0022, section 5)
+		IndirectArgument = 8		///< a storage buffer an indirect draw or dispatch reads its numbers from (ADR-0022, section 6)
 	};
 
 	/// How clip space maps to the pixels of the render target: x, y in [-1, 1] become the
@@ -89,15 +90,19 @@ namespace lattice::rhi {
 		virtual void end() = 0;
 
 		/// Records that texture moves from state before to state after. From ShaderWrite to ShaderWrite, the
-		/// next dispatch waits for what the previous one wrote. A list of the compute queue cannot use the
-		/// RenderTarget, DepthWrite nor Present states. A texture it puts in ShaderRead must leave this
-		/// state before the end of the list, and one that comes from the other queue in ShaderRead cannot
-		/// leave it there: it goes through Common (ADR-0022, section 7).
+		/// next dispatch waits for what the previous one wrote.
+		///
+		/// A list of the compute queue only accepts ComputeRead, ShaderWrite, IndirectArgument, CopySource and
+		/// CopyDest: with another state, the barrier is ignored after an error in the log. A list of the
+		/// graphics queue puts the texture in one of them first, and takes it back from there after (ADR-0027,
+		/// section 2).
 		virtual void barrier(TextureHandle texture, ResourceState before, ResourceState after) = 0;
-		/// The same for a buffer created with BufferUsage::Storage. It is in the Common state at the start of
-		/// each command list, and its first use in the list needs no barrier: only two different uses
-		/// in the same list do. From ShaderWrite to ShaderWrite, the next dispatch waits for what the
-		/// previous one wrote (ADR-0022, section 5).
+		/// The same for a buffer created with BufferUsage::Storage. It is created in the ShaderRead state, and
+		/// keeps its state from one command list to the next, as a texture does: each change of use needs a
+		/// barrier, the first one of a list too (ADR-0027, section 1). From ShaderWrite to ShaderWrite, the
+		/// next dispatch waits for what the previous one wrote; from CopyDest to CopyDest, the next
+		/// updateBuffer for the previous one. In Debug builds, a missing or wrong barrier is an error in the
+		/// log, at the latest when the list is submitted (BufferStates).
 		virtual void barrier(BufferHandle buffer, ResourceState before, ResourceState after) = 0;
 		/// Records the clearing of target to color: x, y, z, w are red, green, blue, alpha, each
 		/// from 0 to 1. target must be in the RenderTarget state.
@@ -169,7 +174,9 @@ namespace lattice::rhi {
 		virtual void setSampler(std::uint32_t slot, SamplerHandle sampler) = 0;
 		/// Draws vertexCount vertices of the vertex buffer, from firstVertex: 3 for one triangle. A
 		/// pipeline without vertexAttributes needs no vertex buffer: its shader makes the vertices from
-		/// SV_VertexID, for a triangle that covers the screen (ADR-0021, section 9).
+		/// SV_VertexID, for a triangle that covers the screen (ADR-0021, section 9). firstVertex must then be 0,
+		/// or nothing is drawn, after an error in the log: the APIs do not agree on where SV_VertexID starts
+		/// (ADR-0027, section 4).
 		/// The default argument is here only: an override that repeated it could give another one.
 		virtual void draw(std::uint32_t vertexCount, std::uint32_t firstVertex = 0) = 0;
 		/// Draws the vertices named by indexCount indices of the index buffer, from firstIndex: 36 for
@@ -186,7 +193,7 @@ namespace lattice::rhi {
 		/// Several drawIndexed, whose parameters are DrawIndexedArguments one after the other in a buffer: a
 		/// compute shader can write them, and so decide what is drawn (ADR-0022, section 6). The checks of
 		/// drawIndexed on the numbers cannot be made: the CPU does not know them. The buffers, created
-		/// with BufferUsage::Storage, must be in the IndirectArgument state, or not used yet in this list.
+		/// with BufferUsage::Storage, must be in the IndirectArgument state.
 		/// @param arguments The buffer of the DrawIndexedArguments.
 		/// @param offset Where the first one is, in bytes: a multiple of 4.
 		/// @param maxDraws How many there are at most: they must all be inside the buffer.
@@ -217,7 +224,7 @@ namespace lattice::rhi {
 		virtual void dispatch(std::uint32_t x, std::uint32_t y = 1, std::uint32_t z = 1) = 0;
 		/// A dispatch whose numbers of groups are a DispatchArguments in a buffer: a compute shader can
 		/// write how much work the next one has (ADR-0022, section 6). The buffer, created with
-		/// BufferUsage::Storage, must be in the IndirectArgument state, or not used yet in this list.
+		/// BufferUsage::Storage, must be in the IndirectArgument state.
 		/// @param offset Where the DispatchArguments is, in bytes: a multiple of 4.
 		virtual void dispatchIndirect(BufferHandle arguments, std::uint32_t offset = 0) = 0;
 
@@ -232,13 +239,14 @@ namespace lattice::rhi {
 
 		/// Writes a part of buffer, created with BufferUsage::Storage. data is copied at once, and can be
 		/// reused right after the call; the commands recorded after see the new bytes. buffer must be in
-		/// the Common state, and is left in it: several updates can follow each other (ADR-0022, section 2).
+		/// the CopyDest state, and stays in it. Two updates of the same bytes need a barrier between them, from
+		/// CopyDest to CopyDest (ADR-0027, section 1).
 		/// @param offset Where to write in the buffer, in bytes.
 		/// @param size How many bytes; offset + size must be inside the buffer, or nothing is written.
 		virtual void updateBuffer(BufferHandle buffer, std::uint32_t offset, const void* data, std::uint32_t size) = 0;
 		/// Records a copy of a part of buffer for the CPU, which gets it with Device::takeReadback, like
-		/// readTexture. buffer, created with BufferUsage::Storage, must be in the CopySource state, or not
-		/// used yet in this list: it is then in CopySource (ADR-0022, section 2).
+		/// readTexture. buffer, created with BufferUsage::Storage, must be in the CopySource state (ADR-0022,
+		/// section 2).
 		/// @param offset Where to read in the buffer, in bytes.
 		/// @param size How many bytes; offset + size must be inside the buffer.
 		/// @return A null handle if it fails; the reason is in the log.

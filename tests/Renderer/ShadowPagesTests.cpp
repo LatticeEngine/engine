@@ -16,9 +16,6 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
 #include "Geometry/AABB.h"
 #include "Geometry/DynamicBVH.h"
 #include "Logging/Logger.h"
@@ -38,14 +35,15 @@
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
+#include "Support/DeviceTest.h"
 
-// ADR-0024, section 4: the pages of the shadow maps that an image asks for, the places they get, and the objects drawn
-// in them. Skipped on a machine without Direct3D 12.
+// ADR-0024, section 4: the pages of the shadow maps that an image asks for, the places they get, and the
+// objects drawn in them. These tests run on each backend.
 
 namespace {
+	using lattice::tests::DeviceTest;
 	using lattice::Logger;
 	using lattice::geometry::AABB;
-	using lattice::logging::Category;
 	using lattice::logging::Level;
 	using lattice::math::Quat;
 	using lattice::math::Vec3;
@@ -83,43 +81,19 @@ namespace {
 		return os << "map " << page.map << " (" << page.x << ", " << page.y << ')';
 	}
 
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
-
 	// A floor of 200 m at the height 0, under a sun at noon. The camera is 2 m above (1, 1), looks down, and sees 4 m
 	// of it: from -1 to 3.
-	class D3D12ShadowPages : public ::testing::Test {
+	class GpuShadowPages : public DeviceTest {
 	protected:
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			renderer = std::make_unique<Renderer>(*device);
 			renderer->setShadowSettings({ .poolSize = 1024, .cache = false });	// 64 pages, only those of the frame
 			scene = std::make_unique<Scene>();
 			scene->addSystem(*renderer);
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-
 			cameraNode = &scene->createNode("camera");
 			cameraNode->addComponent<Transform>(Vec3(1.0f, 2.0f, 1.0f)).setRotation(Quat::fromEuler(kQuarterTurn, 0.0f, 0.0f));
 			camera = &cameraNode->addComponent<Camera>();
@@ -130,7 +104,7 @@ namespace {
 			floor->addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(200.0f, 200.0f)), renderer->createStandardMaterial());
 			sun = &addSun(Quat::fromEuler(kQuarterTurn, 0.0f, 0.0f));
 
-			const auto shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, "CopyDepth", lattice::rhi::ShaderStage::Compute);
+			const auto shader = lattice::rhi::loadShader(backend(), "CopyDepth", lattice::rhi::ShaderStage::Compute);
 			ASSERT_TRUE(shader.has_value());
 			lattice::rhi::ComputePipelineDesc pipeline;
 			pipeline.computeShader = &*shader;
@@ -141,35 +115,7 @@ namespace {
 		{
 			scene.reset();	// before the renderer its components use
 			renderer.reset();
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
+			DeviceTest::TearDown();
 		}
 
 		Light& addSun(const Quat& rotation)
@@ -278,8 +224,9 @@ namespace {
 			const BufferHandle table = renderer->shadowPageTable();
 			hasTable = !table.isNull();
 			if (hasTable) {
-				list->barrier(table, ResourceState::Common, ResourceState::CopySource);
+				list->barrier(table, ResourceState::ShaderRead, ResourceState::CopySource);
 				readback = list->readBuffer(table, 0, kMaxSunMaps * kPagesPerMap * 4);
+				list->barrier(table, ResourceState::CopySource, ResourceState::ShaderRead);
 
 				desc.usage = TextureUsage::Storage;
 				desc.format = Format::R32Float;
@@ -349,7 +296,6 @@ namespace {
 			EXPECT_EQ(found, expected);
 		}
 
-		std::vector<std::string> errors;
 		std::vector<std::uint32_t> entries;	// the start of the page table
 		std::size_t usedPages = kMaxSunMaps * kPagesPerMap;	// what is after was left by frames with more maps: nothing reads it
 		std::map<Page, std::uint32_t> pages;
@@ -357,8 +303,6 @@ namespace {
 		std::vector<float> pool;
 		std::uint32_t poolWidth = 0;
 		bool hasTable = false;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		std::unique_ptr<Renderer> renderer;
 		std::unique_ptr<Scene> scene;
 		Node* cameraNode = nullptr;
@@ -367,12 +311,10 @@ namespace {
 		Light* sun = nullptr;
 	private:
 		lattice::rhi::ComputePipelineHandle _copyDepth;
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel{ Level::Info };
 	};
 }
 
-TEST_F(D3D12ShadowPages, APixelAsksForThePageOfItsSize)
+TEST_P(GpuShadowPages, APixelAsksForThePageOfItsSize)
 {
 	// Pixels of 4 m / 100 = 4 cm: level 5, with texels of 3.1 cm and pages of 4 m. It is centred on 0.
 	render(100);
@@ -389,7 +331,7 @@ TEST_F(D3D12ShadowPages, APixelAsksForThePageOfItsSize)
 	expectPages(expected);	// and nothing is left of the previous frame
 }
 
-TEST_F(D3D12ShadowPages, TheMapFollowsTheCamera)
+TEST_P(GpuShadowPages, TheMapFollowsTheCamera)
 {
 	cameraNode->transform()->setPosition(Vec3(21.0f, 2.0f, -39.0f));	// 20 and -40 pages of level 3 away
 	render(400);
@@ -400,7 +342,7 @@ TEST_F(D3D12ShadowPages, TheMapFollowsTheCamera)
 	expectPages(expected);
 }
 
-TEST_F(D3D12ShadowPages, AFinerMapThatIsTooSmallIsLeft)
+TEST_P(GpuShadowPages, AFinerMapThatIsTooSmallIsLeft)
 {
 	// A wall 100 m away seen through a telescope: its pixels have the size of level 4, which only reaches 63 m.
 	cameraNode->transform()->setPosition(Vec3(0.0f, 0.0f, -100.0f));
@@ -415,7 +357,7 @@ TEST_F(D3D12ShadowPages, AFinerMapThatIsTooSmallIsLeft)
 	EXPECT_EQ(maps, (std::set<std::uint32_t>{ 5, 7 }));
 }
 
-TEST_F(D3D12ShadowPages, EachSunHasItsMaps)
+TEST_P(GpuShadowPages, EachSunHasItsMaps)
 {
 	addSun(Quat::fromEuler(kQuarterTurn, 0.0f, 0.0f));
 	render(100);
@@ -427,7 +369,7 @@ TEST_F(D3D12ShadowPages, EachSunHasItsMaps)
 	expectPages(expected);
 }
 
-TEST_F(D3D12ShadowPages, NothingBeyondTheDistance)
+TEST_P(GpuShadowPages, NothingBeyondTheDistance)
 {
 	renderer->setShadowSettings({ .poolSize = 1024, .distance = 1.9f, .cache = false });
 	render(100);
@@ -442,7 +384,7 @@ TEST_F(D3D12ShadowPages, NothingBeyondTheDistance)
 	expectPages(expected);
 }
 
-TEST_F(D3D12ShadowPages, NoTableWithoutALightThatCastsShadows)
+TEST_P(GpuShadowPages, NoTableWithoutALightThatCastsShadows)
 {
 	EXPECT_TRUE(sun->castsShadows());
 	sun->setCastsShadows(false);
@@ -456,7 +398,7 @@ TEST_F(D3D12ShadowPages, NoTableWithoutALightThatCastsShadows)
 	EXPECT_FALSE(hasTable);
 }
 
-TEST_F(D3D12ShadowPages, WhenRoomRunsOutEverythingIsCoarser)
+TEST_P(GpuShadowPages, WhenRoomRunsOutEverythingIsCoarser)
 {
 	// Pixels of 5.7 mm: 8 x 8 pages of level 2, and 4 of level 7. The pool has 64: level 3 is used instead.
 	render(700);
@@ -480,7 +422,7 @@ TEST_F(D3D12ShadowPages, WhenRoomRunsOutEverythingIsCoarser)
 	EXPECT_EQ(renderer->stats().shadowPages, 0u);
 }
 
-TEST_F(D3D12ShadowPages, TheCoarserPagesAreThoseOfAnImageWithLargerPixels)
+TEST_P(GpuShadowPages, TheCoarserPagesAreThoseOfAnImageWithLargerPixels)
 {
 	// Pixels twice as large want the next level: with the small pool, the same pages must be found from those of the
 	// finer level, wherever the centres of the maps are.
@@ -500,7 +442,7 @@ TEST_F(D3D12ShadowPages, TheCoarserPagesAreThoseOfAnImageWithLargerPixels)
 	}
 }
 
-TEST_F(D3D12ShadowPages, TheCoarsestLevelsAlwaysHaveAPlace)
+TEST_P(GpuShadowPages, TheCoarsestLevelsAlwaysHaveAPlace)
 {
 	// 12 m above, each lamp wants its finest pages: even 4 levels coarser, there are more than the pool has. Each one
 	// still has its coarsest page.
@@ -548,13 +490,13 @@ TEST_F(D3D12ShadowPages, TheCoarsestLevelsAlwaysHaveAPlace)
 	}
 }
 
-TEST_F(D3D12ShadowPages, TwoImagesInOneList)
+TEST_P(GpuShadowPages, TwoImagesInOneList)
 {
 	render(100, 2);
 	EXPECT_EQ(pages.size(), 8u);
 }
 
-TEST_F(D3D12ShadowPages, TheSettingsAreKept)
+TEST_P(GpuShadowPages, TheSettingsAreKept)
 {
 	const ShadowSettings byDefault;
 	EXPECT_EQ(byDefault.poolSize, 8192u);
@@ -565,7 +507,7 @@ TEST_F(D3D12ShadowPages, TheSettingsAreKept)
 
 // --- What is drawn in the pages ---
 
-TEST_F(D3D12ShadowPages, AnObjectIsDrawnInEveryPageItTouches)
+TEST_P(GpuShadowPages, AnObjectIsDrawnInEveryPageItTouches)
 {
 	// Over a corner of four pages of level 5.
 	const Vec3 position(0.4f, 0.5f, 0.3f);
@@ -580,7 +522,7 @@ TEST_F(D3D12ShadowPages, AnObjectIsDrawnInEveryPageItTouches)
 	expectDepths(box, box);
 }
 
-TEST_F(D3D12ShadowPages, AnObjectBehindTheCameraIsDrawn)
+TEST_P(GpuShadowPages, AnObjectBehindTheCameraIsDrawn)
 {
 	const Vec3 position(1.0f, 30.0f, 1.0f);
 	addBox(position, Vec3(3.0f, 1.0f, 2.0f));
@@ -589,7 +531,7 @@ TEST_F(D3D12ShadowPages, AnObjectBehindTheCameraIsDrawn)
 	expectDepths(box, box);
 }
 
-TEST_F(D3D12ShadowPages, AnObjectThatCastsNoneIsNotDrawn)
+TEST_P(GpuShadowPages, AnObjectThatCastsNoneIsNotDrawn)
 {
 	MeshRenderer& object = addBox(Vec3(1.0f, 5.0f, 1.0f), Vec3(1.0f, 1.0f, 1.0f));
 	const std::vector<AABB> box{ AABB::fromCenterHalfExtents(Vec3(1.0f, 5.0f, 1.0f), Vec3(0.5f, 0.5f, 0.5f)) };
@@ -618,7 +560,7 @@ TEST_F(D3D12ShadowPages, AnObjectThatCastsNoneIsNotDrawn)
 	}
 }
 
-TEST_F(D3D12ShadowPages, TheMeshesOfAnotherBlockAreDrawn)
+TEST_P(GpuShadowPages, TheMeshesOfAnotherBlockAreDrawn)
 {
 	// Too many vertices for the block of the floor; only the first ones are used.
 	lattice::renderer::MeshData large = lattice::renderer::makeCube();
@@ -631,7 +573,7 @@ TEST_F(D3D12ShadowPages, TheMeshesOfAnotherBlockAreDrawn)
 	expectDepths(boxes, boxes);
 }
 
-TEST_F(D3D12ShadowPages, TooManyObjectsAreAnError)
+TEST_P(GpuShadowPages, TooManyObjectsAreAnError)
 {
 	renderer->setShadowSettings({ .poolSize = 2048, .cache = false });
 	// 5000 objects over 68 pages: more than the 262 144 instances there can be. Their only triangle is flat: nothing
@@ -660,11 +602,11 @@ TEST_F(D3D12ShadowPages, TooManyObjectsAreAnError)
 // --- The pages kept from one frame to the next (section 7) ---
 
 namespace {
-	class D3D12KeptShadowPages : public D3D12ShadowPages {
+	class GpuKeptShadowPages : public GpuShadowPages {
 	protected:
 		void SetUp() override
 		{
-			D3D12ShadowPages::SetUp();
+			GpuShadowPages::SetUp();
 			if (renderer != nullptr)
 				renderer->setShadowSettings({ .poolSize = 1024 });
 		}
@@ -680,7 +622,7 @@ namespace {
 	};
 }
 
-TEST_F(D3D12KeptShadowPages, AStillSceneDrawsNothing)
+TEST_P(GpuKeptShadowPages, AStillSceneDrawsNothing)
 {
 	const Vec3 position(0.4f, 0.5f, 0.3f);
 	addBox(position, Vec3(1.0f, 1.0f, 1.0f));
@@ -699,7 +641,7 @@ TEST_F(D3D12KeptShadowPages, AStillSceneDrawsNothing)
 	expectDepths({ boxAt(position) }, { boxAt(position) });
 }
 
-TEST_F(D3D12KeptShadowPages, WithoutTheCacheEverythingIsDrawn)
+TEST_P(GpuKeptShadowPages, WithoutTheCacheEverythingIsDrawn)
 {
 	renderer->setShadowSettings({ .poolSize = 1024, .cache = false });
 	render(100);
@@ -708,7 +650,7 @@ TEST_F(D3D12KeptShadowPages, WithoutTheCacheEverythingIsDrawn)
 	EXPECT_EQ(pages.size(), 8u);
 }
 
-TEST_F(D3D12KeptShadowPages, AnObjectThatMovesIsDrawnAgainWhereItWasAndIs)
+TEST_P(GpuKeptShadowPages, AnObjectThatMovesIsDrawnAgainWhereItWasAndIs)
 {
 	// Pages of 1 m, from -1 to 3. The box goes from one page to another, with two pages between them.
 	const Vec3 from(-0.5f, 0.5f, -0.5f);
@@ -730,7 +672,7 @@ TEST_F(D3D12KeptShadowPages, AnObjectThatMovesIsDrawnAgainWhereItWasAndIs)
 	expectDepths({ boxOf(to) }, { boxOf(from), boxOf(to) });
 }
 
-TEST_F(D3D12KeptShadowPages, WhatAppearsOrDisappearsIsDrawnAgain)
+TEST_P(GpuKeptShadowPages, WhatAppearsOrDisappearsIsDrawnAgain)
 {
 	const Vec3 position(0.5f, 0.5f, 0.5f);
 	// Higher than the rest, and far away: the depth of the maps does not depend on the box.
@@ -756,7 +698,7 @@ TEST_F(D3D12KeptShadowPages, WhatAppearsOrDisappearsIsDrawnAgain)
 	expectSomeDrawn({});
 }
 
-TEST_F(D3D12KeptShadowPages, TheCameraOnlyDrawsThePagesThatComeIn)
+TEST_P(GpuKeptShadowPages, TheCameraOnlyDrawsThePagesThatComeIn)
 {
 	const Vec3 position(2.5f, 0.5f, 1.5f);
 	addBox(position, Vec3(1.0f, 1.0f, 1.0f));
@@ -777,7 +719,7 @@ TEST_F(D3D12KeptShadowPages, TheCameraOnlyDrawsThePagesThatComeIn)
 		EXPECT_TRUE(pages.contains(page)) << page;
 }
 
-TEST_F(D3D12KeptShadowPages, ALightThatTurnsLosesItsPages)
+TEST_P(GpuKeptShadowPages, ALightThatTurnsLosesItsPages)
 {
 	const Vec3 position(0.4f, 0.5f, 0.3f);
 	addBox(position, Vec3(1.0f, 1.0f, 1.0f));
@@ -788,7 +730,7 @@ TEST_F(D3D12KeptShadowPages, ALightThatTurnsLosesItsPages)
 	expectDepths({ boxAt(position) }, { boxAt(position) });
 }
 
-TEST_F(D3D12KeptShadowPages, ALightKeepsItsPagesWhenAnotherOneGoes)
+TEST_P(GpuKeptShadowPages, ALightKeepsItsPagesWhenAnotherOneGoes)
 {
 	Light& second = addSun(Quat::fromEuler(0.9f, 0.6f, 0.0f));
 	render(100);
@@ -807,7 +749,7 @@ TEST_F(D3D12KeptShadowPages, ALightKeepsItsPagesWhenAnotherOneGoes)
 	expectDepths({}, {});
 }
 
-TEST_F(D3D12KeptShadowPages, ThePagesUnusedForTheLongestTimeAreTakenFirst)
+TEST_P(GpuKeptShadowPages, ThePagesUnusedForTheLongestTimeAreTakenFirst)
 {
 	// 20 pages at each place, and the pool has 64: the fourth place takes those of the first one.
 	const std::vector<float> places{ 1.0f, 11.0f, 21.0f, 31.0f };
@@ -828,7 +770,7 @@ TEST_F(D3D12KeptShadowPages, ThePagesUnusedForTheLongestTimeAreTakenFirst)
 	expectDepths({}, {});
 }
 
-TEST_F(D3D12KeptShadowPages, AnotherPoolStartsEmpty)
+TEST_P(GpuKeptShadowPages, AnotherPoolStartsEmpty)
 {
 	render(100);
 	renderer->setShadowSettings({ .poolSize = 2048 });
@@ -839,7 +781,7 @@ TEST_F(D3D12KeptShadowPages, AnotherPoolStartsEmpty)
 	EXPECT_TRUE(drawn.empty());
 }
 
-TEST_F(D3D12KeptShadowPages, AFrameNeverRunIsNotTrusted)
+TEST_P(GpuKeptShadowPages, AFrameNeverRunIsNotTrusted)
 {
 	const Vec3 position(0.4f, 0.5f, 0.3f);
 	render(100);
@@ -868,7 +810,7 @@ TEST_F(D3D12KeptShadowPages, AFrameNeverRunIsNotTrusted)
 	expectDepths({ boxAt(position) }, { boxAt(position) });
 }
 
-TEST_F(D3D12KeptShadowPages, PagesWithMissingObjectsAreDrawnAgain)
+TEST_P(GpuKeptShadowPages, PagesWithMissingObjectsAreDrawnAgain)
 {
 	// As in TooManyObjectsAreAnError.
 	renderer->setShadowSettings({ .poolSize = 2048 });
@@ -892,7 +834,7 @@ TEST_F(D3D12KeptShadowPages, PagesWithMissingObjectsAreDrawnAgain)
 	errors.clear();
 }
 
-TEST_F(D3D12KeptShadowPages, AStillSceneDrawsNothingEvenWhenRoomRunsOut)
+TEST_P(GpuKeptShadowPages, AStillSceneDrawsNothingEvenWhenRoomRunsOut)
 {
 	render(700);
 	EXPECT_EQ(pages.size(), 20u);
@@ -900,3 +842,6 @@ TEST_F(D3D12KeptShadowPages, AStillSceneDrawsNothingEvenWhenRoomRunsOut)
 	EXPECT_TRUE(drawn.empty());
 	expectDepths({}, {});
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuShadowPages);
+LATTICE_TEST_ON_EACH_BACKEND(GpuKeptShadowPages);

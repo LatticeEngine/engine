@@ -13,9 +13,6 @@
 #include <utility>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
 #include "Logging/Logger.h"
 #include "Math/MathsGeneral.h"
 #include "Math/Matrix.h"
@@ -32,14 +29,14 @@
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0021, steps 6, 7 and 11: the Camera and the MeshRenderers of a scene, drawn by the Renderer, then the
-// exposure and the tone mapping. The tests of drawing need a GPU that runs Direct3D 12; on a machine without one (CI), they are skipped.
+// exposure and the tone mapping. The tests of drawing run on each backend.
 
 namespace {
+	using lattice::tests::DeviceTest;
 	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::math::Quat;
 	using lattice::math::Vec3;
 	using lattice::math::Vec4;
@@ -61,18 +58,6 @@ namespace {
 	const Vec3 kBlack(0.0f, 0.0f, 0.0f);
 	const Vec3 kRed(1.0f, 0.0f, 0.0f);
 	const Vec3 kGreen(0.0f, 1.0f, 0.0f);
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	// The value of a 16-bit float. Enough for these tests: no infinity, no NaN.
 	float fromHalf(std::uint16_t half)
@@ -106,7 +91,7 @@ namespace {
 
 	// A camera 2 metres in front of the origin, looking at it, in an image of 16 x 16 pixels. Its field
 	// of view is 90 degrees: at a distance d, the image is 2 d metres wide.
-	class D3D12Scene : public ::testing::Test {
+	class GpuScene : public DeviceTest {
 	protected:
 		static constexpr std::uint32_t kSize = 16;
 
@@ -114,60 +99,21 @@ namespace {
 
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			renderer = std::make_unique<Renderer>(*device, lattice::renderer::RendererDesc{ Format::RGBA16Float, depthFormat() });
 			scene = std::make_unique<Scene>();
 			scene->addSystem(*renderer);
 			// With the exposure of makeCamera, shows the colour of the objects as it is.
 			renderer->setAmbientLight({ Vec3(kPi, kPi, kPi), Vec3(kPi, kPi, kPi) });
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
 		}
 
 		void TearDown() override
 		{
 			scene.reset();	// before the renderer its components use
 			renderer.reset();
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
+			DeviceTest::TearDown();
 		}
 
 		// One error for each of these, in order, and forgets them.
@@ -286,23 +232,18 @@ namespace {
 			makeCube(Vec3(0.0f, 0.0f, 0.0f), lamp);
 		}
 
-		std::vector<std::string> errors;
 		float alpha = 1.0f;	// between the last two fixed steps
 		Vec4 background{ 0.0f, 0.0f, 0.0f, 1.0f };
 		ReadbackData image;
 		ReadbackData screen;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		std::unique_ptr<Renderer> renderer;
 		std::unique_ptr<Scene> scene;
 	private:
 		MeshHandle _cube;
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel{ Level::Info };
 	};
 
 	// The caller gives no depth target.
-	class D3D12SceneWithoutDepth : public D3D12Scene {
+	class GpuSceneWithoutDepth : public GpuScene {
 	protected:
 		[[nodiscard]] Format depthFormat() const override { return Format::Unknown; }
 	};
@@ -387,7 +328,7 @@ TEST(RendererMeshRenderer, WithoutARendererItDoesNothing)
 
 // --- What is seen ---
 
-TEST_F(D3D12Scene, AnObjectIsDrawnWhereItIs)
+TEST_P(GpuScene, AnObjectIsDrawnWhereItIs)
 {
 	makeCamera();
 	makeCube(Vec3(1.0f, 0.5f, 0.5f), colored(kRed));	// its front face 2 metres away: 4 pixels per metre
@@ -400,7 +341,7 @@ TEST_F(D3D12Scene, AnObjectIsDrawnWhereItIs)
 	EXPECT_EQ(renderer->stats().draws, 1u);
 }
 
-TEST_F(D3D12Scene, TheCloserObjectHidesTheOther)
+TEST_P(GpuScene, TheCloserObjectHidesTheOther)
 {
 	makeCamera();
 	makeCube(Vec3(0.0f, 0.0f, 0.0f), colored(kRed));
@@ -411,7 +352,7 @@ TEST_F(D3D12Scene, TheCloserObjectHidesTheOther)
 	EXPECT_EQ(renderer->stats().draws, 2u);
 }
 
-TEST_F(D3D12Scene, TheImageFollowsTheProportionsOfTheTarget)
+TEST_P(GpuScene, TheImageFollowsTheProportionsOfTheTarget)
 {
 	makeCamera();
 	makeCube(Vec3(0.0f, 0.0f, 0.5f), colored(kRed));
@@ -424,7 +365,7 @@ TEST_F(D3D12Scene, TheImageFollowsTheProportionsOfTheTarget)
 	expectNear(at(16, 8 + 3), kBlack);
 }
 
-TEST_F(D3D12Scene, NormalsStayPerpendicularWhenStretched)
+TEST_P(GpuScene, NormalsStayPerpendicularWhenStretched)
 {
 	makeCamera();
 	// The surface shows the normal. A face turned by 45 degrees, then stretched by its parent: turned
@@ -443,7 +384,7 @@ TEST_F(D3D12Scene, NormalsStayPerpendicularWhenStretched)
 
 // --- Culling ---
 
-TEST_F(D3D12Scene, WhatIsOutOfViewIsNotDrawn)
+TEST_P(GpuScene, WhatIsOutOfViewIsNotDrawn)
 {
 	makeCamera();
 	const MaterialHandle red = colored(kRed);
@@ -457,7 +398,7 @@ TEST_F(D3D12Scene, WhatIsOutOfViewIsNotDrawn)
 	EXPECT_EQ(renderer->stats().draws, 1u);
 }
 
-TEST_F(D3D12Scene, AMovedObjectIsFollowed)
+TEST_P(GpuScene, AMovedObjectIsFollowed)
 {
 	makeCamera();
 	Node& parent = scene->createNode("parent");
@@ -480,7 +421,7 @@ TEST_F(D3D12Scene, AMovedObjectIsFollowed)
 	EXPECT_EQ(renderer->stats().draws, 0u);
 }
 
-TEST_F(D3D12Scene, ATurnedCameraSeesSomethingElse)
+TEST_P(GpuScene, ATurnedCameraSeesSomethingElse)
 {
 	Camera& camera = makeCamera(Vec3(0.0f, 0.0f, 0.0f));
 	makeCube(Vec3(3.0f, 0.0f, 0.0f), colored(kRed));
@@ -497,7 +438,7 @@ TEST_F(D3D12Scene, ATurnedCameraSeesSomethingElse)
 
 // --- Enabled, disabled, destroyed ---
 
-TEST_F(D3D12Scene, ADisabledObjectIsNotDrawn)
+TEST_P(GpuScene, ADisabledObjectIsNotDrawn)
 {
 	makeCamera();
 	Node& parent = scene->createNode("parent");
@@ -519,7 +460,7 @@ TEST_F(D3D12Scene, ADisabledObjectIsNotDrawn)
 	EXPECT_EQ(renderer->stats().draws, 0u);
 }
 
-TEST_F(D3D12Scene, ADestroyedObjectIsNotDrawn)
+TEST_P(GpuScene, ADestroyedObjectIsNotDrawn)
 {
 	makeCamera();
 	const MaterialHandle red = colored(kRed);
@@ -537,7 +478,7 @@ TEST_F(D3D12Scene, ADestroyedObjectIsNotDrawn)
 	expectNear(middle(), kBlack);
 }
 
-TEST_F(D3D12Scene, ANodeCanShowSeveralMeshes)
+TEST_P(GpuScene, ANodeCanShowSeveralMeshes)
 {
 	makeCamera();
 	Node& node = makeCube(Vec3(0.0f, 0.0f, 0.0f), colored(kRed));
@@ -555,7 +496,7 @@ TEST_F(D3D12Scene, ANodeCanShowSeveralMeshes)
 
 // --- Its mesh and its material ---
 
-TEST_F(D3D12Scene, AnotherMeshOrMaterial)
+TEST_P(GpuScene, AnotherMeshOrMaterial)
 {
 	makeCamera();
 	MeshRenderer& object = *makeCube(Vec3(0.0f, 0.0f, 0.0f), colored(kRed)).getComponent<MeshRenderer>();
@@ -576,7 +517,7 @@ TEST_F(D3D12Scene, AnotherMeshOrMaterial)
 	EXPECT_EQ(renderer->stats().draws, 0u);	// null is not an error
 }
 
-TEST_F(D3D12Scene, ADestroyedMeshOrMaterialIsLoggedOnce)
+TEST_P(GpuScene, ADestroyedMeshOrMaterialIsLoggedOnce)
 {
 	makeCamera();
 	const MaterialHandle red = colored(kRed);
@@ -608,7 +549,7 @@ TEST_F(D3D12Scene, ADestroyedMeshOrMaterialIsLoggedOnce)
 
 // --- Cameras ---
 
-TEST_F(D3D12Scene, WithoutACameraNothingIsDrawn)
+TEST_P(GpuScene, WithoutACameraNothingIsDrawn)
 {
 	makeCube(Vec3(0.0f, 0.0f, 0.0f), colored(kRed));
 	update();
@@ -619,7 +560,7 @@ TEST_F(D3D12Scene, WithoutACameraNothingIsDrawn)
 	expectNear(middle(), kBlack);
 }
 
-TEST_F(D3D12Scene, TheCameraWithTheHighestPriorityIsUsed)
+TEST_P(GpuScene, TheCameraWithTheHighestPriorityIsUsed)
 {
 	Camera& first = makeCamera();
 	Camera& second = makeCamera();
@@ -639,7 +580,7 @@ TEST_F(D3D12Scene, TheCameraWithTheHighestPriorityIsUsed)
 
 // --- Order ---
 
-TEST_F(D3D12Scene, ObjectsAreGroupedBySurfaceThenByMaterial)
+TEST_P(GpuScene, ObjectsAreGroupedBySurfaceThenByMaterial)
 {
 	makeCamera(Vec3(0.0f, 0.0f, -10.0f));
 	const MaterialHandle red = colored(kRed);
@@ -658,7 +599,7 @@ TEST_F(D3D12Scene, ObjectsAreGroupedBySurfaceThenByMaterial)
 	EXPECT_EQ(renderer->stats().materialChanges, 3u);
 }
 
-TEST_F(D3D12Scene, FromNearToFar)
+TEST_P(GpuScene, FromNearToFar)
 {
 	makeCamera();
 	// Three squares at the same place, whose vertices have another normal: at the same depth, the last one
@@ -683,7 +624,7 @@ TEST_F(D3D12Scene, FromNearToFar)
 
 // --- The depth, for what is drawn on top (ADR-0023) ---
 
-TEST_F(D3D12SceneWithoutDepth, TheCloserObjectStillHidesTheOther)
+TEST_P(GpuSceneWithoutDepth, TheCloserObjectStillHidesTheOther)
 {
 	makeCamera();
 	makeCube(Vec3(0.0f, 0.0f, 3.0f), colored(kGreen));
@@ -696,7 +637,7 @@ TEST_F(D3D12SceneWithoutDepth, TheCloserObjectStillHidesTheOther)
 
 // --- HDR, exposure, tone mapping ---
 
-TEST_F(D3D12Scene, ColorsAboveOneAreKept)
+TEST_P(GpuScene, ColorsAboveOneAreKept)
 {
 	makeCamera().setExposure(0.0f);
 	makeLamp(Vec3(1.2f, 12.0f, 6000.0f));
@@ -712,7 +653,7 @@ TEST_F(D3D12Scene, ColorsAboveOneAreKept)
 	EXPECT_EQ(pixelAt(screen, 8, 8).w, 1.0f);
 }
 
-TEST_F(D3D12Scene, OneMoreEvMakesTheSceneHalfAsBright)
+TEST_P(GpuScene, OneMoreEvMakesTheSceneHalfAsBright)
 {
 	Camera& camera = makeCamera();
 	makeLamp(Vec3(20000.0f, 10000.0f, 0.0f));
@@ -727,7 +668,7 @@ TEST_F(D3D12Scene, OneMoreEvMakesTheSceneHalfAsBright)
 	expectNear(screenMiddle(), Vec3(toneMapped(before.x * 0.5f), toneMapped(before.y * 0.5f), 0.0f), 0.002f);
 }
 
-TEST_F(D3D12Scene, AnExtremeColorIsWhiteAndNotBlack)
+TEST_P(GpuScene, AnExtremeColorIsWhiteAndNotBlack)
 {
 	Camera& camera = makeCamera();
 	camera.setExposure(-10.0f);
@@ -737,7 +678,7 @@ TEST_F(D3D12Scene, AnExtremeColorIsWhiteAndNotBlack)
 	expectNear(screenMiddle(), Vec3(1.0f, 1.0f, 1.0f), 0.001f);
 }
 
-TEST_F(D3D12Scene, TheBackgroundIsToneMappedButNotExposed)
+TEST_P(GpuScene, TheBackgroundIsToneMappedButNotExposed)
 {
 	background = Vec4(0.25f, 0.5f, 1.0f, 1.0f);
 	Camera& camera = makeCamera();
@@ -752,7 +693,7 @@ TEST_F(D3D12Scene, TheBackgroundIsToneMappedButNotExposed)
 	expectNear(screenAt(3, 3), Vec3(0.25f, 0.5f, 1.0f), 0.001f);
 }
 
-TEST_F(D3D12Scene, TheSceneFollowsTheSizeOfTheTarget)
+TEST_P(GpuScene, TheSceneFollowsTheSizeOfTheTarget)
 {
 	background = Vec4(1.0f, 1.0f, 1.0f, 1.0f);
 	makeCamera();
@@ -779,7 +720,7 @@ TEST_F(D3D12Scene, TheSceneFollowsTheSizeOfTheTarget)
 
 // --- Interpolation ---
 
-TEST_F(D3D12Scene, AnInterpolatedObjectIsDrawnBetweenItsSteps)
+TEST_P(GpuScene, AnInterpolatedObjectIsDrawnBetweenItsSteps)
 {
 	makeCamera();
 	Transform& transform = *makeCube(Vec3(-50.0f, 0.0f, 0.0f), colored(kRed)).transform();
@@ -808,7 +749,7 @@ TEST_F(D3D12Scene, AnInterpolatedObjectIsDrawnBetweenItsSteps)
 	expectNear(middle(), kBlack);
 }
 
-TEST_F(D3D12Scene, TheBoxOfATurningObjectCoversTheMiddle)
+TEST_P(GpuScene, TheBoxOfATurningObjectCoversTheMiddle)
 {
 	// A long bar, at 60 degrees then at -60: it only reaches the image when it is flat, halfway.
 	makeCamera(Vec3(0.0f, 0.0f, -2.0f));
@@ -825,7 +766,7 @@ TEST_F(D3D12Scene, TheBoxOfATurningObjectCoversTheMiddle)
 	expectNear(at(4, 8), kRed);
 }
 
-TEST_F(D3D12Scene, AnInterpolatedCameraSeesFromBetweenItsSteps)
+TEST_P(GpuScene, AnInterpolatedCameraSeesFromBetweenItsSteps)
 {
 	Camera& camera = makeCamera(Vec3(0.0f, 0.0f, -2.0f));
 	makeCube(Vec3(2.0f, 0.0f, 0.5f), colored(kRed));
@@ -844,3 +785,6 @@ TEST_F(D3D12Scene, AnInterpolatedCameraSeesFromBetweenItsSteps)
 	render();
 	expectNear(middle(), kBlack);
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuScene);
+LATTICE_TEST_ON_EACH_BACKEND(GpuSceneWithoutDepth);

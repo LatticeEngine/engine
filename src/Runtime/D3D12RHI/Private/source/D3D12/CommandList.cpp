@@ -27,12 +27,13 @@ namespace lattice::d3d12 {
 			{
 			case rhi::ResourceState::Present:		return D3D12_RESOURCE_STATE_PRESENT;
 			case rhi::ResourceState::RenderTarget:	return D3D12_RESOURCE_STATE_RENDER_TARGET;
-			case rhi::ResourceState::Common:		return D3D12_RESOURCE_STATE_COMMON;
 			case rhi::ResourceState::DepthWrite:	return D3D12_RESOURCE_STATE_DEPTH_WRITE;
 			case rhi::ResourceState::CopySource:	return D3D12_RESOURCE_STATE_COPY_SOURCE;
 			case rhi::ResourceState::ShaderRead:	return D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
 			case rhi::ResourceState::ShaderWrite:	return D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 			case rhi::ResourceState::IndirectArgument:	return D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+			case rhi::ResourceState::ComputeRead:	return D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+			case rhi::ResourceState::CopyDest:		return D3D12_RESOURCE_STATE_COPY_DEST;
 			}
 			return D3D12_RESOURCE_STATE_COMMON;
 		}
@@ -44,6 +45,11 @@ namespace lattice::d3d12 {
 			const D3D12_RESOURCE_STATES result = toD3D12(state);
 			return state == rhi::ResourceState::ShaderRead ? result | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER : result;
 		}
+
+		// What the barriers of a compute list can use: nothing of the draws, nor ShaderRead, which is also
+		// for the pixel shaders.
+		constexpr rhi::StateSet kComputeStates{ rhi::ResourceState::ComputeRead, rhi::ResourceState::ShaderWrite, rhi::ResourceState::IndirectArgument,
+			rhi::ResourceState::CopySource, rhi::ResourceState::CopyDest };
 
 		// A buffer of size bytes the GPU copies into and the CPU reads. Null on failure, after an error
 		// in the log.
@@ -139,10 +145,15 @@ namespace lattice::d3d12 {
 		_dispatchState.Reset();
 		_state = nullptr;
 		_indexCount = 0;
+		_instanceBuffer = {};
 		_instanceCount = 0;
 		_instanceStride = 0;
+		_pipelineReadsVertices = false;
 		_pipelineInstanceStride = 0;
 		_readbacks.clear();
+		_usedBuffers.clear();
+		if constexpr (rhi::kChecksStates)
+			_bufferStates.begin(_device->bufferStates());
 		_targetFormat = rhi::Format::Unknown;
 		_pipelineTargetFormat = rhi::Format::Unknown;
 		_depthFormat = rhi::Format::Unknown;
@@ -194,16 +205,19 @@ namespace lattice::d3d12 {
 		if (!canUseStates(before, after))
 			return;
 
-		barrier(buffer->resource.Get(), toD3D12Buffer(before), toD3D12Buffer(after));
+		if constexpr (rhi::kChecksStates)
+			_bufferStates.barrier(handle, before, after);
+
+		// Not used yet in this list: D3D12 has put it back in COMMON since the list that left it in before.
+		const D3D12_RESOURCE_STATES from = markUsed(handle) ? D3D12_RESOURCE_STATE_COMMON : toD3D12Buffer(before);
+		barrier(buffer->resource.Get(), from, toD3D12Buffer(after));
 	}
 
 	void CommandList::barrier(ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after)
 	{
-		if (_queue == rhi::QueueType::Compute)
-		{
-			before &= ~D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-			after &= ~D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-		}
+		// Nothing to wait for between two reads, and copies already run in order. D3D12 refuses such a transition.
+		if (before == after && before != D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
+			return;
 
 		D3D12_RESOURCE_BARRIER barrier{};
 		if (before == D3D12_RESOURCE_STATE_UNORDERED_ACCESS && after == D3D12_RESOURCE_STATE_UNORDERED_ACCESS)
@@ -223,6 +237,40 @@ namespace lattice::d3d12 {
 		_list->ResourceBarrier(1, &barrier);
 	}
 
+	bool CommandList::markUsed(rhi::BufferHandle buffer)
+	{
+		// A list uses a few dozen buffers at most: looking at them all is fast enough.
+		if (std::find(_usedBuffers.begin(), _usedBuffers.end(), buffer) != _usedBuffers.end())
+			return false;
+		_usedBuffers.push_back(buffer);
+		return true;
+	}
+
+	void CommandList::checkState(rhi::BufferHandle handle, rhi::StateSet accepted)
+	{
+		if constexpr (rhi::kChecksStates)
+		{
+			const Buffer* buffer = _device->buffer(handle);
+			if (buffer != nullptr && buffer->usage == rhi::BufferUsage::Storage)
+				_bufferStates.use(handle, accepted);
+		}
+	}
+
+	void CommandList::checkStates(const Stage& stage)
+	{
+		if constexpr (rhi::kChecksStates)
+		{
+			using enum rhi::ResourceState;
+			const rhi::StateSet read = stage.isCompute ? rhi::StateSet{ ShaderRead, ComputeRead } : rhi::StateSet{ ShaderRead };
+			for (std::uint32_t left = stage.bindings.buffersRead; left != 0; left &= left - 1)
+				checkState(_buffers[std::countr_zero(left)], read);
+			for (std::uint32_t left = stage.bindings.storageBuffersUsed; left != 0; left &= left - 1)
+				checkState(_storageBuffers[std::countr_zero(left)], { ShaderWrite });
+			if (!stage.isCompute && _pipelineInstanceStride != 0)
+				checkState(_instanceBuffer, read);
+		}
+	}
+
 	bool CommandList::isGraphics(const char* call) const
 	{
 		if (_queue == rhi::QueueType::Graphics)
@@ -237,9 +285,9 @@ namespace lattice::d3d12 {
 			return true;
 		for (const rhi::ResourceState state : { before, after })
 		{
-			if (state == rhi::ResourceState::RenderTarget || state == rhi::ResourceState::DepthWrite || state == rhi::ResourceState::Present)
+			if (!kComputeStates.contains(state))
 			{
-				LATTICE_LOG_ERROR(Renderer, "Barrier ignored: a command list of the compute queue cannot use the RenderTarget, DepthWrite and Present states");
+				LATTICE_LOG_ERROR(Renderer, "Barrier ignored: a command list of the compute queue cannot use the {} state, only {}", rhi::toString(state), rhi::toString(kComputeStates));
 				return false;
 			}
 		}
@@ -367,6 +415,7 @@ namespace lattice::d3d12 {
 		}
 
 		setBindings(_draws, *pipeline);
+		_pipelineReadsVertices = pipeline->readsVertices;
 		_pipelineInstanceStride = pipeline->instanceStride;
 		_pipelineTargetFormat = pipeline->renderTargetFormat;
 		_pipelineDepthFormat = pipeline->depthFormat;
@@ -591,6 +640,8 @@ namespace lattice::d3d12 {
 		view.SizeInBytes = buffer->size;
 		view.StrideInBytes = buffer->stride;
 		_list->IASetVertexBuffers(1, 1, &view);	// slot 1: the InputSlot of the perInstance attributes
+		markUsed(handle);
+		_instanceBuffer = handle;
 		_instanceCount = buffer->size / buffer->stride;
 		_instanceStride = buffer->stride;
 	}
@@ -777,6 +828,8 @@ namespace lattice::d3d12 {
 
 	bool CommandList::bindTables(Stage& stage)
 	{
+		checkStates(stage);
+
 		const PipelineBindings& bindings = stage.bindings;
 		if (stage.texturesChanged && bindings.textureSlots > 0)
 		{
@@ -791,6 +844,7 @@ namespace lattice::d3d12 {
 			{
 				const int slot = std::countr_zero(left);
 				views[slot] = _device->buffer(_buffers[slot])->srv;
+				markUsed(_buffers[slot]);
 			}
 
 			const std::optional<D3D12_GPU_DESCRIPTOR_HANDLE> table = _device->descriptors().textureTable(std::span(views).first(bindings.textureSlots));
@@ -825,6 +879,7 @@ namespace lattice::d3d12 {
 			{
 				const int slot = std::countr_zero(left);
 				views[slot] = _device->buffer(_storageBuffers[slot])->uav;
+				markUsed(_storageBuffers[slot]);
 			}
 			for (std::uint32_t left = bindings.storageTexturesUsed; left != 0; left &= left - 1)
 			{
@@ -890,7 +945,9 @@ namespace lattice::d3d12 {
 			return;
 
 		setState(_dispatchState.Get());
+		checkState(arguments, { rhi::ResourceState::IndirectArgument });
 		_list->ExecuteIndirect(&_device->dispatchSignature(), 1, buffer->resource.Get(), offset, nullptr, 0);
+		markUsed(arguments);
 	}
 
 	void CommandList::dispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z)
@@ -925,7 +982,15 @@ namespace lattice::d3d12 {
 		if (!isGraphics("draw"))
 			return;
 
-		if (!canDraw() || !hasInstances(1, 0) || !bindTables(_draws))
+		if (!canDraw())
+			return;
+		// SV_VertexID would start from 0 here, and from firstVertex on Vulkan (ADR-0027, section 4).
+		if (!_pipelineReadsVertices && firstVertex != 0)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Draw skipped: it starts from vertex {}, it must be 0 for a pipeline that reads no vertex buffer", firstVertex);
+			return;
+		}
+		if (!hasInstances(1, 0) || !bindTables(_draws))
 			return;
 
 		setState(_drawState.Get());
@@ -999,6 +1064,13 @@ namespace lattice::d3d12 {
 		setState(_drawState.Get());
 		_list->ExecuteIndirect(&_device->drawIndexedSignature(), maxDraws, argumentsBuffer->resource.Get(), offset,
 			countBuffer != nullptr ? countBuffer->resource.Get() : nullptr, countBuffer != nullptr ? countOffset : 0);
+		checkState(arguments, { rhi::ResourceState::IndirectArgument });
+		markUsed(arguments);
+		if (countBuffer != nullptr)
+		{
+			checkState(count, { rhi::ResourceState::IndirectArgument });
+			markUsed(count);
+		}
 	}
 
 	rhi::ReadbackHandle CommandList::readTexture(rhi::TextureHandle handle, std::uint32_t level)
@@ -1009,10 +1081,10 @@ namespace lattice::d3d12 {
 			LATTICE_LOG_ERROR(Renderer, "Read of a null or destroyed texture (slot {}, generation {})", handle.index, handle.generation);
 			return {};
 		}
-		if (texture->format != rhi::Format::RGBA8Unorm && texture->format != rhi::Format::RGBA8UnormSrgb && texture->format != rhi::Format::RGBA16Float
-			&& texture->format != rhi::Format::RG16Float && texture->format != rhi::Format::R32Float && texture->format != rhi::Format::R32Uint)
+		if (texture->format != rhi::Format::RGBA8Unorm && texture->format != rhi::Format::RGBA8UnormSrgb && texture->format != rhi::Format::BGRA8UnormSrgb
+			&& texture->format != rhi::Format::RGBA16Float && texture->format != rhi::Format::RG16Float && texture->format != rhi::Format::R32Float && texture->format != rhi::Format::R32Uint)
 		{
-			LATTICE_LOG_ERROR(Renderer, "Read of a texture whose format is not RGBA8, RGBA16Float, RG16Float, R32Float or R32Uint (slot {})", handle.index);
+			LATTICE_LOG_ERROR(Renderer, "Read of a texture whose format is not RGBA8, BGRA8UnormSrgb, RGBA16Float, RG16Float, R32Float or R32Uint (slot {})", handle.index);
 			return {};
 		}
 
@@ -1120,6 +1192,8 @@ namespace lattice::d3d12 {
 			return;
 		}
 
+		checkState(handle, { rhi::ResourceState::CopyDest });
+
 		// Piece by piece: the allocator gives at most kMaxAllocation bytes at once.
 		const std::byte* source = static_cast<const std::byte*>(data);
 		std::uint32_t copied = 0;
@@ -1130,21 +1204,11 @@ namespace lattice::d3d12 {
 			if (!memory)
 				break;	// it logged why
 			std::memcpy(memory->cpu, source + copied, piece);
-			// The first copy takes the buffer from COMMON to COPY_DEST by itself: D3D12 does it for buffers.
 			_list->CopyBufferRegion(buffer->resource.Get(), static_cast<UINT64>(offset) + copied, memory->resource, memory->offset, piece);
 			copied += piece;
 		}
-		if (copied == 0)
-			return;
-
-		// Back to COMMON, the only state D3D12 leaves by itself: the next use needs no barrier.
-		D3D12_RESOURCE_BARRIER barrier{};
-		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-		barrier.Transition.pResource = buffer->resource.Get();
-		barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-		barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
-		barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
-		_list->ResourceBarrier(1, &barrier);
+		if (copied > 0)
+			markUsed(handle);
 	}
 
 	rhi::ReadbackHandle CommandList::readBuffer(rhi::BufferHandle handle, std::uint32_t offset, std::uint32_t size)
@@ -1157,7 +1221,9 @@ namespace lattice::d3d12 {
 		readback.resource = createReadbackBuffer(_device->nativeDevice(), size);
 		if (!readback.resource)
 			return {};
+		checkState(handle, { rhi::ResourceState::CopySource });
 		_list->CopyBufferRegion(readback.resource.Get(), 0, buffer->resource.Get(), offset, size);
+		markUsed(handle);
 
 		// One row of size bytes.
 		readback.width = size;
@@ -1171,6 +1237,11 @@ namespace lattice::d3d12 {
 	const std::vector<rhi::ReadbackHandle>& CommandList::readbacks() const noexcept
 	{
 		return _readbacks;
+	}
+
+	const rhi::ListBufferStates& CommandList::bufferStates() const noexcept
+	{
+		return _bufferStates;
 	}
 
 	rhi::QueueType CommandList::queue() const noexcept

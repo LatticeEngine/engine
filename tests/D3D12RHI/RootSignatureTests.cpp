@@ -47,9 +47,9 @@ namespace {
 		std::vector<std::string>& _errors;
 	};
 
-	// The layout the test vertex shaders read: one float3 POSITION.
+	// The layout the test vertex shaders read: one float3 ATTRIBUTE0.
 	const std::array<VertexAttribute, 1> kPositionOnly{ {
-		{ "POSITION", Format::RGB32Float, 0 },
+		{ 0, Format::RGB32Float, 0 },
 	} };
 
 	ShaderBytecode load(std::string_view name, ShaderStage stage)

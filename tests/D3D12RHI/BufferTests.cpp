@@ -116,6 +116,18 @@ TEST_F(D3D12Buffer, KeepsItsSizeAndStride)
 	EXPECT_EQ(device->buffer(handle)->stride, sizeof(Vertex));
 }
 
+TEST_F(D3D12Buffer, RemembersItsUsage)
+{
+	const std::array<std::uint16_t, 3> values{ 0, 1, 2 };
+	BufferDesc desc;
+	desc.usage = lattice::rhi::BufferUsage::Index;
+	desc.size = sizeof(values);
+	desc.stride = 2;
+	desc.initialData = values.data();
+	EXPECT_EQ(device->buffer(device->createBuffer(desc))->usage, lattice::rhi::BufferUsage::Index);
+	EXPECT_EQ(device->buffer(device->createBuffer(triangleDesc()))->usage, lattice::rhi::BufferUsage::Vertex);
+}
+
 TEST_F(D3D12Buffer, CopiesTheInitialData)
 {
 	const BufferHandle handle = device->createBuffer(triangleDesc());

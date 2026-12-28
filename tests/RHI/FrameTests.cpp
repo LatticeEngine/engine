@@ -7,13 +7,11 @@
 #include <string_view>
 #include <vector>
 
-#include "D3D12/Device.h"
-#include "D3D12/Texture.h"
-#include "Logging/Logger.h"
 #include "Platform/Window.h"
 #include "RHI/CommandList.h"
 #include "RHI/Device.h"
 #include "RHI/SwapChain.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0016, step 3: a frame of the D3D12 backend, through the RHI interface.
 //
@@ -27,75 +25,28 @@
 //   swapChain.present()
 //   device.endFrame()                         signal the fence, next slot
 //
-// The debug layer is on in debug builds: a wrong barrier or a reset of an allocator still in use
-// raises an exception there, which fails the test. The windows are hidden. These tests need a GPU
-// that runs Direct3D 12; on a machine without one (CI), they are skipped.
+// The validation layer is on in debug builds: a wrong barrier or a reset of memory still in use
+// fails the test. The windows are hidden. These tests run on each backend.
 
 namespace {
-	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
-	using lattice::platform::Window;
-	using lattice::platform::WindowDesc;
+	using lattice::tests::SwapChainTest;
 	using lattice::rhi::ResourceState;
 
 	const lattice::math::Vec4 kBlue{ 0.1f, 0.2f, 0.6f, 1.0f };
 
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
-
 	// A D3D12 device, a hidden window and its swap chain, and the Renderer errors of the test.
-	class D3D12Frame : public ::testing::Test {
+	class GpuFrame : public SwapChainTest {
 	protected:
-		void SetUp() override
+		GpuFrame() { errorsAreFailures = false; }
+
+		lattice::rhi::TextureHandle createDepth()
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			WindowDesc desc;
-			desc.title = "Lattice test";
-			desc.width = 320;
-			desc.height = 200;
-			desc.visible = false;
-			window = Window::create(desc);
-			ASSERT_NE(window, nullptr);
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			swapChain = device->createSwapChain(*window);
-			ASSERT_NE(swapChain, nullptr);
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
+			lattice::rhi::TextureDesc desc;
+			desc.format = lattice::rhi::Format::D32Float;
+			desc.width = 4;
+			desc.height = 4;
+			return device->createTexture(desc);
 		}
-
-		void TearDown() override
-		{
-			// The GPU may still run the last frame: wait before the list and the swap chain go
-			// (destroying an allocator in use is an error of the debug layer).
-			if (device != nullptr)
-				device->waitIdle();
-			list.reset();
-			swapChain.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		lattice::d3d12::Device& d3d12Device() { return static_cast<lattice::d3d12::Device&>(*device); }
 
 		// One whole frame: the back buffer cleared to colour, then presented.
 		void clearFrame(const lattice::math::Vec4& colour)
@@ -111,28 +62,19 @@ namespace {
 			swapChain->present();
 			device->endFrame();
 		}
-
-		std::vector<std::string> errors;
-		std::unique_ptr<Window> window;
-		std::unique_ptr<lattice::rhi::Device> device;
-		std::unique_ptr<lattice::rhi::SwapChain> swapChain;
-		std::unique_ptr<lattice::rhi::CommandList> list;	// created closed in SetUp
-
-	private:
-		Level _previousLevel{ Level::Info };
 	};
 }
 
 // ---- createCommandList --------------------------------------------------------------------------
 
-TEST_F(D3D12Frame, TheDeviceCreatesACommandList)
+TEST_P(GpuFrame, TheDeviceCreatesACommandList)
 {
 	const std::unique_ptr<lattice::rhi::CommandList> other = device->createCommandList();
 	EXPECT_NE(other, nullptr);
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Frame, ACommandListCanBeDestroyedWithoutRecording)
+TEST_P(GpuFrame, ACommandListCanBeDestroyedWithoutRecording)
 {
 	{
 		const std::unique_ptr<lattice::rhi::CommandList> other = device->createCommandList();
@@ -141,23 +83,7 @@ TEST_F(D3D12Frame, ACommandListCanBeDestroyedWithoutRecording)
 	EXPECT_TRUE(errors.empty());
 }
 
-// ---- Frame slots --------------------------------------------------------------------------------
-
-TEST_F(D3D12Frame, TheFirstFrameIsSlotZero)
-{
-	EXPECT_EQ(d3d12Device().frameIndex(), 0u);
-}
-
-TEST_F(D3D12Frame, TheSlotsTakeTurnsAtEachEndOfFrame)
-{
-	for (std::uint32_t frame = 0; frame < 5; ++frame) {
-		EXPECT_EQ(d3d12Device().frameIndex(), frame % lattice::rhi::kFramesInFlight);
-		device->beginFrame();
-		device->endFrame();
-	}
-}
-
-TEST_F(D3D12Frame, AFrameWithNothingSubmittedWorks)
+TEST_P(GpuFrame, AFrameWithNothingSubmittedWorks)
 {
 	device->beginFrame();
 	swapChain->present();
@@ -167,7 +93,7 @@ TEST_F(D3D12Frame, AFrameWithNothingSubmittedWorks)
 
 // ---- Recording and submitting -------------------------------------------------------------------
 
-TEST_F(D3D12Frame, AnEmptyListCanBeSubmitted)
+TEST_P(GpuFrame, AnEmptyListCanBeSubmitted)
 {
 	device->beginFrame();
 	list->begin();
@@ -177,13 +103,13 @@ TEST_F(D3D12Frame, AnEmptyListCanBeSubmitted)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Frame, ClearsTheBackBuffer)
+TEST_P(GpuFrame, ClearsTheBackBuffer)
 {
 	clearFrame(kBlue);
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Frame, ClearsFrameAfterFrame)
+TEST_P(GpuFrame, ClearsFrameAfterFrame)
 {
 	// More frames than slots: each allocator is reset after the GPU has run its last frame.
 	for (int frame = 0; frame < 10; ++frame) {
@@ -193,7 +119,7 @@ TEST_F(D3D12Frame, ClearsFrameAfterFrame)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Frame, ClearsAfterAResize)
+TEST_P(GpuFrame, ClearsAfterAResize)
 {
 	clearFrame(kBlue);
 	device->waitIdle();
@@ -203,7 +129,7 @@ TEST_F(D3D12Frame, ClearsAfterAResize)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Frame, TwoListsInTheSameFrame)
+TEST_P(GpuFrame, TwoListsInTheSameFrame)
 {
 	// The first one makes the back buffer a render target and clears it, the second gives it back.
 	const std::unique_ptr<lattice::rhi::CommandList> first = device->createCommandList();
@@ -232,7 +158,7 @@ TEST_F(D3D12Frame, TwoListsInTheSameFrame)
 
 // ---- Errors -------------------------------------------------------------------------------------
 
-TEST_F(D3D12Frame, ABarrierOnANullTextureIsLoggedAndSkipped)
+TEST_P(GpuFrame, ABarrierOnANullTextureIsLoggedAndSkipped)
 {
 	device->beginFrame();
 	list->begin();
@@ -245,10 +171,11 @@ TEST_F(D3D12Frame, ABarrierOnANullTextureIsLoggedAndSkipped)
 	EXPECT_NE(errors[0].find("Barrier"), std::string::npos);
 }
 
-TEST_F(D3D12Frame, AClearOfADestroyedTextureIsLoggedAndSkipped)
+TEST_P(GpuFrame, AClearOfADestroyedTextureIsLoggedAndSkipped)
 {
-	const lattice::rhi::TextureHandle texture = d3d12Device().addTexture(lattice::d3d12::Texture{});
-	d3d12Device().removeTexture(texture);
+	const lattice::rhi::TextureHandle texture = createDepth();
+	device->destroy(texture);
+	device->waitIdle();
 
 	device->beginFrame();
 	list->begin();
@@ -261,9 +188,9 @@ TEST_F(D3D12Frame, AClearOfADestroyedTextureIsLoggedAndSkipped)
 	EXPECT_NE(errors[0].find("destroyed"), std::string::npos);
 }
 
-TEST_F(D3D12Frame, AClearOfATextureWithoutAViewIsLoggedAndSkipped)
+TEST_P(GpuFrame, AClearOfADepthTargetIsLoggedAndSkipped)
 {
-	const lattice::rhi::TextureHandle texture = d3d12Device().addTexture(lattice::d3d12::Texture{});
+	const lattice::rhi::TextureHandle texture = createDepth();
 
 	device->beginFrame();
 	list->begin();
@@ -271,8 +198,9 @@ TEST_F(D3D12Frame, AClearOfATextureWithoutAViewIsLoggedAndSkipped)
 	list->end();
 	device->submit(*list);
 	device->endFrame();
-	d3d12Device().removeTexture(texture);
 
 	ASSERT_EQ(errors.size(), 1u);
 	EXPECT_NE(errors[0].find("not a render target"), std::string::npos);
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuFrame);

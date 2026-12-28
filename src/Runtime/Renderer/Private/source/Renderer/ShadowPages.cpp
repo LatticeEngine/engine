@@ -14,6 +14,7 @@
 #include "RHI/Pipeline.h"
 #include "RHI/Readback.h"
 #include "RHI/Shader.h"
+#include "Renderer/FillBuffer.h"
 
 namespace lattice::renderer {
 	namespace {
@@ -162,10 +163,10 @@ namespace lattice::renderer {
 		++_frame;
 
 		constexpr std::array<std::uint32_t, kShadowCounters> kZeros{};
-		commandList.updateBuffer(_maps, 0, _mapConstants.data(), _mapCount * static_cast<std::uint32_t>(sizeof(ShadowMapConstants)));
+		fillBuffer(commandList, _maps, _mapConstants.data(), _mapCount * static_cast<std::uint32_t>(sizeof(ShadowMapConstants)));
 		if (!_lightConstants.empty())
-			commandList.updateBuffer(_lights, 0, _lightConstants.data(), static_cast<std::uint32_t>(_lightConstants.size() * sizeof(ShadowLightConstants)));
-		commandList.updateBuffer(_counters, 0, kZeros.data(), sizeof(kZeros));
+			fillBuffer(commandList, _lights, _lightConstants.data(), static_cast<std::uint32_t>(_lightConstants.size() * sizeof(ShadowLightConstants)));
+		fillBuffer(commandList, _counters, kZeros.data(), sizeof(kZeros), rhi::ResourceState::ShaderWrite);
 
 		// 1. Each pixel asks for its pages.
 		ShadowAskConstants ask;
@@ -185,6 +186,7 @@ namespace lattice::renderer {
 		commandList.setTexture(0, view.depth);
 		commandList.setBuffer(1, _maps);
 		commandList.setBuffer(2, _lights);
+		commandList.barrier(table, rhi::ResourceState::ShaderRead, rhi::ResourceState::ShaderWrite);
 		commandList.setStorageBuffer(0, table);
 		commandList.dispatch((view.width + 7) / 8, (view.height + 7) / 8);	// groups of 8 x 8 pixels
 		const auto isWritten = [&](rhi::BufferHandle buffer) { commandList.barrier(buffer, rhi::ResourceState::ShaderWrite, rhi::ResourceState::ShaderWrite); };
@@ -203,14 +205,12 @@ namespace lattice::renderer {
 		const std::uint32_t placeGroups = (give.poolPages * give.poolPages + 63) / 64;
 
 		// 2. Each page that is still the same has its place again.
-		commandList.barrier(previousTable, rhi::ResourceState::Common, rhi::ResourceState::ShaderRead);
 		commandList.setComputePipeline(_keep);
 		commandList.setConstants(0, give);
 		commandList.setBuffer(0, _maps);
 		commandList.setBuffer(1, previousTable);
 		commandList.dispatch(pageGroups);
 		isWritten(table);
-		commandList.barrier(previousTable, rhi::ResourceState::ShaderRead, rhi::ResourceState::Common);
 
 		// 3. The pages needed for each precision.
 		commandList.setComputePipeline(_coarsen);
@@ -223,19 +223,19 @@ namespace lattice::renderer {
 		// 4. Those where something changed are marked.
 		const bool hasChanges = view.keepsPages && changeCount > 0 && !_changes.isNull();
 		if (hasChanges) {
-			commandList.updateBuffer(_changes, 0, view.changes.data(), static_cast<std::uint32_t>(view.changes.size_bytes()));
+			fillBuffer(commandList, _changes, view.changes.data(), static_cast<std::uint32_t>(view.changes.size_bytes()));
 			commandList.setComputePipeline(_forget);
 			commandList.setConstants(0, give);
 			commandList.setBuffer(0, _changes);
 			commandList.setBuffer(1, _maps);
 			commandList.dispatch((changeCount + 7) / 8, (_mapCount + 7) / 8);	// groups of 8 changes and 8 maps
 			isWritten(table);
-			commandList.barrier(_changes, rhi::ResourceState::ShaderRead, rhi::ResourceState::Common);
 		}
 
 		// 5. The precision, and the places taken.
 		commandList.setComputePipeline(_claim);
 		commandList.setConstants(0, give);
+		commandList.barrier(_places, rhi::ResourceState::ShaderRead, rhi::ResourceState::ShaderWrite);
 		commandList.setStorageBuffer(2, _places);
 		commandList.dispatch(pageGroups);
 		isWritten(table);
@@ -244,6 +244,7 @@ namespace lattice::renderer {
 
 		// 6. The others, the first to take first.
 		commandList.setComputePipeline(_sort);
+		commandList.barrier(_available, rhi::ResourceState::ShaderRead, rhi::ResourceState::ShaderWrite);
 		commandList.setStorageBuffer(3, _available);
 		for (const std::uint32_t isSorting : { 0u, 1u }) {
 			give.isSorting = isSorting;
@@ -261,16 +262,10 @@ namespace lattice::renderer {
 		commandList.barrier(table, rhi::ResourceState::ShaderWrite, rhi::ResourceState::ShaderRead);
 		commandList.barrier(_places, rhi::ResourceState::ShaderWrite, rhi::ResourceState::ShaderRead);
 		commandList.barrier(_counters, rhi::ResourceState::ShaderWrite, rhi::ResourceState::ShaderRead);
-		commandList.barrier(_available, rhi::ResourceState::ShaderRead, rhi::ResourceState::Common);
 	}
 
 	void ShadowPages::finish(rhi::CommandList& commandList)
 	{
-		commandList.barrier(_maps, rhi::ResourceState::ShaderRead, rhi::ResourceState::Common);
-		commandList.barrier(_lights, rhi::ResourceState::ShaderRead, rhi::ResourceState::Common);
-		commandList.barrier(table(), rhi::ResourceState::ShaderRead, rhi::ResourceState::Common);
-		commandList.barrier(_places, rhi::ResourceState::ShaderRead, rhi::ResourceState::Common);
-
 		commandList.barrier(_counters, rhi::ResourceState::ShaderRead, rhi::ResourceState::CopySource);
 		if (_usages.size() > rhi::kFramesInFlight + 1) {	// lists that were never submitted
 			_device.destroy(_usages.front());
@@ -279,7 +274,7 @@ namespace lattice::renderer {
 		const rhi::ReadbackHandle readback = commandList.readBuffer(_counters, 0, kUsageSize);
 		if (!readback.isNull())
 			_usages.push_back(readback);
-		commandList.barrier(_counters, rhi::ResourceState::CopySource, rhi::ResourceState::Common);
+		commandList.barrier(_counters, rhi::ResourceState::CopySource, rhi::ResourceState::ShaderRead);
 	}
 
 	ShadowUsage ShadowPages::usage()

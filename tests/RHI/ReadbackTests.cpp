@@ -10,10 +10,6 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/CommandList.h"
-#include "D3D12/Device.h"
 #include "Logging/Logger.h"
 #include "Math/Color.h"
 #include "Math/Vector.h"
@@ -24,37 +20,27 @@
 #include "RHI/Readback.h"
 #include "RHI/SwapChain.h"
 #include "RHI/Texture.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0020, step 1: reading pixels back.
 //
 //   ReadbackHandle readback = list.readTexture(backBuffer)     in the CopySource state
 //   device.takeReadback(readback)                              nothing until the GPU has copied
 //
-// These tests need a GPU that runs Direct3D 12; on a machine without one (CI), they are skipped.
+// These tests run on each backend.
 
 namespace {
+	using lattice::tests::SwapChainTest;
 	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::math::Vec4;
 	using lattice::rhi::Format;
 	using lattice::rhi::ReadbackData;
 	using lattice::rhi::ReadbackHandle;
 	using lattice::rhi::ResourceState;
+	using lattice::rhi::ShaderBytecode;
+	using lattice::rhi::ShaderStage;
 	using lattice::rhi::TextureDesc;
 	using lattice::rhi::TextureHandle;
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	using Pixel = std::array<int, 4>;	// red, green, blue, alpha, from 0 to 255
 
@@ -63,6 +49,7 @@ namespace {
 	const Vec4 kCyan{ 0.0f, 1.0f, 1.0f, 1.0f };
 	constexpr Pixel kRedPixel{ 255, 0, 0, 255 };
 	constexpr Pixel kCyanPixel{ 0, 255, 255, 255 };
+	constexpr Pixel kMagentaPixel{ 255, 0, 255, 255 };	// Test.ps.hlsl
 
 	Pixel pixelAt(const ReadbackData& data, std::uint32_t x, std::uint32_t y)
 	{
@@ -70,49 +57,22 @@ namespace {
 		Pixel pixel{};
 		for (std::size_t i = 0; i < 4; ++i)
 			pixel[i] = std::to_integer<int>(data.pixels.at(start + i));
+		if (data.format == Format::BGRA8UnormSrgb)
+			std::swap(pixel[0], pixel[2]);
 		return pixel;
 	}
 
-	class D3D12Readback : public ::testing::Test {
+	class GpuReadback : public SwapChainTest {
 	protected:
+		// 300 pixels are 1200 bytes, not a multiple of 256: the rows are padded in the GPU's copy.
+		GpuReadback() : SwapChainTest(300, 200) { errorsAreFailures = false; }
+
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			// 300 pixels are 1200 bytes, not a multiple of 256: the rows are padded in the GPU's copy.
-			lattice::platform::WindowDesc desc;
-			desc.title = "Lattice test";
-			desc.width = 300;
-			desc.height = 200;
-			desc.visible = false;
-			window = lattice::platform::Window::create(desc);
-			ASSERT_NE(window, nullptr);
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			swapChain = device->createSwapChain(*window);
-			ASSERT_NE(swapChain, nullptr);
+			SwapChainTest::SetUp();
+			if (swapChain == nullptr)
+				return;
 			ASSERT_NE(swapChain->width() * 4 % 256, 0u) << "the rows must be padded for these tests";
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
-		}
-
-		void TearDown() override
-		{
-			if (device != nullptr)
-				device->waitIdle();
-			list.reset();
-			swapChain.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
 		}
 
 		// Records a frame up to its submission: clear to color, whatever draw() adds, the copy.
@@ -169,18 +129,10 @@ namespace {
 			for (const std::string& error : errors)
 				ADD_FAILURE() << error;
 		}
-
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::platform::Window> window;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::SwapChain> swapChain;
-		std::unique_ptr<lattice::rhi::CommandList> list;
-	private:
-		Level _previousLevel = Level::Info;
 	};
 }
 
-TEST_F(D3D12Readback, GivesThePixelsOfTheBackBuffer)
+TEST_P(GpuReadback, GivesThePixelsOfTheBackBuffer)
 {
 	const ReadbackHandle readback = record(kCyan);
 	ASSERT_FALSE(readback.isNull());
@@ -201,13 +153,24 @@ TEST_F(D3D12Readback, GivesThePixelsOfTheBackBuffer)
 	expectNoError();
 }
 
-TEST_F(D3D12Readback, RowsGoFromTopToBottomWithoutPadding)
+TEST_P(GpuReadback, RowsGoFromTopToBottomWithoutPadding)
 {
-	// A red rectangle, x from 10 to 29 and y from 20 to 24, on cyan.
+	// A magenta rectangle, x from 10 to 29 and y from 20 to 24, on cyan: a triangle over the whole image, cut
+	// by the scissor.
+	const ShaderBytecode vertexShader = load("FullScreen", ShaderStage::Vertex);
+	const ShaderBytecode pixelShader = load("Test", ShaderStage::Pixel);
+	lattice::rhi::PipelineDesc desc;
+	desc.vertexShader = &vertexShader;
+	desc.pixelShader = &pixelShader;
+	desc.renderTargetFormat = swapChain->format();
+	const lattice::rhi::PipelineHandle pipeline = device->createPipeline(desc);
+	ASSERT_FALSE(pipeline.isNull());
 	const ReadbackHandle readback = record(kCyan, [&](TextureHandle backBuffer) {
-		const float red[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
-		const D3D12_RECT rect{ 10, 20, 30, 25 };
-		static_cast<lattice::d3d12::CommandList&>(*list).native().ClearRenderTargetView(device->texture(backBuffer)->rtv, red, 1, &rect);
+		list->setRenderTarget(backBuffer);
+		list->setViewport({ 0.0f, 0.0f, static_cast<float>(swapChain->width()), static_cast<float>(swapChain->height()) });
+		list->setScissor({ 10, 20, 20, 5 });
+		list->setPipeline(pipeline);
+		list->draw(3);
 	});
 	finishFrame();
 	device->waitIdle();
@@ -218,13 +181,13 @@ TEST_F(D3D12Readback, RowsGoFromTopToBottomWithoutPadding)
 	for (std::uint32_t y = 0; y < data->height; ++y)
 		for (std::uint32_t x = 0; x < data->width; ++x) {
 			const bool inside = x >= 10 && x < 30 && y >= 20 && y < 25;
-			wrong += pixelAt(*data, x, y) != (inside ? kRedPixel : kCyanPixel);
+			wrong += pixelAt(*data, x, y) != (inside ? kMagentaPixel : kCyanPixel);
 		}
 	EXPECT_EQ(wrong, 0u);
 }
 
 // ADR-0020, step 2: colours are linear for the engine, sRGB in the back buffer.
-TEST_F(D3D12Readback, ALinearColourIsStoredAsSrgb)
+TEST_P(GpuReadback, ALinearColourIsStoredAsSrgb)
 {
 	EXPECT_EQ(swapChain->format(), Format::RGBA8UnormSrgb);
 
@@ -245,7 +208,7 @@ TEST_F(D3D12Readback, ALinearColourIsStoredAsSrgb)
 	EXPECT_NEAR(pixel[3], 128, 1);							// the alpha is not converted
 }
 
-TEST_F(D3D12Readback, TheBackBufferStaysSrgbAfterAResize)
+TEST_P(GpuReadback, TheBackBufferStaysSrgbAfterAResize)
 {
 	device->waitIdle();
 	swapChain->resize(260, 120);
@@ -263,7 +226,7 @@ TEST_F(D3D12Readback, TheBackBufferStaysSrgbAfterAResize)
 	expectNoError();
 }
 
-TEST_F(D3D12Readback, GivesNothingBeforeTheListIsSubmitted)
+TEST_P(GpuReadback, GivesNothingBeforeTheListIsSubmitted)
 {
 	const ReadbackHandle readback = record(kRed);
 	EXPECT_FALSE(device->takeReadback(readback).has_value());
@@ -277,7 +240,7 @@ TEST_F(D3D12Readback, GivesNothingBeforeTheListIsSubmitted)
 	expectNoError();	// too early is not an error
 }
 
-TEST_F(D3D12Readback, ArrivesByItselfAFewFramesLater)
+TEST_P(GpuReadback, ArrivesByItselfAFewFramesLater)
 {
 	const ReadbackHandle readback = record(kRed);
 	finishFrame();
@@ -294,7 +257,7 @@ TEST_F(D3D12Readback, ArrivesByItselfAFewFramesLater)
 	expectNoError();
 }
 
-TEST_F(D3D12Readback, TwoCopiesOfAFrameAreIndependent)
+TEST_P(GpuReadback, TwoCopiesOfAFrameAreIndependent)
 {
 	ReadbackHandle before;
 	const ReadbackHandle after = record(kRed, [&](TextureHandle backBuffer) {
@@ -315,7 +278,7 @@ TEST_F(D3D12Readback, TwoCopiesOfAFrameAreIndependent)
 	EXPECT_EQ(pixelAt(*second, 0, 0), kCyanPixel);
 }
 
-TEST_F(D3D12Readback, IsTakenOnlyOnce)
+TEST_P(GpuReadback, IsTakenOnlyOnce)
 {
 	const ReadbackHandle readback = record(kRed);
 	finishFrame();
@@ -330,13 +293,13 @@ TEST_F(D3D12Readback, IsTakenOnlyOnce)
 	expectNoError();
 }
 
-TEST_F(D3D12Readback, TakingANullHandleIsAnError)
+TEST_P(GpuReadback, TakingANullHandleIsAnError)
 {
 	EXPECT_FALSE(device->takeReadback({}).has_value());
 	EXPECT_NE(takeError().find("readback"), std::string::npos);
 }
 
-TEST_F(D3D12Readback, CanBeDestroyedWithoutBeingTaken)
+TEST_P(GpuReadback, CanBeDestroyedWithoutBeingTaken)
 {
 	const ReadbackHandle readback = record(kRed);
 	finishFrame();
@@ -352,7 +315,7 @@ TEST_F(D3D12Readback, CanBeDestroyedWithoutBeingTaken)
 	takeError();
 }
 
-TEST_F(D3D12Readback, CanBeDestroyedBeforeTheListIsSubmitted)
+TEST_P(GpuReadback, CanBeDestroyedBeforeTheListIsSubmitted)
 {
 	const ReadbackHandle readback = record(kRed);
 	device->destroy(readback);
@@ -361,13 +324,13 @@ TEST_F(D3D12Readback, CanBeDestroyedBeforeTheListIsSubmitted)
 	expectNoError();
 }
 
-TEST_F(D3D12Readback, RefusesATextureThatDoesNotExist)
+TEST_P(GpuReadback, RefusesATextureThatDoesNotExist)
 {
 	EXPECT_TRUE(refused([&](TextureHandle) { return list->readTexture({}); }).isNull());
 	EXPECT_NE(takeError().find("destroyed texture"), std::string::npos);
 }
 
-TEST_F(D3D12Readback, RefusesADepthTarget)
+TEST_P(GpuReadback, RefusesADepthTarget)
 {
 	TextureDesc desc;
 	desc.format = Format::D32Float;
@@ -380,19 +343,15 @@ TEST_F(D3D12Readback, RefusesADepthTarget)
 	EXPECT_NE(takeError().find("format"), std::string::npos);
 }
 
-TEST_F(D3D12Readback, RefusesALevelTheTextureDoesNotHave)
+TEST_P(GpuReadback, RefusesALevelTheTextureDoesNotHave)
 {
 	EXPECT_TRUE(refused([&](TextureHandle backBuffer) { return list->readTexture(backBuffer, 1); }).isNull());
 	EXPECT_NE(takeError().find("level 1"), std::string::npos);
 }
 
-TEST_F(D3D12Readback, TheDebugLayerHasNothingToSay)
+TEST_P(GpuReadback, TheValidationLayerHasNothingToSay)
 {
-	Microsoft::WRL::ComPtr<ID3D12InfoQueue> messages;
-	if (FAILED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&messages))))
-		GTEST_SKIP() << "no D3D12 debug layer";
-
-	messages->ClearStoredMessages();
+	// DeviceTest::TearDown() fails on its messages.
 	for (int i = 0; i < 4; ++i) {
 		const ReadbackHandle readback = record(kRed);
 		finishFrame();
@@ -404,14 +363,6 @@ TEST_F(D3D12Readback, TheDebugLayerHasNothingToSay)
 		}
 	}
 	device->waitIdle();
-
-	for (UINT64 i = 0; i < messages->GetNumStoredMessages(); ++i) {
-		SIZE_T length = 0;
-		messages->GetMessage(i, nullptr, &length);
-		std::vector<std::byte> storage(length);
-		D3D12_MESSAGE* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-		messages->GetMessage(i, message, &length);
-		if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-			ADD_FAILURE() << message->pDescription;
-	}
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuReadback);

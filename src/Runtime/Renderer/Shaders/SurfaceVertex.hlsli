@@ -6,10 +6,10 @@
 // A renderer::Vertex.
 struct VertexInput
 {
-    float3 position : POSITION;
-    float3 normal   : NORMAL;
-    float2 uv       : TEXCOORD;
-    float4 tangent  : TANGENT;
+    float3 position : ATTRIBUTE0;
+    float3 normal   : ATTRIBUTE1;
+    float2 uv       : ATTRIBUTE2;
+    float4 tangent  : ATTRIBUTE3;
 };
 
 LatticeInterpolants latticeInterpolants(VertexInput input)

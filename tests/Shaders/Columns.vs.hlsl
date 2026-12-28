@@ -2,8 +2,8 @@
 // step 4).
 struct Input
 {
-    float2 corner : POSITION;    // from 0 to 1, once per vertex
-    uint   column : COLUMN;      // once per instance
+    float2 corner : ATTRIBUTE0;  // from 0 to 1, once per vertex
+    uint   column : ATTRIBUTE1;  // once per instance
 };
 struct Output
 {

@@ -9,11 +9,6 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/CommandList.h"
-#include "D3D12/Device.h"
-#include "Logging/Logger.h"
 #include "Math/Vector.h"
 #include "Platform/Window.h"
 #include "RHI/Buffer.h"
@@ -21,9 +16,11 @@
 #include "RHI/Device.h"
 #include "RHI/Format.h"
 #include "RHI/Pipeline.h"
+#include "RHI/Readback.h"
 #include "RHI/Shader.h"
 #include "RHI/SwapChain.h"
 #include "RHI/Texture.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0019, step 4: depth and culling in the pipelines and the command list.
 //
@@ -31,38 +28,24 @@
 //   list.clearDepth(depth)
 //   list.setPipeline(pipeline)            depthFormat, depthTest, depthWrite, cullMode
 //
-// The image is not read back, but the GPU counts the pixels a draw really writes (an occlusion
-// query): enough to see what is culled and what is hidden. These tests need a GPU that runs
-// Direct3D 12; on a machine without one (CI), they are skipped.
+// The image is read back to count the pixels a draw really writes: enough to see what is culled and
+// what is hidden.
 
 namespace {
-	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
-	using lattice::rhi::Backend;
+	using lattice::tests::SwapChainTest;
 	using lattice::rhi::BufferHandle;
 	using lattice::rhi::CullMode;
 	using lattice::rhi::Format;
 	using lattice::rhi::PipelineDesc;
 	using lattice::rhi::PipelineHandle;
+	using lattice::rhi::ReadbackData;
+	using lattice::rhi::ReadbackHandle;
 	using lattice::rhi::ResourceState;
 	using lattice::rhi::ShaderBytecode;
 	using lattice::rhi::ShaderStage;
 	using lattice::rhi::TextureDesc;
 	using lattice::rhi::TextureHandle;
 	using lattice::rhi::VertexAttribute;
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	struct Position {
 		float x, y, z;
@@ -84,39 +67,22 @@ namespace {
 	constexpr std::uint32_t kFar = 6;
 	constexpr std::uint32_t kNearBack = 12;
 
-	const std::array<VertexAttribute, 1> kLayout{ { { "POSITION", Format::RGB32Float, 0 } } };
+	const std::array<VertexAttribute, 1> kLayout{ { { 0, Format::RGB32Float, 0 } } };
 	const lattice::math::Vec4 kBlue{ 0.1f, 0.2f, 0.6f, 1.0f };
 
 	// A device, a hidden window and its swap chain, a depth target of its size, a command list,
 	// the squares, and the Renderer errors of the test.
-	class D3D12Depth : public ::testing::Test {
+	class GpuDepth : public SwapChainTest {
 	protected:
+		GpuDepth() { errorsAreFailures = false; }
+
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			lattice::platform::WindowDesc desc;
-			desc.title = "Lattice test";
-			desc.width = 320;
-			desc.height = 200;
-			desc.visible = false;
-			window = lattice::platform::Window::create(desc);
-			ASSERT_NE(window, nullptr);
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			swapChain = device->createSwapChain(*window);
-			ASSERT_NE(swapChain, nullptr);
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
-
-			vertexShader = lattice::rhi::loadShader(Backend::D3D12, "Test", ShaderStage::Vertex);
-			pixelShader = lattice::rhi::loadShader(Backend::D3D12, "Test", ShaderStage::Pixel);
+			SwapChainTest::SetUp();
+			if (swapChain == nullptr)
+				return;
+			vertexShader = lattice::rhi::loadShader(backend(), "Test", ShaderStage::Vertex);
+			pixelShader = lattice::rhi::loadShader(backend(), "Test", ShaderStage::Pixel);
 			ASSERT_TRUE(vertexShader.has_value());
 			ASSERT_TRUE(pixelShader.has_value());
 
@@ -130,23 +96,6 @@ namespace {
 
 			depth = createDepth();
 			ASSERT_FALSE(depth.isNull());
-
-			createQuery();
-		}
-
-		void TearDown() override
-		{
-			if (device != nullptr)
-				device->waitIdle();
-			_queryHeap.Reset();
-			_queryResult.Reset();
-			list.reset();
-			swapChain.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
 		}
 
 		TextureHandle createDepth()
@@ -215,32 +164,33 @@ namespace {
 		}
 
 		// How many pixels the draws of counted() write, after the ones of before(), in a frame that
-		// starts with a cleared depth target.
+		// starts with a cleared depth target. The colours are cleared again between the two: what is
+		// not blue at the end was written by counted().
 		template<typename Before, typename Counted>
 		std::uint64_t pixels(Before before, Counted counted)
 		{
-			ID3D12GraphicsCommandList& native = static_cast<lattice::d3d12::CommandList&>(*list).native();
+			ReadbackHandle readback;
 			frame([&](TextureHandle backBuffer) {
 				list->setRenderTarget(backBuffer, depth);
 				list->clearDepth(depth);
 				setUpDraw();
 				before();
-				native.BeginQuery(_queryHeap.Get(), D3D12_QUERY_TYPE_OCCLUSION, 0);
+				list->clearRenderTarget(backBuffer, kBlue);
 				counted();
-				native.EndQuery(_queryHeap.Get(), D3D12_QUERY_TYPE_OCCLUSION, 0);
-				native.ResolveQueryData(_queryHeap.Get(), D3D12_QUERY_TYPE_OCCLUSION, 0, 1, _queryResult.Get(), 0);
+				list->barrier(backBuffer, ResourceState::RenderTarget, ResourceState::CopySource);
+				readback = list->readTexture(backBuffer);
+				list->barrier(backBuffer, ResourceState::CopySource, ResourceState::RenderTarget);
 			});
 			device->waitIdle();
-
-			std::uint64_t* mapped = nullptr;
-			const D3D12_RANGE all{ 0, sizeof(std::uint64_t) };
-			if (FAILED(_queryResult->Map(0, &all, reinterpret_cast<void**>(&mapped)))) {
-				ADD_FAILURE() << "could not read the query";
+			const std::optional<ReadbackData> data = device->takeReadback(readback);
+			if (!data) {
+				ADD_FAILURE() << "could not read the image";
 				return 0;
 			}
-			const std::uint64_t count = *mapped;
-			const D3D12_RANGE none{ 0, 0 };
-			_queryResult->Unmap(0, &none);
+			// The shader draws a colour without green, blue has some. The green is second in every format.
+			std::uint64_t count = 0;
+			for (std::size_t i = 1; i < data->pixels.size(); i += 4)
+				count += data->pixels[i] == std::byte{ 0 };
 			return count;
 		}
 
@@ -265,42 +215,12 @@ namespace {
 			return false;
 		}
 
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::platform::Window> window;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::SwapChain> swapChain;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		std::optional<ShaderBytecode> vertexShader;
 		std::optional<ShaderBytecode> pixelShader;
 		BufferHandle vertices;
 		TextureHandle depth;
 
 	private:
-		// The query and the memory the GPU copies its result to.
-		void createQuery()
-		{
-			D3D12_QUERY_HEAP_DESC queryDesc{};
-			queryDesc.Type = D3D12_QUERY_HEAP_TYPE_OCCLUSION;
-			queryDesc.Count = 1;
-			ASSERT_TRUE(SUCCEEDED(device->nativeDevice().CreateQueryHeap(&queryDesc, IID_PPV_ARGS(&_queryHeap))));
-
-			D3D12_HEAP_PROPERTIES heap{};
-			heap.Type = D3D12_HEAP_TYPE_READBACK;
-			D3D12_RESOURCE_DESC desc{};
-			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-			desc.Width = sizeof(std::uint64_t);
-			desc.Height = 1;
-			desc.DepthOrArraySize = 1;
-			desc.MipLevels = 1;
-			desc.SampleDesc.Count = 1;
-			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-			ASSERT_TRUE(SUCCEEDED(device->nativeDevice().CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
-				D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&_queryResult))));
-		}
-
-		Microsoft::WRL::ComPtr<ID3D12QueryHeap> _queryHeap;
-		Microsoft::WRL::ComPtr<ID3D12Resource> _queryResult;
-		Level _previousLevel{ Level::Info };
 	};
 }
 
@@ -318,14 +238,14 @@ TEST(RHIPipelineDesc, TestsAndWritesDepthAndCullsBackFacesByDefault)
 
 // ---- Creating a pipeline ------------------------------------------------------------------------
 
-TEST_F(D3D12Depth, APipelineCanUseADepthTargetOrNot)
+TEST_P(GpuDepth, APipelineCanUseADepthTargetOrNot)
 {
 	EXPECT_FALSE(device->createPipeline(depthDesc()).isNull());
 	EXPECT_FALSE(device->createPipeline(flatDesc()).isNull());
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Depth, WritingDepthWithoutTestingItIsAnError)
+TEST_P(GpuDepth, WritingDepthWithoutTestingItIsAnError)
 {
 	PipelineDesc desc = depthDesc();
 	desc.depthTest = false;
@@ -334,7 +254,7 @@ TEST_F(D3D12Depth, WritingDepthWithoutTestingItIsAnError)
 	EXPECT_NE(errors[0].find("Test pipeline"), std::string::npos);
 }
 
-TEST_F(D3D12Depth, TheDepthStatesAreIgnoredWithoutADepthFormat)
+TEST_P(GpuDepth, TheDepthStatesAreIgnoredWithoutADepthFormat)
 {
 	PipelineDesc desc = flatDesc();
 	desc.depthTest = false;		// with depthWrite: an error if there was a depth target
@@ -342,7 +262,7 @@ TEST_F(D3D12Depth, TheDepthStatesAreIgnoredWithoutADepthFormat)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Depth, ADepthFormatThatIsNotOneIsAnError)
+TEST_P(GpuDepth, ADepthFormatThatIsNotOneIsAnError)
 {
 	PipelineDesc desc = depthDesc();
 	desc.depthFormat = Format::RGBA8Unorm;
@@ -353,7 +273,7 @@ TEST_F(D3D12Depth, ADepthFormatThatIsNotOneIsAnError)
 
 // ---- Culling ------------------------------------------------------------------------------------
 
-TEST_F(D3D12Depth, CullBackHidesCounterClockwiseTriangles)
+TEST_P(GpuDepth, CullBackHidesCounterClockwiseTriangles)
 {
 	const PipelineHandle pipeline = device->createPipeline(depthDesc());	// Back is the default
 	EXPECT_EQ(pixels(pipeline, kNear), wholeSquare());
@@ -361,7 +281,7 @@ TEST_F(D3D12Depth, CullBackHidesCounterClockwiseTriangles)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Depth, CullFrontHidesClockwiseTriangles)
+TEST_P(GpuDepth, CullFrontHidesClockwiseTriangles)
 {
 	PipelineDesc desc = depthDesc();
 	desc.cullMode = CullMode::Front;
@@ -370,7 +290,7 @@ TEST_F(D3D12Depth, CullFrontHidesClockwiseTriangles)
 	EXPECT_EQ(pixels(pipeline, kNearBack), wholeSquare());
 }
 
-TEST_F(D3D12Depth, CullNoneHidesNothing)
+TEST_P(GpuDepth, CullNoneHidesNothing)
 {
 	PipelineDesc desc = depthDesc();
 	desc.cullMode = CullMode::None;
@@ -381,19 +301,19 @@ TEST_F(D3D12Depth, CullNoneHidesNothing)
 
 // ---- The depth test -----------------------------------------------------------------------------
 
-TEST_F(D3D12Depth, WhatIsBehindIsHidden)
+TEST_P(GpuDepth, WhatIsBehindIsHidden)
 {
 	const PipelineHandle pipeline = device->createPipeline(depthDesc());
 	EXPECT_EQ(pixels([&] { drawSquare(pipeline, kNear); }, [&] { drawSquare(pipeline, kFar); }), 0u);
 }
 
-TEST_F(D3D12Depth, WhatIsInFrontIsDrawn)
+TEST_P(GpuDepth, WhatIsInFrontIsDrawn)
 {
 	const PipelineHandle pipeline = device->createPipeline(depthDesc());
 	EXPECT_EQ(pixels([&] { drawSquare(pipeline, kFar); }, [&] { drawSquare(pipeline, kNear); }), wholeSquare());
 }
 
-TEST_F(D3D12Depth, WithoutTheTestWhatIsBehindIsDrawn)
+TEST_P(GpuDepth, WithoutTheTestWhatIsBehindIsDrawn)
 {
 	const PipelineHandle pipeline = device->createPipeline(depthDesc());
 	PipelineDesc desc = depthDesc();
@@ -404,7 +324,7 @@ TEST_F(D3D12Depth, WithoutTheTestWhatIsBehindIsDrawn)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Depth, WithoutTheWriteNothingIsHiddenLater)
+TEST_P(GpuDepth, WithoutTheWriteNothingIsHiddenLater)
 {
 	const PipelineHandle pipeline = device->createPipeline(depthDesc());
 	PipelineDesc desc = depthDesc();
@@ -415,7 +335,7 @@ TEST_F(D3D12Depth, WithoutTheWriteNothingIsHiddenLater)
 
 // ---- Depth first, then the colours (ADR-0023) ----------------------------------------------------
 
-TEST_F(D3D12Depth, EqualOnlyKeepsTheSameDepth)
+TEST_P(GpuDepth, EqualOnlyKeepsTheSameDepth)
 {
 	const PipelineHandle pipeline = device->createPipeline(depthDesc());
 	PipelineDesc desc = depthDesc();
@@ -429,7 +349,7 @@ TEST_F(D3D12Depth, EqualOnlyKeepsTheSameDepth)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Depth, AlwaysReplacesTheDepth)
+TEST_P(GpuDepth, AlwaysReplacesTheDepth)
 {
 	const PipelineHandle pipeline = device->createPipeline(depthDesc());
 	PipelineDesc desc = depthDesc();
@@ -441,8 +361,9 @@ TEST_F(D3D12Depth, AlwaysReplacesTheDepth)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Depth, APassCanOnlyWriteDepth)
+TEST_P(GpuDepth, APassCanOnlyWriteDepth)
 {
+	allowMessage("writes of an unbound Render Target View are discarded");	// the colour of the first pipeline
 	PipelineDesc desc = depthDesc();
 	desc.renderTargetFormat = Format::Unknown;
 	const PipelineHandle withPixelShader = device->createPipeline(desc);
@@ -462,7 +383,7 @@ TEST_F(D3D12Depth, APassCanOnlyWriteDepth)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Depth, APipelineThatOnlyWritesDepthNeedsTheSameTarget)
+TEST_P(GpuDepth, APipelineThatOnlyWritesDepthNeedsTheSameTarget)
 {
 	PipelineDesc desc = depthDesc();
 	desc.renderTargetFormat = Format::Unknown;
@@ -483,7 +404,7 @@ TEST_F(D3D12Depth, APipelineThatOnlyWritesDepthNeedsTheSameTarget)
 	EXPECT_TRUE(logged("Render target is a null"));
 }
 
-TEST_F(D3D12Depth, APipelineWithNeitherColourNorDepthIsAnError)
+TEST_P(GpuDepth, APipelineWithNeitherColourNorDepthIsAnError)
 {
 	PipelineDesc desc = flatDesc();
 	desc.renderTargetFormat = Format::Unknown;
@@ -491,7 +412,7 @@ TEST_F(D3D12Depth, APipelineWithNeitherColourNorDepthIsAnError)
 	EXPECT_TRUE(logged("draws into nothing"));
 }
 
-TEST_F(D3D12Depth, WithoutTheWriteTheTestStillHides)
+TEST_P(GpuDepth, WithoutTheWriteTheTestStillHides)
 {
 	const PipelineHandle pipeline = device->createPipeline(depthDesc());
 	PipelineDesc desc = depthDesc();
@@ -500,7 +421,7 @@ TEST_F(D3D12Depth, WithoutTheWriteTheTestStillHides)
 	EXPECT_EQ(pixels([&] { drawSquare(pipeline, kNear); }, [&] { drawSquare(noWrite, kFar); }), 0u);
 }
 
-TEST_F(D3D12Depth, ClearDepthForgetsWhatWasDrawn)
+TEST_P(GpuDepth, ClearDepthForgetsWhatWasDrawn)
 {
 	const PipelineHandle pipeline = device->createPipeline(depthDesc());
 	EXPECT_EQ(pixels([&] { drawSquare(pipeline, kNear); list->clearDepth(depth); }, [&] { drawSquare(pipeline, kFar); }), wholeSquare());
@@ -508,7 +429,7 @@ TEST_F(D3D12Depth, ClearDepthForgetsWhatWasDrawn)
 
 // ---- The pipeline and the depth target must agree -----------------------------------------------
 
-TEST_F(D3D12Depth, ADepthPipelineWithoutADepthTargetIsSkipped)
+TEST_P(GpuDepth, ADepthPipelineWithoutADepthTargetIsSkipped)
 {
 	const PipelineHandle pipeline = device->createPipeline(depthDesc());
 	frame([&](TextureHandle backBuffer) {
@@ -521,7 +442,7 @@ TEST_F(D3D12Depth, ADepthPipelineWithoutADepthTargetIsSkipped)
 	EXPECT_TRUE(logged("depth"));
 }
 
-TEST_F(D3D12Depth, APipelineWithoutDepthOnADepthTargetIsSkipped)
+TEST_P(GpuDepth, APipelineWithoutDepthOnADepthTargetIsSkipped)
 {
 	const PipelineHandle pipeline = device->createPipeline(flatDesc());
 	EXPECT_EQ(pixels(pipeline, kNear), 0u);
@@ -530,7 +451,7 @@ TEST_F(D3D12Depth, APipelineWithoutDepthOnADepthTargetIsSkipped)
 	EXPECT_TRUE(logged("depth"));
 }
 
-TEST_F(D3D12Depth, APipelineWithoutDepthDrawsWithoutADepthTarget)
+TEST_P(GpuDepth, APipelineWithoutDepthDrawsWithoutADepthTarget)
 {
 	const PipelineHandle pipeline = device->createPipeline(flatDesc());
 	frame([&](TextureHandle backBuffer) {
@@ -541,7 +462,7 @@ TEST_F(D3D12Depth, APipelineWithoutDepthDrawsWithoutADepthTarget)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(D3D12Depth, SettingATargetWithoutDepthForgetsTheDepthTarget)
+TEST_P(GpuDepth, SettingATargetWithoutDepthForgetsTheDepthTarget)
 {
 	const PipelineHandle pipeline = device->createPipeline(depthDesc());
 	frame([&](TextureHandle backBuffer) {
@@ -554,7 +475,7 @@ TEST_F(D3D12Depth, SettingATargetWithoutDepthForgetsTheDepthTarget)
 	EXPECT_TRUE(logged("Draw skipped"));
 }
 
-TEST_F(D3D12Depth, BeginForgetsTheDepthTarget)
+TEST_P(GpuDepth, BeginForgetsTheDepthTarget)
 {
 	const PipelineHandle pipeline = device->createPipeline(depthDesc());
 	frame([&](TextureHandle backBuffer) { list->setRenderTarget(backBuffer, depth); });
@@ -569,7 +490,7 @@ TEST_F(D3D12Depth, BeginForgetsTheDepthTarget)
 
 // ---- Wrong textures -----------------------------------------------------------------------------
 
-TEST_F(D3D12Depth, SettingADestroyedDepthTargetIsAnError)
+TEST_P(GpuDepth, SettingADestroyedDepthTargetIsAnError)
 {
 	const TextureHandle gone = createDepth();
 	device->destroy(gone);
@@ -578,50 +499,39 @@ TEST_F(D3D12Depth, SettingADestroyedDepthTargetIsAnError)
 	EXPECT_EQ(errors.size(), 1u);
 }
 
-TEST_F(D3D12Depth, SettingAColorTextureAsDepthIsAnError)
+TEST_P(GpuDepth, SettingAColorTextureAsDepthIsAnError)
 {
 	frame([&](TextureHandle backBuffer) { list->setRenderTarget(backBuffer, backBuffer); });
 	EXPECT_EQ(errors.size(), 1u);
 }
 
-TEST_F(D3D12Depth, ClearDepthOfANullHandleIsAnError)
+TEST_P(GpuDepth, ClearDepthOfANullHandleIsAnError)
 {
 	frame([&](TextureHandle) { list->clearDepth(TextureHandle{}); });
 	EXPECT_EQ(errors.size(), 1u);
 }
 
-TEST_F(D3D12Depth, ClearDepthOfAColorTextureIsAnError)
+TEST_P(GpuDepth, ClearDepthOfAColorTextureIsAnError)
 {
 	frame([&](TextureHandle backBuffer) { list->clearDepth(backBuffer); });
 	EXPECT_EQ(errors.size(), 1u);
 }
 
-// ---- The debug layer ----------------------------------------------------------------------------
+// ---- The validation layer -----------------------------------------------------------------------
 
-TEST_F(D3D12Depth, TheDebugLayerHasNothingToSay)
+TEST_P(GpuDepth, TheValidationLayerHasNothingToSay)
 {
-	Microsoft::WRL::ComPtr<ID3D12InfoQueue> messages;
-	if (FAILED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&messages))))
-		GTEST_SKIP() << "no D3D12 debug layer";
-
+	// DeviceTest::TearDown() fails on its messages.
 	const PipelineHandle pipeline = device->createPipeline(depthDesc());
-	messages->ClearStoredMessages();
 	for (int i = 0; i < 3; ++i)
 		EXPECT_EQ(pixels(pipeline, kNear), wholeSquare());
 
 	// Out of the DepthWrite state and back: the barriers a later use of the depth will need.
 	frame([&](TextureHandle) {
-		list->barrier(depth, ResourceState::DepthWrite, ResourceState::Common);
-		list->barrier(depth, ResourceState::Common, ResourceState::DepthWrite);
+		list->barrier(depth, ResourceState::DepthWrite, ResourceState::ShaderRead);
+		list->barrier(depth, ResourceState::ShaderRead, ResourceState::DepthWrite);
 	});
 	device->waitIdle();
-
-	for (UINT64 i = 0; i < messages->GetNumStoredMessages(); ++i) {
-		SIZE_T size = 0;
-		messages->GetMessage(i, nullptr, &size);
-		std::vector<std::byte> bytes(size);
-		auto* message = reinterpret_cast<D3D12_MESSAGE*>(bytes.data());
-		ASSERT_TRUE(SUCCEEDED(messages->GetMessage(i, message, &size)));
-		EXPECT_GT(message->Severity, D3D12_MESSAGE_SEVERITY_WARNING) << message->pDescription;
-	}
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuDepth);

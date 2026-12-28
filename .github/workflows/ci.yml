@@ -1,8 +1,8 @@
 # Builds the engine and runs its tests on every push and pull request.
-# Windows only for now: the only backend is Direct3D 12 (ADR-0016). The runners have no GPU, but
+# Windows only for now: the only backend is Direct3D 12 (ADR-0016), Vulkan is on its way (ADR-0027). The runners have no GPU, but
 # Windows gives them the Microsoft Basic Render Driver, which runs Direct3D 12 on the CPU: the
-# D3D12 tests really run, drawing included. The shaders are compiled by the Windows SDK's dxc.exe
-# (ADR-0017).
+# D3D12 tests really run, drawing included. The shaders are compiled twice: by the Windows SDK's dxc.exe
+# for D3D12 (ADR-0017), and by the one of the Vulkan SDK for Vulkan.
 name: CI
 
 on:
@@ -23,6 +23,11 @@ jobs:
   build-and-test:
     name: Windows ${{ matrix.config }}
     runs-on: windows-latest
+    env:
+      # A fixed version, so that the CI never changes by itself. To change it, take the SHA-256 from
+      # https://vulkan.lunarg.com/sdk/sha/<version>/windows/vulkansdk-windows-X64-<version>.exe.json
+      VULKAN_SDK_VERSION: 1.4.370.0
+      VULKAN_SDK_SHA256: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
     strategy:
       fail-fast: false # a Debug failure still shows whether Release passes
       matrix:
@@ -32,10 +37,31 @@ jobs:
       - name: Check out the engine
         uses: actions/checkout@v4
 
+      # Checked before it runs: another file than the expected one stops the job.
+      - name: Install the Vulkan SDK
+        run: |
+          $installer = "$env:RUNNER_TEMP\vulkan-sdk.exe"
+          $sdk = "C:\VulkanSDK\$env:VULKAN_SDK_VERSION"
+          curl.exe --fail --silent --show-error --location --retry 3 --output $installer "https://sdk.lunarg.com/sdk/download/$env:VULKAN_SDK_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_SDK_VERSION.exe"
+          if ($LASTEXITCODE -ne 0) { throw "Could not download the Vulkan SDK" }
+
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash
+          if ($hash -ne $env:VULKAN_SDK_SHA256) { throw "The SHA-256 of the Vulkan SDK is $hash, expected $env:VULKAN_SDK_SHA256" }
+
+          # Start-Process -Wait: PowerShell does not wait for a program with a window otherwise.
+          $process = Start-Process $installer -Wait -PassThru -ArgumentList "--root", $sdk, "--accept-licenses", "--default-answer", "--confirm-command", "install"
+          if ($process.ExitCode -ne 0) { throw "The installer of the Vulkan SDK failed with code $($process.ExitCode)" }
+          & "$sdk\Bin\dxc.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw "The dxc.exe of the Vulkan SDK does not run" }
+
+          # For the next steps: CMake looks there.
+          "VULKAN_SDK=$sdk" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
       # Visual Studio generator, as on the development machine. Warnings are errors here: a
-      # warning that slips in is seen at once.
+      # warning that slips in is seen at once. So is a Vulkan SDK that CMake does not find: without
+      # LATTICE_REQUIRE_VULKAN, it would only leave Vulkan out.
       - name: Configure
-        run: cmake -S . -B build -DLATTICE_WARNINGS_AS_ERRORS=ON
+        run: cmake -S . -B build -DLATTICE_WARNINGS_AS_ERRORS=ON -DLATTICE_REQUIRE_VULKAN=ON
 
       - name: Build
         run: cmake --build build --config ${{ matrix.config }} --parallel

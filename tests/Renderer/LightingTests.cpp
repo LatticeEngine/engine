@@ -15,9 +15,6 @@
 #include <utility>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
 #include "Geometry/AABB.h"
 #include "Logging/Logger.h"
 #include "Math/MathsGeneral.h"
@@ -36,14 +33,14 @@
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
+#include "Support/DeviceTest.h"
 
-// ADR-0021, steps 8 to 10: the lights, the shading model and the normal maps. The pixels are compared with the same formulas,
-// computed here. The tests of drawing need a GPU that runs Direct3D 12; on a machine without one (CI), they are skipped.
+// ADR-0021, steps 8 to 10: the lights, the shading model and the normal maps. The pixels are compared with the
+// same formulas, computed here. The tests of drawing run on each backend.
 
 namespace {
+	using lattice::tests::DeviceTest;
 	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::math::Quat;
 	using lattice::math::Vec3;
 	using lattice::math::Vec4;
@@ -69,18 +66,6 @@ namespace {
 	const Vec3 kWallNormal(0.0f, 0.0f, -1.0f);
 	const Vec3 kEye(0.0f, 0.0f, -2.0f);
 	const Vec3 kRed(1.0f, 0.0f, 0.0f);
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Warn)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	// The value of a 16-bit float. Enough for these tests: no infinity, no NaN.
 	float fromHalf(std::uint16_t half)
@@ -144,67 +129,30 @@ namespace {
 
 	// A camera 2 metres in front of the origin, looking at it, in an image of 16 x 16 pixels. Its field
 	// of view is 90 degrees: at a distance d, the image is 2 d metres wide.
-	class D3D12Lighting : public ::testing::Test {
+	class GpuLighting : public DeviceTest {
 	protected:
+		GpuLighting() { warningsAreErrors = true; }
+
 		static constexpr std::uint32_t kSize = 16;
 
 		[[nodiscard]] virtual Format depthFormat() const { return Format::D32Float; }
 
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			renderer = std::make_unique<Renderer>(*device, lattice::renderer::RendererDesc{ Format::RGBA16Float, depthFormat() });
 			renderer->setShadowSettings({ .poolSize = 1024 });	// the CI draws on the CPU
 			scene = std::make_unique<Scene>();
 			scene->addSystem(*renderer);
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
 		}
 
 		void TearDown() override
 		{
 			scene.reset();	// before the renderer its components use
 			renderer.reset();
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
+			DeviceTest::TearDown();
 		}
 
 		// One error for each of these, in order, and forgets them.
@@ -389,18 +337,12 @@ namespace {
 			return Vec3(((static_cast<float>(x) + 0.5f) / half - 1.0f) * 2.0f, (1.0f - (static_cast<float>(y) + 0.5f) / half) * 2.0f, 0.0f);
 		}
 
-		std::vector<std::string> errors;
 		float alpha = 1.0f;	// between the last two fixed steps
 		Vec4 background{ 0.0f, 0.0f, 0.0f, 1.0f };
 		ReadbackData image;
 		ReadbackData screen;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		std::unique_ptr<Renderer> renderer;
 		std::unique_ptr<Scene> scene;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel{ Level::Info };
 	};
 }
 
@@ -459,7 +401,7 @@ TEST(RendererShading, NoEnergyIsCreated)
 
 // --- The model, on the GPU ---
 
-TEST_F(D3D12Lighting, FacingTheLightAndTheCamera)
+TEST_P(GpuLighting, FacingTheLightAndTheCamera)
 {
 	// Everything in one line: D = 1 / (pi a^2), V = 1/4, F = F0. The middle of the image is 4 pixels, all
 	// close enough to it with a rough surface.
@@ -474,7 +416,7 @@ TEST_F(D3D12Lighting, FacingTheLightAndTheCamera)
 	expectNear(middle(), Vec3(0.5f, 0.25f, 0.0f) * (10.0f / 4.0f / kPi), 0.01f);	// a metal gives its colour to the reflection
 }
 
-TEST_F(D3D12Lighting, ThePixelsAreTheComputedValues)
+TEST_P(GpuLighting, ThePixelsAreTheComputedValues)
 {
 	makeCamera();
 	const MaterialHandle wall = makeWall({ kWhite, 0.0f, 1.0f });
@@ -497,7 +439,7 @@ TEST_F(D3D12Lighting, ThePixelsAreTheComputedValues)
 	}
 }
 
-TEST_F(D3D12Lighting, AMetalOnlyReflects)
+TEST_P(GpuLighting, AMetalOnlyReflects)
 {
 	makeCamera();
 	const MaterialHandle wall = makeWall({ kWhite, 1.0f, 0.2f });
@@ -511,7 +453,7 @@ TEST_F(D3D12Lighting, AMetalOnlyReflects)
 	EXPECT_GT(at(12, 8).x, 10.0f);
 }
 
-TEST_F(D3D12Lighting, AMirrorDoesNotBreakTheImage)
+TEST_P(GpuLighting, AMirrorDoesNotBreakTheImage)
 {
 	// The smoothest surface, right in front of the light: very bright, but still a number.
 	makeCamera();
@@ -526,7 +468,7 @@ TEST_F(D3D12Lighting, AMirrorDoesNotBreakTheImage)
 	expectNear(at(1, 1), kBlack, 0.01f);
 }
 
-TEST_F(D3D12Lighting, FromBehindOrDisabledALightDoesNothing)
+TEST_P(GpuLighting, FromBehindOrDisabledALightDoesNothing)
 {
 	makeCamera();
 	makeWall({ kWhite, 0.0f, 0.5f });
@@ -549,7 +491,7 @@ TEST_F(D3D12Lighting, FromBehindOrDisabledALightDoesNothing)
 	expectNear(middle(), kBlack);
 }
 
-TEST_F(D3D12Lighting, TheExposureAppliesToTheLight)
+TEST_P(GpuLighting, TheExposureAppliesToTheLight)
 {
 	Camera& camera = makeCamera();
 	makeWall({ kWhite, 0.0f, 1.0f });
@@ -568,7 +510,7 @@ TEST_F(D3D12Lighting, TheExposureAppliesToTheLight)
 
 // --- Several lights ---
 
-TEST_F(D3D12Lighting, LightsAddUp)
+TEST_P(GpuLighting, LightsAddUp)
 {
 	makeCamera();
 	makeWall({ kWhite, 0.0f, 0.5f });
@@ -589,7 +531,7 @@ TEST_F(D3D12Lighting, LightsAddUp)
 	expectNear(at(4, 5), first + second, 0.002f);
 }
 
-TEST_F(D3D12Lighting, OnlyTheFourStrongestAreUsed)
+TEST_P(GpuLighting, OnlyTheFourStrongestAreUsed)
 {
 	makeCamera();
 	makeWall({ kWhite, 0.0f, 1.0f });
@@ -614,7 +556,7 @@ TEST_F(D3D12Lighting, OnlyTheFourStrongestAreUsed)
 
 // --- Ambient ---
 
-TEST_F(D3D12Lighting, TheAmbientLightDependsOnTheNormal)
+TEST_P(GpuLighting, TheAmbientLightDependsOnTheNormal)
 {
 	Camera& camera = makeCamera();
 	makeWall({ Vec3(0.5f, 1.0f, 1.0f), 0.0f, 0.5f }, 30.0f);	// its normal is (0, 1/2, -0.87)
@@ -628,7 +570,7 @@ TEST_F(D3D12Lighting, TheAmbientLightDependsOnTheNormal)
 	expectNear(middle(), Vec3(0.25f, 0.0f, 1.5f) / kPi, 0.001f);
 }
 
-TEST_F(D3D12Lighting, AMetalIsDarkUnderTheAmbientLight)
+TEST_P(GpuLighting, AMetalIsDarkUnderTheAmbientLight)
 {
 	makeCamera();
 	makeWall({ kWhite, 1.0f, 0.5f });
@@ -638,7 +580,7 @@ TEST_F(D3D12Lighting, AMetalIsDarkUnderTheAmbientLight)
 	expectNear(middle(), kBlack);
 }
 
-TEST_F(D3D12Lighting, WithoutLightEverythingIsBlack)
+TEST_P(GpuLighting, WithoutLightEverythingIsBlack)
 {
 	makeCamera();
 	makeWall({ kWhite, 0.0f, 0.5f });
@@ -661,7 +603,7 @@ TEST(RendererLight, DefaultsOfABulbAndATorch)
 	EXPECT_NEAR(spot.outerAngle(), lattice::math::toRadians(30.0f), 1e-6f);
 }
 
-TEST_F(D3D12Lighting, APointLightDecreasesWithTheSquareOfTheDistance)
+TEST_P(GpuLighting, APointLightDecreasesWithTheSquareOfTheDistance)
 {
 	makeCamera();
 	const Look look{ kWhite, 0.0f, 1.0f };
@@ -677,7 +619,7 @@ TEST_F(D3D12Lighting, APointLightDecreasesWithTheSquareOfTheDistance)
 	}
 }
 
-TEST_F(D3D12Lighting, APointLightStopsAtItsRange)
+TEST_P(GpuLighting, APointLightStopsAtItsRange)
 {
 	makeCamera();
 	makeWall({ kWhite, 0.0f, 1.0f });
@@ -696,7 +638,7 @@ TEST_F(D3D12Lighting, APointLightStopsAtItsRange)
 	EXPECT_EQ(brightness(1.9f), 0.0f);
 }
 
-TEST_F(D3D12Lighting, ThePixelsOfAPointLightAreTheComputedValues)
+TEST_P(GpuLighting, ThePixelsOfAPointLightAreTheComputedValues)
 {
 	makeCamera();
 	const Look look{ Vec3(0.8f, 0.4f, 0.1f), 0.3f, 0.4f };
@@ -717,7 +659,7 @@ TEST_F(D3D12Lighting, ThePixelsOfAPointLightAreTheComputedValues)
 		}
 }
 
-TEST_F(D3D12Lighting, ALightOnASurfaceDoesNotBreakTheImage)
+TEST_P(GpuLighting, ALightOnASurfaceDoesNotBreakTheImage)
 {
 	makeCamera();
 	makeWall({ kWhite, 0.0f, 0.5f });
@@ -731,7 +673,7 @@ TEST_F(D3D12Lighting, ALightOnASurfaceDoesNotBreakTheImage)
 
 // --- Spots ---
 
-TEST_F(D3D12Lighting, ASpotOnlyLightsItsCone)
+TEST_P(GpuLighting, ASpotOnlyLightsItsCone)
 {
 	makeCamera();
 	const Look look{ kWhite, 0.0f, 1.0f };
@@ -760,7 +702,7 @@ TEST_F(D3D12Lighting, ASpotOnlyLightsItsCone)
 	EXPECT_GT(outside, 200);
 }
 
-TEST_F(D3D12Lighting, TheAnglesOfASpotDoNotChangeItsCentre)
+TEST_P(GpuLighting, TheAnglesOfASpotDoNotChangeItsCentre)
 {
 	makeCamera();
 	makeWall({ kWhite, 0.0f, 1.0f });
@@ -780,7 +722,7 @@ TEST_F(D3D12Lighting, TheAnglesOfASpotDoNotChangeItsCentre)
 
 // --- The choice of the lights ---
 
-TEST_F(D3D12Lighting, AnObjectKeepsItsEightStrongestLights)
+TEST_P(GpuLighting, AnObjectKeepsItsEightStrongestLights)
 {
 	makeCamera();
 	makeWall({ kWhite, 0.0f, 1.0f });
@@ -801,7 +743,7 @@ TEST_F(D3D12Lighting, AnObjectKeepsItsEightStrongestLights)
 	expectNear(middle(), all, all.x * 0.003f);
 }
 
-TEST_F(D3D12Lighting, ALightThatDoesNotReachAnObjectTakesNoPlace)
+TEST_P(GpuLighting, ALightThatDoesNotReachAnObjectTakesNoPlace)
 {
 	makeCamera();
 	makeWall({ kWhite, 0.0f, 1.0f });
@@ -820,7 +762,7 @@ TEST_F(D3D12Lighting, ALightThatDoesNotReachAnObjectTakesNoPlace)
 	expectNear(middle(), alone, 0.001f);
 }
 
-TEST_F(D3D12Lighting, EachObjectHasItsOwnLights)
+TEST_P(GpuLighting, EachObjectHasItsOwnLights)
 {
 	// Two cubes far apart, each with 8 lights of its colour close to it: more than 8 in the image.
 	makeCamera(Vec3(0.0f, 0.0f, -8.0f));
@@ -847,7 +789,7 @@ TEST_F(D3D12Lighting, EachObjectHasItsOwnLights)
 	EXPECT_EQ(right.x, 0.0f);
 }
 
-TEST_F(D3D12Lighting, LightsOutOfViewAreIgnoredAndMovedOnesFollowed)
+TEST_P(GpuLighting, LightsOutOfViewAreIgnoredAndMovedOnesFollowed)
 {
 	makeCamera();
 	makeWall({ kWhite, 0.0f, 1.0f });
@@ -869,7 +811,7 @@ TEST_F(D3D12Lighting, LightsOutOfViewAreIgnoredAndMovedOnesFollowed)
 
 // --- Normal maps ---
 
-TEST_F(D3D12Lighting, AFlatNormalMapChangesNothing)
+TEST_P(GpuLighting, AFlatNormalMapChangesNothing)
 {
 	// On a sphere: the normal and the direction of the image are different at each pixel.
 	makeCamera();
@@ -897,7 +839,7 @@ TEST_F(D3D12Lighting, AFlatNormalMapChangesNothing)
 	EXPECT_EQ(image.pixels, without.pixels);
 }
 
-TEST_F(D3D12Lighting, RedLeansTheNormalToTheRightAndGreenToTheTop)
+TEST_P(GpuLighting, RedLeansTheNormalToTheRightAndGreenToTheTop)
 {
 	makeCamera();
 	const Look look{ Vec3(0.8f, 0.4f, 0.1f), 0.2f, 0.5f };
@@ -917,7 +859,7 @@ TEST_F(D3D12Lighting, RedLeansTheNormalToTheRightAndGreenToTheTop)
 	}
 }
 
-TEST_F(D3D12Lighting, TheReliefTurnsWithTheObject)
+TEST_P(GpuLighting, TheReliefTurnsWithTheObject)
 {
 	makeCamera();
 	const Look look{ kWhite, 0.0f, 0.6f };
@@ -935,7 +877,7 @@ TEST_F(D3D12Lighting, TheReliefTurnsWithTheObject)
 	expectNormal(look, (right * 64.0f + kWallNormal * 110.0f).normalisedCopy(), -light.direction(), 5.0f);
 }
 
-TEST_F(D3D12Lighting, TheReliefFollowsAMirroredOrTiledImage)
+TEST_P(GpuLighting, TheReliefFollowsAMirroredOrTiledImage)
 {
 	makeCamera();
 	const Look look{ kWhite, 0.0f, 0.6f };
@@ -964,7 +906,7 @@ TEST_F(D3D12Lighting, TheReliefFollowsAMirroredOrTiledImage)
 
 // --- Mirrors and two-sided materials (ADR-0026, section 7) ---
 
-TEST_F(D3D12Lighting, AMirroredObjectShowsItsOutside)
+TEST_P(GpuLighting, AMirroredObjectShowsItsOutside)
 {
 	makeCamera();
 	makeLight(Vec3(-0.3f, -0.4f, 1.0f), 5.0f);
@@ -989,7 +931,7 @@ TEST_F(D3D12Lighting, AMirroredObjectShowsItsOutside)
 	}
 }
 
-TEST_F(D3D12Lighting, TheReliefIsMirroredWithTheObject)
+TEST_P(GpuLighting, TheReliefIsMirroredWithTheObject)
 {
 	makeCamera();
 	const Look look{ kWhite, 0.0f, 0.6f };
@@ -1017,7 +959,7 @@ TEST_F(D3D12Lighting, TheReliefIsMirroredWithTheObject)
 	}
 }
 
-TEST_F(D3D12Lighting, OnlyATwoSidedMaterialIsSeenFromBehind)
+TEST_P(GpuLighting, OnlyATwoSidedMaterialIsSeenFromBehind)
 {
 	makeCamera();
 	const Look look{ Vec3(0.8f, 0.4f, 0.1f), 0.2f, 0.5f };
@@ -1044,7 +986,7 @@ TEST_F(D3D12Lighting, OnlyATwoSidedMaterialIsSeenFromBehind)
 	}
 }
 
-TEST_F(D3D12Lighting, ThroughTheHolesIsWhatIsBehind)
+TEST_P(GpuLighting, ThroughTheHolesIsWhatIsBehind)
 {
 	// A masked wall of 4 m, just the size of the image, in front of another one. They only give out light.
 	makeCamera();
@@ -1102,7 +1044,7 @@ TEST_F(D3D12Lighting, ThroughTheHolesIsWhatIsBehind)
 	expectSides(true, false);
 }
 
-TEST_F(D3D12Lighting, WhatOnlyTheAlphaReadsNeedsAMask)
+TEST_P(GpuLighting, WhatOnlyTheAlphaReadsNeedsAMask)
 {
 	makeCamera();
 	const auto mesh = renderer->createMesh(lattice::renderer::makePlane(4.0f, 4.0f));
@@ -1136,7 +1078,7 @@ TEST_F(D3D12Lighting, WhatOnlyTheAlphaReadsNeedsAMask)
 	EXPECT_EQ(at(12, 8), kBlack);
 }
 
-TEST_F(D3D12Lighting, FromBehindABumpIsAHollow)
+TEST_P(GpuLighting, FromBehindABumpIsAHollow)
 {
 	makeCamera();
 	const Look look{ kWhite, 0.0f, 0.6f };
@@ -1167,7 +1109,7 @@ TEST_F(D3D12Lighting, FromBehindABumpIsAHollow)
 	}
 }
 
-TEST_F(D3D12Lighting, TheReliefFollowsTheTangents)
+TEST_P(GpuLighting, TheReliefFollowsTheTangents)
 {
 	// The wall of the test above, with the tangents of its mirrored image, but without coordinates: only the
 	// tangents can tell where the right and the top are (ADR-0026, section 4).
@@ -1194,7 +1136,7 @@ TEST_F(D3D12Lighting, TheReliefFollowsTheTangents)
 	}
 }
 
-TEST_F(D3D12Lighting, TheReliefIsTheSameWithAndWithoutTangents)
+TEST_P(GpuLighting, TheReliefIsTheSameWithAndWithoutTangents)
 {
 	// Each face of a cube, turned towards the camera.
 	makeCamera();
@@ -1230,7 +1172,7 @@ TEST_F(D3D12Lighting, TheReliefIsTheSameWithAndWithoutTangents)
 	}
 }
 
-TEST_F(D3D12Lighting, TheBlueOfANormalMapIsNotNeeded)
+TEST_P(GpuLighting, TheBlueOfANormalMapIsNotNeeded)
 {
 	// A map of two channels gives 0 there.
 	makeCamera();
@@ -1247,7 +1189,7 @@ TEST_F(D3D12Lighting, TheBlueOfANormalMapIsNotNeeded)
 
 // --- The other images ---
 
-TEST_F(D3D12Lighting, TheOrmMapMultipliesRoughnessAndMetal)
+TEST_P(GpuLighting, TheOrmMapMultipliesRoughnessAndMetal)
 {
 	makeCamera();
 	const Vec3 baseColor(0.8f, 0.5f, 0.3f);
@@ -1261,7 +1203,7 @@ TEST_F(D3D12Lighting, TheOrmMapMultipliesRoughnessAndMetal)
 	expectNormal({ baseColor, 0.5f * 0.4f, 0.75f * 0.8f }, Vec3(0.0f, 0.0f, -1.0f), -direction.normalisedCopy(), 5.0f);
 }
 
-TEST_F(D3D12Lighting, TheRedOfTheOrmMapHidesTheAmbientLight)
+TEST_P(GpuLighting, TheRedOfTheOrmMapHidesTheAmbientLight)
 {
 	makeCamera();
 	const MaterialHandle wall = makeWall({ Vec3(0.5f, 1.0f, 0.25f), 0.0f, 0.5f });
@@ -1272,7 +1214,7 @@ TEST_F(D3D12Lighting, TheRedOfTheOrmMapHidesTheAmbientLight)
 	expectNear(middle(), Vec3(0.5f, 1.0f, 0.25f) * (0.2f / kPi), 0.0005f);
 }
 
-TEST_F(D3D12Lighting, TheEmissiveMapMultipliesTheLightGivenOut)
+TEST_P(GpuLighting, TheEmissiveMapMultipliesTheLightGivenOut)
 {
 	makeCamera();
 	const MaterialHandle wall = makeWall({ kBlack, 0.0f, 0.5f });
@@ -1287,7 +1229,7 @@ TEST_F(D3D12Lighting, TheEmissiveMapMultipliesTheLightGivenOut)
 
 // --- Interpolation ---
 
-TEST_F(D3D12Lighting, AnInterpolatedLightShinesFromBetweenItsSteps)
+TEST_P(GpuLighting, AnInterpolatedLightShinesFromBetweenItsSteps)
 {
 	makeCamera();
 	makeWall({ kWhite, 0.0f, 1.0f });
@@ -1361,11 +1303,11 @@ namespace {
 
 	// A floor at the height 0 and a cube of 1 m on it, whose corners are at (0, 0, 0) and (1, 1, 1), under a sun. The
 	// camera looks straight down.
-	class D3D12SurfaceShadows : public D3D12Lighting {
+	class GpuSurfaceShadows : public GpuLighting {
 	protected:
 		void SetUp() override
 		{
-			D3D12Lighting::SetUp();
+			GpuLighting::SetUp();
 			if (renderer == nullptr)
 				return;
 			camera = &makeCamera();
@@ -1468,7 +1410,7 @@ namespace {
 	};
 }
 
-TEST_F(D3D12SurfaceShadows, ACubeCastsItsExactShadow)
+TEST_P(GpuSurfaceShadows, ACubeCastsItsExactShadow)
 {
 	for (const Vec3& direction : { Vec3(1.0f, -1.0f, 0.3f), Vec3(-0.4f, -1.0f, -0.7f), Vec3(2.5f, -1.0f, 1.0f) }) {
 		Light& sun = makeLight(direction, 3.0f);
@@ -1478,7 +1420,7 @@ TEST_F(D3D12SurfaceShadows, ACubeCastsItsExactShadow)
 	}
 }
 
-TEST_F(D3D12SurfaceShadows, AShadowTouchesItsObject)
+TEST_P(GpuSurfaceShadows, AShadowTouchesItsObject)
 {
 	// 20 cm above the foot of the cube: pixels of 3 mm. No line of light between the cube and its shadow.
 	Light& sun = makeLight(Vec3(1.0f, -1.0f, 0.3f), 3.0f);
@@ -1486,7 +1428,7 @@ TEST_F(D3D12SurfaceShadows, AShadowTouchesItsObject)
 	EXPECT_GT(expectExactShadow(sun, Vec3(1.05f, 0.1f, 0.9f)), 5000);
 }
 
-TEST_F(D3D12SurfaceShadows, NoStripesOnALitSurface)
+TEST_P(GpuSurfaceShadows, NoStripesOnALitSurface)
 {
 	cube->node().setActive(false);
 	for (const float degrees : { 0.0f, 20.0f, 45.0f, 70.0f, 85.0f, 89.0f }) {
@@ -1503,7 +1445,7 @@ TEST_F(D3D12SurfaceShadows, NoStripesOnALitSurface)
 	}
 }
 
-TEST_F(D3D12SurfaceShadows, NoStripesFarFromTheOrigin)
+TEST_P(GpuSurfaceShadows, NoStripesFarFromTheOrigin)
 {
 	const Vec3 distant(3000.0f, 200.0f, -2000.0f);
 	cube->node().setActive(false);
@@ -1518,7 +1460,7 @@ TEST_F(D3D12SurfaceShadows, NoStripesFarFromTheOrigin)
 	}
 }
 
-TEST_F(D3D12SurfaceShadows, OnlyTheLightOfTheSunIsRemoved)
+TEST_P(GpuSurfaceShadows, OnlyTheLightOfTheSunIsRemoved)
 {
 	// The first sun has no shadows: the second one has its own maps.
 	Light& first = makeLight(Vec3(0.1f, -1.0f, 0.0f), 2.0f);
@@ -1539,7 +1481,7 @@ TEST_F(D3D12SurfaceShadows, OnlyTheLightOfTheSunIsRemoved)
 	EXPECT_GT(middle().x, alone.x + 0.3f);
 }
 
-TEST_F(D3D12SurfaceShadows, NoShadowBeyondTheDistance)
+TEST_P(GpuSurfaceShadows, NoShadowBeyondTheDistance)
 {
 	Light& sun = makeLight(Vec3(1.0f, -1.0f, 0.3f), 3.0f);
 	camera->node().transform()->setPosition(Vec3(0.5f, 4.0f, 0.5f));
@@ -1547,7 +1489,7 @@ TEST_F(D3D12SurfaceShadows, NoShadowBeyondTheDistance)
 	expectNoShadow(sun);
 }
 
-TEST_F(D3D12SurfaceShadows, AnObjectWithoutShadowLetsTheLightThrough)
+TEST_P(GpuSurfaceShadows, AnObjectWithoutShadowLetsTheLightThrough)
 {
 	Light& sun = makeLight(Vec3(1.0f, -1.0f, 0.0f), 3.0f);
 	cube->setCastsShadows(false);
@@ -1561,7 +1503,7 @@ TEST_F(D3D12SurfaceShadows, AnObjectWithoutShadowLetsTheLightThrough)
 
 // --- The holes of the masked materials (ADR-0026, section 7) ---
 
-TEST_F(D3D12SurfaceShadows, TheHolesLetTheLightThrough)
+TEST_P(GpuSurfaceShadows, TheHolesLetTheLightThrough)
 {
 	// Two plates side by side 1 m above the floor, each with its own holes, and the camera under them. Everything is seen
 	// from -0.3 to 1.3 on the floor; a light right above keeps the edges in the middle.
@@ -1623,7 +1565,7 @@ TEST_F(D3D12SurfaceShadows, TheHolesLetTheLightThrough)
 
 // --- The shadows of the points and the spots (ADR-0024, step 5) ---
 
-TEST_F(D3D12SurfaceShadows, APointLightCastsTheExactShadow)
+TEST_P(GpuSurfaceShadows, APointLightCastsTheExactShadow)
 {
 	// Beside the cube, above it, over a corner, and low: its faces meet in the image.
 	for (const Vec3& position : { Vec3(-1.0f, 2.0f, 0.4f), Vec3(0.4f, 2.5f, 0.6f), Vec3(1.8f, 1.7f, -0.8f), Vec3(2.0f, 0.6f, 2.1f) }) {
@@ -1635,7 +1577,7 @@ TEST_F(D3D12SurfaceShadows, APointLightCastsTheExactShadow)
 	}
 }
 
-TEST_F(D3D12SurfaceShadows, ASpotCastsTheExactShadow)
+TEST_P(GpuSurfaceShadows, ASpotCastsTheExactShadow)
 {
 	for (const Vec3& position : { Vec3(-1.5f, 2.5f, 0.0f), Vec3(2.0f, 3.0f, 2.0f) }) {
 		Light& light = makeLight(LightType::Spot, position, Vec3(0.5f, 0.0f, 0.5f) - position, 500.0f);
@@ -1646,7 +1588,7 @@ TEST_F(D3D12SurfaceShadows, ASpotCastsTheExactShadow)
 	}
 }
 
-TEST_F(D3D12SurfaceShadows, NoStripesNorSeamsUnderAPointLight)
+TEST_P(GpuSurfaceShadows, NoStripesNorSeamsUnderAPointLight)
 {
 	cube->node().setActive(false);
 	Node& wall = scene->createNode("wall");	// a wall as well: another angle
@@ -1665,7 +1607,7 @@ TEST_F(D3D12SurfaceShadows, NoStripesNorSeamsUnderAPointLight)
 	}
 }
 
-TEST_F(D3D12SurfaceShadows, NoStripesUnderAPointLightFarFromTheOrigin)
+TEST_P(GpuSurfaceShadows, NoStripesUnderAPointLightFarFromTheOrigin)
 {
 	const Vec3 distant(3000.0f, 200.0f, -2000.0f);
 	cube->node().setActive(false);
@@ -1676,7 +1618,7 @@ TEST_F(D3D12SurfaceShadows, NoStripesUnderAPointLightFarFromTheOrigin)
 	expectNoShadow(makePoint(distant + Vec3(0.5f, 1.0f, 0.2f), 500.0f));
 }
 
-TEST_F(D3D12SurfaceShadows, ALightInsideAnObjectNeedsItToCastNone)
+TEST_P(GpuSurfaceShadows, ALightInsideAnObjectNeedsItToCastNone)
 {
 	Light& light = makePoint(Vec3(0.5f, 0.5f, 0.5f), 500.0f);	// in the middle of the cube
 	camera->node().transform()->setPosition(Vec3(2.5f, 1.0f, 0.5f));	// the floor beside it
@@ -1688,7 +1630,7 @@ TEST_F(D3D12SurfaceShadows, ALightInsideAnObjectNeedsItToCastNone)
 	EXPECT_EQ(middle(), pixelAt(without, 16, 16).xyz());
 }
 
-TEST_F(D3D12SurfaceShadows, ManyKindsOfLightsKeepTheirOwnShadows)
+TEST_P(GpuSurfaceShadows, ManyKindsOfLightsKeepTheirOwnShadows)
 {
 	// Each one alone, then together: the images add up.
 	Light* const lights[]{ &makeLight(Vec3(1.0f, -1.0f, 0.3f), 2.0f), &makePoint(Vec3(-1.0f, 2.0f, 0.4f), 100.0f),
@@ -1712,7 +1654,7 @@ TEST_F(D3D12SurfaceShadows, ManyKindsOfLightsKeepTheirOwnShadows)
 		ASSERT_NEAR(at(i % 64, i / 64).x, sum[i].x, 0.005f * sum[i].x + 1e-3f) << i % 64 << ", " << i / 64;
 }
 
-TEST_F(D3D12SurfaceShadows, TheWeakestLosesItsShadowWhenThereAreTooMany)
+TEST_P(GpuSurfaceShadows, TheWeakestLosesItsShadowWhenThereAreTooMany)
 {
 	// 85 lights take 510 maps of the 512. They reach neither the floor nor the cube.
 	Light& weak = makePoint(Vec3(-1.0f, 2.0f, 0.5f), 100.0f);
@@ -1742,7 +1684,7 @@ namespace {
 		return (std::acos(x) - x * std::sqrt(1.0f - x * x)) / kPi;
 	}
 
-	class D3D12SoftShadows : public D3D12SurfaceShadows {
+	class GpuSoftShadows : public GpuSurfaceShadows {
 	protected:
 		// Replaces the cube by a plate at this height, over x > 0. The shadow of its edge is the line x = 0 for a light above it.
 		void makePlate(float height)
@@ -1795,7 +1737,7 @@ namespace {
 	};
 }
 
-TEST_F(D3D12SoftShadows, TheEdgeOfASunWidensWithTheHeight)
+TEST_P(GpuSoftShadows, TheEdgeOfASunWidensWithTheHeight)
 {
 	Light& sun = makeLight(Vec3(0.0f, -1.0f, 0.0f), 3.0f);
 	for (const float degrees : { 0.53f, 4.0f }) {
@@ -1807,7 +1749,7 @@ TEST_F(D3D12SoftShadows, TheEdgeOfASunWidensWithTheHeight)
 	}
 }
 
-TEST_F(D3D12SoftShadows, TheEdgeOfABulbWidensNearTheLight)
+TEST_P(GpuSoftShadows, TheEdgeOfABulbWidensNearTheLight)
 {
 	Light& point = makePoint(Vec3(0.0f, 4.0f, 0.0f), 500.0f);
 	Light& spot = makeLight(LightType::Spot, Vec3(0.0f, 4.0f, 0.0f), Vec3(0.0f, -1.0f, 0.0f), 500.0f);
@@ -1824,7 +1766,7 @@ TEST_F(D3D12SoftShadows, TheEdgeOfABulbWidensNearTheLight)
 	}
 }
 
-TEST_F(D3D12SoftShadows, NoStripesOnALitSurface)
+TEST_P(GpuSoftShadows, NoStripesOnALitSurface)
 {
 	cube->node().setActive(false);
 	for (const float degrees : { 0.0f, 45.0f, 70.0f, 85.0f }) {
@@ -1852,7 +1794,7 @@ TEST_F(D3D12SoftShadows, NoStripesOnALitSurface)
 	}
 }
 
-TEST_F(D3D12SoftShadows, NoStripesOnARoundObject)
+TEST_P(GpuSoftShadows, NoStripesOnARoundObject)
 {
 	cube->node().setActive(false);
 	Node& ball = scene->createNode("ball");
@@ -1868,7 +1810,7 @@ TEST_F(D3D12SoftShadows, NoStripesOnARoundObject)
 			EXPECT_EQ(at(x, y), pixelAt(without, x, y).xyz()) << x << ", " << y;
 }
 
-TEST_F(D3D12SoftShadows, NoSeamBetweenTheFacesOfACube)
+TEST_P(GpuSoftShadows, NoSeamBetweenTheFacesOfACube)
 {
 	// The edge of the plate crosses the line where two faces meet, at 45 degrees below the light. A spot aimed
 	// there has a single map: the image must be the same.
@@ -1894,7 +1836,7 @@ TEST_F(D3D12SoftShadows, NoSeamBetweenTheFacesOfACube)
 	EXPECT_GT(soft, 10);
 }
 
-TEST_F(D3D12SoftShadows, WithoutTemporalAntiAliasingTheGrainStaysStill)
+TEST_P(GpuSoftShadows, WithoutTemporalAntiAliasingTheGrainStaysStill)
 {
 	Light& sun = makeLight(Vec3(1.0f, -1.0f, 0.3f), 3.0f);
 	sun.setSourceAngle(lattice::math::toRadians(5.0f));
@@ -1913,7 +1855,7 @@ TEST_F(D3D12SoftShadows, WithoutTemporalAntiAliasingTheGrainStaysStill)
 	EXPECT_GT(soft, 20);
 }
 
-TEST_F(D3D12SoftShadows, FromOneSampleToSixtyFour)
+TEST_P(GpuSoftShadows, FromOneSampleToSixtyFour)
 {
 	Light& sun = makeLight(Vec3(0.0f, -1.0f, 0.0f), 3.0f);
 	sun.setSourceAngle(lattice::math::toRadians(4.0f));
@@ -1926,7 +1868,7 @@ TEST_F(D3D12SoftShadows, FromOneSampleToSixtyFour)
 
 // --- The pages kept (section 7) ---
 
-TEST_F(D3D12SurfaceShadows, TheImagesAreTheSameWithAndWithoutTheCache)
+TEST_P(GpuSurfaceShadows, TheImagesAreTheSameWithAndWithoutTheCache)
 {
 	// Everything moves in its turn: the cube, the camera, a spot, the sun; and a light goes out.
 	Light& sun = makeLight(Vec3(1.0f, -1.0f, 0.3f), 3.0f);
@@ -1967,7 +1909,7 @@ TEST_F(D3D12SurfaceShadows, TheImagesAreTheSameWithAndWithoutTheCache)
 
 // --- When room runs out (section 5) ---
 
-TEST_F(D3D12SurfaceShadows, NoShadowIsMissingWithASmallPool)
+TEST_P(GpuSurfaceShadows, NoShadowIsMissingWithASmallPool)
 {
 	// Hard edges, then soft ones, under a sun and three lamps: 64 pages are not enough.
 	Light& sun = makeLight(Vec3(1.0f, -1.0f, 0.3f), 3.0f);
@@ -2004,3 +1946,7 @@ TEST_F(D3D12SurfaceShadows, NoShadowIsMissingWithASmallPool)
 		EXPECT_LE(renderer->stats().shadowPages, 64u);
 	}
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuLighting);
+LATTICE_TEST_ON_EACH_BACKEND(GpuSurfaceShadows);
+LATTICE_TEST_ON_EACH_BACKEND(GpuSoftShadows);

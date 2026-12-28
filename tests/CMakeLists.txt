@@ -25,30 +25,17 @@ add_executable(lattice_tests
     Core/FixedStepperTests.cpp
     Core/TimeTests.cpp
     D3D12RHI/BufferTests.cpp
-    D3D12RHI/ConstantsTests.cpp
     D3D12RHI/ComputePipelineTests.cpp
     D3D12RHI/ConstantAllocatorTests.cpp
-    D3D12RHI/DepthReadTests.cpp
-    D3D12RHI/DepthTests.cpp
     D3D12RHI/DescriptorHeapsTests.cpp
     D3D12RHI/DeviceTests.cpp
-    D3D12RHI/DispatchTests.cpp
-    D3D12RHI/DrawTests.cpp
-    D3D12RHI/InstanceTests.cpp
     D3D12RHI/PipelineTests.cpp
     D3D12RHI/QueueTests.cpp
-    D3D12RHI/ReadbackTests.cpp
-    D3D12RHI/RenderTargetTests.cpp
     D3D12RHI/RootSignatureTests.cpp
-    D3D12RHI/SampledTextureTests.cpp
     D3D12RHI/SamplerTests.cpp
-    D3D12RHI/StorageBufferTests.cpp
-    D3D12RHI/StorageTextureTests.cpp
     D3D12RHI/SwapChainTests.cpp
-    D3D12RHI/FrameTests.cpp
-    D3D12RHI/IndexBufferTests.cpp
-    D3D12RHI/TextureBindingTests.cpp
     D3D12RHI/TextureTests.cpp
+    D3D12RHI/TextureViewsTests.cpp
     D3D12RHI/UploadTests.cpp
     Engine/ApplicationDepthTests.cpp
     Engine/ApplicationSceneTests.cpp
@@ -86,11 +73,28 @@ add_executable(lattice_tests
     Platform/InputTests.cpp
     Platform/Win32InputTests.cpp
     Platform/WindowTests.cpp
+    RHI/BackendTests.cpp
+    RHI/BufferStatesTests.cpp
+    RHI/ConstantsTests.cpp
     RHI/CreateDeviceTests.cpp
-    RHI/PoolTests.cpp
-    RHI/ShaderTests.cpp
+    RHI/DepthReadTests.cpp
+    RHI/DepthTests.cpp
+    RHI/DispatchTests.cpp
+    RHI/DrawTests.cpp
     RHI/FormatTests.cpp
+    RHI/FrameTests.cpp
+    RHI/IndexBufferTests.cpp
+    RHI/InstanceTests.cpp
+    RHI/PoolTests.cpp
+    RHI/QueueTests.cpp
+    RHI/ReadbackTests.cpp
+    RHI/RenderTargetTests.cpp
+    RHI/SampledTextureTests.cpp
     RHI/ShaderFileTests.cpp
+    RHI/ShaderTests.cpp
+    RHI/StorageBufferTests.cpp
+    RHI/StorageTextureTests.cpp
+    RHI/TextureBindingTests.cpp
     Renderer/AtmosphereTests.cpp
     Renderer/ExposureTests.cpp
     Renderer/LightingTests.cpp
@@ -113,9 +117,14 @@ add_executable(lattice_tests
     Scene/SystemTests.cpp
     Scene/TransformTests.cpp
     Scene/UpdateTests.cpp
+    # What the tests shared by the backends need (ADR-0027, section 4).
+    ShaderTool/SpirvTests.cpp
+    Support/DeviceTest.cpp
+    Support/DeviceTest.h
 )
 target_link_libraries(lattice_tests PRIVATE
     lattice_asset_tool_core
+    lattice_shader_tool_core
     Lattice::Asset
     Lattice::Core
     Lattice::Engine
@@ -130,9 +139,8 @@ target_link_libraries(lattice_tests PRIVATE
     lattice_warnings
 )
 
-# DepthTests.cpp and ApplicationDepthTests.cpp count the pixels drawn with a query on the native
-# command list: they include the backend's private CommandList.h.
-target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Runtime/D3D12RHI/Private/include)
+# "Support/DeviceTest.h", from every folder of tests.
+target_include_directories(lattice_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # MaterialTests.cpp and SurfaceTests.cpp write a surface by hand and draw without a scene.
 target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Runtime/Renderer/Private/include)
 
@@ -169,6 +177,11 @@ lattice_add_shaders(lattice_tests FILES
     Shaders/Pixels.cs.hlsl
 )
 
+# Whether the shaders are compiled for Vulkan too: ShaderTests.cpp then checks their files.
+if(LATTICE_DXC_SPIRV)
+    target_compile_definitions(lattice_tests PRIVATE LATTICE_HAS_VULKAN_SHADERS)
+endif()
+
 # The surfaces of the material tests, and the ones of the engine (ADR-0021).
 lattice_add_surfaces(lattice_tests FILES
     Surfaces/Holes.surface.hlsl
@@ -204,6 +217,15 @@ if(LATTICE_DXC)
                 -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/SurfaceTool/$<CONFIG>
                 -DENGINE_DIR=${PROJECT_SOURCE_DIR}/src/Runtime/Renderer/Shaders
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/ShaderTool/RefusedSurfaces.cmake)
+endif()
+
+# The .shader files of Vulkan, and the SPIR-V the tool refuses (ADR-0027, section 6).
+if(LATTICE_DXC AND LATTICE_DXC_SPIRV)
+    add_test(NAME ShaderTool.ChecksTheSpirv
+        COMMAND ${CMAKE_COMMAND} -DDXC=${LATTICE_DXC} -DDXC_SPIRV=${LATTICE_DXC_SPIRV}
+                -DTOOL=$<TARGET_FILE:lattice_shader_tool>
+                -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/SpirvTool/$<CONFIG>
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/ShaderTool/SpirvShaders.cmake)
 endif()
 
 # What lattice_asset_tool refuses, what it says, and the files it leaves (ADR-0026, section 2).

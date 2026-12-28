@@ -10,27 +10,26 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
 #include "Logging/Logger.h"
 #include "RHI/Buffer.h"
 #include "RHI/CommandList.h"
 #include "RHI/Device.h"
 #include "RHI/Format.h"
 #include "RHI/Readback.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0022, step 2: storage buffers, written and read by the CPU.
 //
-//   list.updateBuffer(buffer, offset, data, size)     buffer in Common, and left in it
-//   list.readBuffer(buffer, offset, size)             in CopySource, or not used yet in the list
+//   list.updateBuffer(buffer, offset, data, size)     buffer in CopyDest, and left in it
+//   list.readBuffer(buffer, offset, size)             in CopySource
 //
-// These tests need a GPU that runs Direct3D 12; on a machine without one (CI), they are skipped.
+// A buffer is created in ShaderRead, and keeps its state from one list to the next (ADR-0027).
+//
+// These tests run on each backend.
 
 namespace {
+	using lattice::tests::DeviceTest;
 	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::rhi::BufferDesc;
 	using lattice::rhi::BufferHandle;
 	using lattice::rhi::BufferUsage;
@@ -40,18 +39,6 @@ namespace {
 	using lattice::rhi::ResourceState;
 
 	using Numbers = std::vector<std::uint32_t>;
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	// first, first + 1, ...
 	Numbers numbers(std::size_t count, std::uint32_t first)
@@ -66,34 +53,9 @@ namespace {
 		return static_cast<std::uint32_t>(values.size() * sizeof(std::uint32_t));
 	}
 
-	class D3D12StorageBuffer : public ::testing::Test {
+	class GpuStorageBuffer : public DeviceTest {
 	protected:
-		void SetUp() override
-		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
-		}
-
-		void TearDown() override
-		{
-			if (device != nullptr)
-				device->waitIdle();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
+		GpuStorageBuffer() { errorsAreFailures = false; }
 
 		BufferHandle create(const Numbers& values, BufferUsage usage = BufferUsage::Storage)
 		{
@@ -135,10 +97,15 @@ namespace {
 			return result;
 		}
 
-		Numbers read(BufferHandle buffer, std::uint32_t offset, std::uint32_t size)
+		// buffer is in this state, and goes back to it.
+		Numbers read(BufferHandle buffer, std::uint32_t offset, std::uint32_t size, ResourceState state = ResourceState::ShaderRead)
 		{
 			ReadbackHandle readback;
-			frame([&] { readback = list->readBuffer(buffer, offset, size); });
+			frame([&] {
+				list->barrier(buffer, state, ResourceState::CopySource);
+				readback = list->readBuffer(buffer, offset, size);
+				list->barrier(buffer, ResourceState::CopySource, state);
+			});
 			return take(readback);
 		}
 
@@ -162,16 +129,10 @@ namespace {
 			for (const std::string& error : errors)
 				ADD_FAILURE() << error;
 		}
-
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
-	private:
-		Level _previousLevel = Level::Info;
 	};
 }
 
-TEST_F(D3D12StorageBuffer, GivesBackItsInitialData)
+TEST_P(GpuStorageBuffer, GivesBackItsInitialData)
 {
 	const Numbers values = numbers(10, 100);
 	const BufferHandle buffer = create(values);
@@ -180,7 +141,7 @@ TEST_F(D3D12StorageBuffer, GivesBackItsInitialData)
 	expectNoError();
 }
 
-TEST_F(D3D12StorageBuffer, OnlyThePartAskedForIsRead)
+TEST_P(GpuStorageBuffer, OnlyThePartAskedForIsRead)
 {
 	const BufferHandle buffer = create(numbers(10, 100));
 	EXPECT_EQ(read(buffer, 12, 8), (Numbers{ 103, 104 }));
@@ -188,43 +149,49 @@ TEST_F(D3D12StorageBuffer, OnlyThePartAskedForIsRead)
 	expectNoError();
 }
 
-TEST_F(D3D12StorageBuffer, AnUpdateChangesOnlyItsPart)
+TEST_P(GpuStorageBuffer, AnUpdateChangesOnlyItsPart)
 {
 	const BufferHandle buffer = create(numbers(6, 0));
 	Numbers update{ 70, 80 };
 	frame([&] {
+		list->barrier(buffer, ResourceState::ShaderRead, ResourceState::CopyDest);
 		list->updateBuffer(buffer, 8, update.data(), bytesOf(update));
 		update = { 1, 1 };	// already copied
 	});
-	EXPECT_EQ(read(buffer, 0, 24), (Numbers{ 0, 1, 70, 80, 4, 5 }));
+	EXPECT_EQ(read(buffer, 0, 24, ResourceState::CopyDest), (Numbers{ 0, 1, 70, 80, 4, 5 }));
 	expectNoError();
 }
 
-TEST_F(D3D12StorageBuffer, UpdatesFollowEachOtherAndAreReadInTheSameList)
+TEST_P(GpuStorageBuffer, UpdatesFollowEachOtherAndAreReadInTheSameList)
 {
 	const BufferHandle buffer = create(numbers(4, 0));
 	const Numbers first{ 10, 11, 12 };
 	const Numbers second{ 20, 21 };
 	ReadbackHandle readback;
 	frame([&] {
+		list->barrier(buffer, ResourceState::ShaderRead, ResourceState::CopyDest);
 		list->updateBuffer(buffer, 0, first.data(), bytesOf(first));
+		list->barrier(buffer, ResourceState::CopyDest, ResourceState::CopyDest);
 		list->updateBuffer(buffer, 4, second.data(), bytesOf(second));
+		list->barrier(buffer, ResourceState::CopyDest, ResourceState::CopySource);
 		readback = list->readBuffer(buffer, 0, 16);
 	});
 	EXPECT_EQ(take(readback), (Numbers{ 10, 20, 21, 3 }));
 	expectNoError();
 }
 
-TEST_F(D3D12StorageBuffer, AReadSeesOnlyTheCommandsBeforeIt)
+TEST_P(GpuStorageBuffer, AReadSeesOnlyTheCommandsBeforeIt)
 {
 	const BufferHandle buffer = create(numbers(2, 5));
 	const Numbers update{ 50, 60 };
 	ReadbackHandle before;
 	ReadbackHandle after;
 	frame([&] {
+		list->barrier(buffer, ResourceState::ShaderRead, ResourceState::CopySource);
 		before = list->readBuffer(buffer, 0, 8);
-		list->barrier(buffer, ResourceState::CopySource, ResourceState::Common);
+		list->barrier(buffer, ResourceState::CopySource, ResourceState::CopyDest);
 		list->updateBuffer(buffer, 0, update.data(), bytesOf(update));
+		list->barrier(buffer, ResourceState::CopyDest, ResourceState::CopySource);
 		after = list->readBuffer(buffer, 0, 8);
 	});
 	EXPECT_EQ(take(before), (Numbers{ 5, 6 }));
@@ -232,21 +199,24 @@ TEST_F(D3D12StorageBuffer, AReadSeesOnlyTheCommandsBeforeIt)
 	expectNoError();
 }
 
-TEST_F(D3D12StorageBuffer, AnUpdateCanBeLargerThanAConstantBuffer)
+TEST_P(GpuStorageBuffer, AnUpdateCanBeLargerThanAConstantBuffer)
 {
 	// 300 000 numbers, 1.2 MB: 19 pieces of at most 64 KiB, on two pages of the allocator.
 	const BufferHandle buffer = create(Numbers(300'002, 7));
 	const Numbers update = numbers(300'000, 1'000);
-	frame([&] { list->updateBuffer(buffer, 4, update.data(), bytesOf(update)); });
+	frame([&] {
+		list->barrier(buffer, ResourceState::ShaderRead, ResourceState::CopyDest);
+		list->updateBuffer(buffer, 4, update.data(), bytesOf(update));
+	});
 
 	Numbers expected = update;
 	expected.insert(expected.begin(), 7);
 	expected.push_back(7);
-	EXPECT_TRUE(read(buffer, 0, bytesOf(expected)) == expected);	// not EXPECT_EQ: it would print them all
+	EXPECT_TRUE(read(buffer, 0, bytesOf(expected), ResourceState::CopyDest) == expected);	// not EXPECT_EQ: it would print them all
 	expectNoError();
 }
 
-TEST_F(D3D12StorageBuffer, AWrongDescriptionIsRefused)
+TEST_P(GpuStorageBuffer, AWrongDescriptionIsRefused)
 {
 	BufferDesc desc;
 	desc.usage = BufferUsage::Storage;
@@ -266,7 +236,7 @@ TEST_F(D3D12StorageBuffer, AWrongDescriptionIsRefused)
 	expectNoError();
 }
 
-TEST_F(D3D12StorageBuffer, AWrongUpdateDoesNothing)
+TEST_P(GpuStorageBuffer, AWrongUpdateDoesNothing)
 {
 	const Numbers values = numbers(4, 0);
 	const BufferHandle buffer = create(values);
@@ -290,7 +260,7 @@ TEST_F(D3D12StorageBuffer, AWrongUpdateDoesNothing)
 	expectNoError();
 }
 
-TEST_F(D3D12StorageBuffer, AWrongReadGivesANullHandle)
+TEST_P(GpuStorageBuffer, AWrongReadGivesANullHandle)
 {
 	const BufferHandle buffer = create(numbers(4, 0));
 	const BufferHandle vertices = create(numbers(4, 0), BufferUsage::Vertex);
@@ -307,34 +277,33 @@ TEST_F(D3D12StorageBuffer, AWrongReadGivesANullHandle)
 	expectNoError();
 }
 
-TEST_F(D3D12StorageBuffer, ABarrierNeedsAStorageBuffer)
+TEST_P(GpuStorageBuffer, ABarrierNeedsAStorageBuffer)
 {
 	const BufferHandle vertices = create(numbers(4, 0), BufferUsage::Vertex);
 	frame([&] {
-		list->barrier(BufferHandle{}, ResourceState::Common, ResourceState::ShaderRead);
+		list->barrier(BufferHandle{}, ResourceState::CopyDest, ResourceState::ShaderRead);
 		expectError("Barrier on a null or destroyed buffer");
-		list->barrier(vertices, ResourceState::Common, ResourceState::ShaderRead);
+		list->barrier(vertices, ResourceState::CopyDest, ResourceState::ShaderRead);
 		expectError("Barrier on a buffer that is not a storage buffer");
 		list->setVertexBuffer(create(numbers(4, 0)));
 		expectError("not a vertex buffer");
 	});
 }
 
-TEST_F(D3D12StorageBuffer, TheDebugLayerHasNothingToSay)
+TEST_P(GpuStorageBuffer, TheValidationLayerHasNothingToSay)
 {
-	Microsoft::WRL::ComPtr<ID3D12InfoQueue> messages;
-	if (FAILED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&messages))))
-		GTEST_SKIP() << "no D3D12 debug layer";
-
-	messages->ClearStoredMessages();
+	// DeviceTest::TearDown() fails on its messages.
 	const BufferHandle buffer = create(numbers(64, 0));
 	const Numbers update = numbers(8, 40);
 	for (int i = 0; i < 4; ++i) {
 		ReadbackHandle readback;
 		frame([&] {
+			// The next frames find it as the one before left it.
+			list->barrier(buffer, i == 0 ? ResourceState::ShaderRead : ResourceState::CopySource, ResourceState::CopyDest);
 			list->updateBuffer(buffer, 0, update.data(), bytesOf(update));
+			list->barrier(buffer, ResourceState::CopyDest, ResourceState::CopyDest);
 			list->updateBuffer(buffer, 16, update.data(), bytesOf(update));
-			list->barrier(buffer, ResourceState::Common, ResourceState::ShaderWrite);
+			list->barrier(buffer, ResourceState::CopyDest, ResourceState::ShaderWrite);
 			list->barrier(buffer, ResourceState::ShaderWrite, ResourceState::ShaderWrite);
 			list->barrier(buffer, ResourceState::ShaderWrite, ResourceState::ShaderRead);
 			list->barrier(buffer, ResourceState::ShaderRead, ResourceState::CopySource);
@@ -347,15 +316,7 @@ TEST_F(D3D12StorageBuffer, TheDebugLayerHasNothingToSay)
 	}
 	device->destroy(buffer);
 	device->waitIdle();
-
-	for (UINT64 i = 0; i < messages->GetNumStoredMessages(); ++i) {
-		SIZE_T length = 0;
-		messages->GetMessage(i, nullptr, &length);
-		std::vector<std::byte> storage(length);
-		D3D12_MESSAGE* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-		messages->GetMessage(i, message, &length);
-		if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-			ADD_FAILURE() << message->pDescription;
-	}
 	expectNoError();
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuStorageBuffer);

@@ -199,7 +199,7 @@ namespace lattice::renderer {
 		/// Takes effect at the next frame drawn.
 		/// @pre Each value is in the range ShadowSettings gives.
 		void setShadowSettings(const ShadowSettings& settings) noexcept;
-		/// The page table of the last frame, in the Common state: for the tests, and to look for an error. Null if no
+		/// The page table of the last frame, in the ShaderRead state: for the tests, and to look for an error. Null if no
 		/// light had shadows.
 		[[nodiscard]] rhi::BufferHandle shadowPageTable() const noexcept { return _shadowTable; }
 		/// The depths seen by the lights, in the pages of shadowPageTable(): a D32Float texture, in the DepthWrite state. Null

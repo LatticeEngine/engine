@@ -6,56 +6,42 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/CommandList.h"
 #include "D3D12/Device.h"
 #include "Engine/Application.h"
-#include "Logging/Logger.h"
 #include "Platform/Window.h"
 #include "RHI/Buffer.h"
 #include "RHI/Format.h"
+#include "RHI/CommandList.h"
 #include "RHI/Pipeline.h"
+#include "RHI/Readback.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
 #include "Renderer/Camera.h"
 #include "Scene/Component.h"
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0019, step 5: the depth buffer of lattice::engine::Application.
 //
 // Application does not show it: the tests see what it does. Each frame draws one square over the
-// whole window, always at the same depth, and the GPU counts the pixels it writes. A depth buffer
-// that is missing, not cleared, or of another size than the window gives another count. Without an
-// adapter that runs Direct3D 12, the tests are skipped.
+// whole window, always at the same depth, and the image is read back to count the pixels it wrote. A
+// depth buffer that is missing, not cleared, or of another size than the window gives another count.
+// The tests run on each backend.
 
 namespace {
-	using lattice::Logger;
 	using lattice::engine::Application;
 	using lattice::engine::ApplicationDesc;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::rhi::Format;
+	using lattice::rhi::ResourceState;
 	using lattice::rhi::ShaderStage;
 	using lattice::rhi::TextureHandle;
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	struct Position {
 		float x, y, z;
@@ -64,7 +50,7 @@ namespace {
 	const std::array<Position, 6> kScreen{ {
 		{ -1.0f, 1.0f, 0.5f }, { 1.0f, 1.0f, 0.5f }, { 1.0f, -1.0f, 0.5f },
 		{ -1.0f, 1.0f, 0.5f }, { 1.0f, -1.0f, 0.5f }, { -1.0f, -1.0f, 0.5f } } };
-	const std::array<lattice::rhi::VertexAttribute, 1> kLayout{ { { "POSITION", Format::RGB32Float, 0 } } };
+	const std::array<lattice::rhi::VertexAttribute, 1> kLayout{ { { 0, Format::RGB32Float, 0 } } };
 
 	// Runs a function at each update of the scene: every frame, even the ones that are not drawn.
 	class EachFrame : public lattice::scene::Component {
@@ -88,7 +74,7 @@ namespace {
 			std::uint64_t pixels;
 		};
 		std::vector<Drawn> drawn;
-		std::vector<std::string> debugMessages;		// warnings and errors of the D3D12 debug layer
+		std::vector<std::string> validationMessages;	// those of the validation layer
 		bool useDepthFormat = true;					// whether the pipeline takes depthFormat()
 		std::function<void(DepthApp&, int)> atFrame;	// runs at each update; frames count from 1
 
@@ -99,8 +85,6 @@ namespace {
 		{
 			PostMessageW(_resizer, WM_APP, static_cast<WPARAM>(width), static_cast<LPARAM>(height));
 		}
-
-		lattice::d3d12::Device& d3d12Device() { return static_cast<lattice::d3d12::Device&>(device()); }
 
 	protected:
 		void onStartup() override
@@ -133,9 +117,7 @@ namespace {
 			SetWindowLongPtrW(_resizer, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(window().nativeHandle().hwnd));
 			SetWindowLongPtrW(_resizer, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&DepthApp::resizerProc));
 
-			createQueries();
-			if (SUCCEEDED(d3d12Device().nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
+			_messages = lattice::tests::ValidationMessages::watch(device());
 
 			scene().createNode("each frame").addComponent<EachFrame>().run = [this] {
 				++_frame;
@@ -149,14 +131,15 @@ namespace {
 		void onRender(float /*alpha*/) override
 		{
 			ASSERT_LT(drawn.size(), kMaxFrames);
-			const UINT query = static_cast<UINT>(drawn.size());
-			ID3D12GraphicsCommandList& native = static_cast<lattice::d3d12::CommandList&>(commandList()).native();
-			native.BeginQuery(_queryHeap.Get(), D3D12_QUERY_TYPE_OCCLUSION, query);
+			// All black, then the draw: what is not black at the end was written by it.
+			const TextureHandle backBuffer = swapChain().currentBackBuffer();
+			commandList().clearRenderTarget(backBuffer, { 0.0f, 0.0f, 0.0f, 1.0f });
 			commandList().setPipeline(_pipeline);
 			commandList().setVertexBuffer(_vertices);
 			commandList().draw(6);
-			native.EndQuery(_queryHeap.Get(), D3D12_QUERY_TYPE_OCCLUSION, query);
-			native.ResolveQueryData(_queryHeap.Get(), D3D12_QUERY_TYPE_OCCLUSION, query, 1, _queryResults.Get(), query * sizeof(std::uint64_t));
+			commandList().barrier(backBuffer, ResourceState::RenderTarget, ResourceState::CopySource);
+			_images.push_back(commandList().readTexture(backBuffer));
+			commandList().barrier(backBuffer, ResourceState::CopySource, ResourceState::RenderTarget);
 			drawn.push_back({ _frame, swapChain().width(), swapChain().height(), 0 });
 		}
 
@@ -164,25 +147,16 @@ namespace {
 		{
 			DestroyWindow(_resizer);
 			device().waitIdle();
-			std::uint64_t* mapped = nullptr;
-			const D3D12_RANGE all{ 0, kMaxFrames * sizeof(std::uint64_t) };
-			ASSERT_TRUE(SUCCEEDED(_queryResults->Map(0, &all, reinterpret_cast<void**>(&mapped))));
-			for (std::size_t i = 0; i < drawn.size(); ++i)
-				drawn[i].pixels = mapped[i];
-			const D3D12_RANGE none{ 0, 0 };
-			_queryResults->Unmap(0, &none);
-
-			for (UINT64 i = 0; _messages && i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T size = 0;
-				_messages->GetMessage(i, nullptr, &size);
-				std::vector<std::byte> bytes(size);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(bytes.data());
-				if (SUCCEEDED(_messages->GetMessage(i, message, &size)) && message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					debugMessages.emplace_back(message->pDescription);
+			for (std::size_t i = 0; i < drawn.size(); ++i) {
+				const std::optional<lattice::rhi::ReadbackData> image = device().takeReadback(_images[i]);
+				ASSERT_TRUE(image.has_value());
+				// The shader draws red and blue: the first byte of a pixel is 255 in every format.
+				for (std::size_t byte = 0; byte < image->pixels.size(); byte += 4)
+					drawn[i].pixels += image->pixels[byte] == std::byte{ 255 };
 			}
-			_messages.Reset();
-			_queryHeap.Reset();
-			_queryResults.Reset();
+			if (_messages != nullptr)
+				validationMessages = _messages->take();
+			_messages.reset();
 		}
 
 	private:
@@ -195,64 +169,29 @@ namespace {
 			return 0;
 		}
 
-		// One query per frame drawn, and the memory the GPU copies their results to.
-		void createQueries()
-		{
-			ID3D12Device& native = d3d12Device().nativeDevice();
-			D3D12_QUERY_HEAP_DESC queryDesc{};
-			queryDesc.Type = D3D12_QUERY_HEAP_TYPE_OCCLUSION;
-			queryDesc.Count = kMaxFrames;
-			ASSERT_TRUE(SUCCEEDED(native.CreateQueryHeap(&queryDesc, IID_PPV_ARGS(&_queryHeap))));
-
-			D3D12_HEAP_PROPERTIES heap{};
-			heap.Type = D3D12_HEAP_TYPE_READBACK;
-			D3D12_RESOURCE_DESC desc{};
-			desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-			desc.Width = kMaxFrames * sizeof(std::uint64_t);
-			desc.Height = 1;
-			desc.DepthOrArraySize = 1;
-			desc.MipLevels = 1;
-			desc.SampleDesc.Count = 1;
-			desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-			ASSERT_TRUE(SUCCEEDED(native.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
-				D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&_queryResults))));
-		}
-
 		int _frames;
 		int _frame = 0;
 		HWND _resizer = nullptr;
 		lattice::rhi::PipelineHandle _pipeline;
 		lattice::rhi::BufferHandle _vertices;
-		Microsoft::WRL::ComPtr<ID3D12QueryHeap> _queryHeap;
-		Microsoft::WRL::ComPtr<ID3D12Resource> _queryResults;
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
+		std::vector<lattice::rhi::ReadbackHandle> _images;	// one per frame drawn
+		std::unique_ptr<lattice::tests::ValidationMessages> _messages;
 	};
 
-	class EngineApplicationDepth : public ::testing::Test {
+	class EngineApplicationDepth : public lattice::tests::LogTest {
 	protected:
 		void SetUp() override
 		{
-			static const bool hasGpu = lattice::d3d12::Device::create() != nullptr;
-			if (!hasGpu)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-		}
-
-		void TearDown() override
-		{
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
+			LogTest::SetUp();
+			if (!lattice::tests::canRun(GetParam()))
+				GTEST_SKIP() << "this machine cannot run the backend";
+			errors.clear();
 		}
 
 		static ApplicationDesc hidden()
 		{
 			ApplicationDesc desc;
+			desc.backend = GetParam();
 			desc.window.title = "Lattice test";
 			desc.window.width = 320;
 			desc.window.height = 240;
@@ -267,22 +206,17 @@ namespace {
 				EXPECT_EQ(frame.pixels, std::uint64_t{ frame.width } * frame.height)
 					<< "frame " << frame.frame << ", " << frame.width << "x" << frame.height;
 		}
-
-		std::vector<std::string> errors;
-
-	private:
-		Level _previousLevel{ Level::Info };
 	};
 }
 
-TEST_F(EngineApplicationDepth, TheFormatIsKnownBeforeRun)
+TEST_P(EngineApplicationDepth, TheFormatIsKnownBeforeRun)
 {
 	const DepthApp app(hidden(), 1);
 	EXPECT_EQ(app.depthFormat(), Format::D32Float);
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(EngineApplicationDepth, EachFrameStartsWithAClearedDepthBuffer)
+TEST_P(EngineApplicationDepth, EachFrameStartsWithAClearedDepthBuffer)
 {
 	// Not cleared, the square of the first frame would hide the next ones: same depth, not closer.
 	DepthApp app(hidden(), 5);
@@ -290,10 +224,10 @@ TEST_F(EngineApplicationDepth, EachFrameStartsWithAClearedDepthBuffer)
 	EXPECT_EQ(app.drawn.size(), 5u);
 	expectWholeScreens(app);
 	EXPECT_TRUE(errors.empty());
-	EXPECT_EQ(app.debugMessages, std::vector<std::string>{});
+	EXPECT_EQ(app.validationMessages, std::vector<std::string>{});
 }
 
-TEST_F(EngineApplicationDepth, APipelineWithoutItsFormatIsSkipped)
+TEST_P(EngineApplicationDepth, APipelineWithoutItsFormatIsSkipped)
 {
 	DepthApp app(hidden(), 1);
 	app.useDepthFormat = false;
@@ -304,7 +238,7 @@ TEST_F(EngineApplicationDepth, APipelineWithoutItsFormatIsSkipped)
 	EXPECT_NE(errors[0].find("Draw skipped"), std::string::npos);
 }
 
-TEST_F(EngineApplicationDepth, FollowsTheSizeOfTheWindow)
+TEST_P(EngineApplicationDepth, FollowsTheSizeOfTheWindow)
 {
 	DepthApp app(hidden(), 9);
 	app.atFrame = [](DepthApp& self, int frame) {
@@ -320,10 +254,10 @@ TEST_F(EngineApplicationDepth, FollowsTheSizeOfTheWindow)
 	EXPECT_LT(app.drawn[8].width, 401u);
 	expectWholeScreens(app);
 	EXPECT_TRUE(errors.empty());
-	EXPECT_EQ(app.debugMessages, std::vector<std::string>{});
+	EXPECT_EQ(app.validationMessages, std::vector<std::string>{});
 }
 
-TEST_F(EngineApplicationDepth, OnRenderDrawsOnTopOfTheScene)
+TEST_P(EngineApplicationDepth, OnRenderDrawsOnTopOfTheScene)
 {
 	// With a camera, the scene is drawn into another image first (ADR-0021, section 9): onRender still
 	// gets the back buffer, the depth buffer and the whole window, at every size.
@@ -342,11 +276,13 @@ TEST_F(EngineApplicationDepth, OnRenderDrawsOnTopOfTheScene)
 	EXPECT_FALSE(app.renderer().sceneTexture().isNull());
 	expectWholeScreens(app);
 	EXPECT_TRUE(errors.empty());
-	EXPECT_EQ(app.debugMessages, std::vector<std::string>{});
+	EXPECT_EQ(app.validationMessages, std::vector<std::string>{});
 }
 
-TEST_F(EngineApplicationDepth, HasTheSizeOfTheBackBuffer)
+TEST_P(EngineApplicationDepth, HasTheSizeOfTheBackBuffer)
 {
+	if (GetParam() != lattice::rhi::Backend::D3D12)
+		GTEST_SKIP() << "looks at the textures of the Direct3D 12 device";
 	// Counted on the device: a depth target of the size of the window, before and after a resize.
 	DepthApp app(hidden(), 3);
 	std::vector<std::pair<std::uint32_t, std::uint32_t>> sizes;
@@ -355,7 +291,7 @@ TEST_F(EngineApplicationDepth, HasTheSizeOfTheBackBuffer)
 			self.resizeWindow(900, 700);
 		for (std::uint32_t index = 0; index < 32; ++index)
 			for (std::uint32_t generation = 1; generation < 8; ++generation)
-				if (const auto* texture = self.d3d12Device().texture(TextureHandle{ index, generation }); texture && texture->dsv.ptr != 0) {
+				if (const auto* texture = static_cast<lattice::d3d12::Device&>(self.device()).texture(TextureHandle{ index, generation }); texture && texture->dsv.ptr != 0) {
 					const D3D12_RESOURCE_DESC desc = texture->resource->GetDesc();
 					if (frame == 1 || frame == 3)
 						sizes.emplace_back(static_cast<std::uint32_t>(desc.Width), desc.Height);
@@ -369,7 +305,7 @@ TEST_F(EngineApplicationDepth, HasTheSizeOfTheBackBuffer)
 	EXPECT_NE(std::find(sizes.begin(), sizes.end(), std::make_pair(app.drawn[2].width, app.drawn[2].height)), sizes.end());
 }
 
-TEST_F(EngineApplicationDepth, ManyResizesKeepNoOldDepthBuffer)
+TEST_P(EngineApplicationDepth, ManyResizesKeepNoOldDepthBuffer)
 {
 	// More resizes than the device has views, several per frame: dragging a border of the window.
 	DepthApp app(hidden(), 6);
@@ -385,8 +321,10 @@ TEST_F(EngineApplicationDepth, ManyResizesKeepNoOldDepthBuffer)
 	EXPECT_TRUE(errors.empty());
 }
 
-TEST_F(EngineApplicationDepth, WithoutADepthBufferNothingIsDrawnUntilAResizeSucceeds)
+TEST_P(EngineApplicationDepth, WithoutADepthBufferNothingIsDrawnUntilAResizeSucceeds)
 {
+	if (GetParam() != lattice::rhi::Backend::D3D12)
+		GTEST_SKIP() << "fills the heap of depth views of Direct3D 12";
 	DepthApp app(hidden(), 8);
 	std::vector<TextureHandle> others;
 	app.atFrame = [&](DepthApp& self, int frame) {
@@ -416,3 +354,5 @@ TEST_F(EngineApplicationDepth, WithoutADepthBufferNothingIsDrawnUntilAResizeSucc
 	expectWholeScreens(app);
 	EXPECT_FALSE(errors.empty());
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(EngineApplicationDepth);

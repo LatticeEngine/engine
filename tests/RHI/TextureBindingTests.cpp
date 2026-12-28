@@ -13,10 +13,6 @@
 #include <utility>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/DescriptorHeaps.h"
-#include "D3D12/Device.h"
 #include "Logging/Logger.h"
 #include "Math/Vector.h"
 #include "Platform/Window.h"
@@ -30,20 +26,20 @@
 #include "RHI/Shader.h"
 #include "RHI/SwapChain.h"
 #include "RHI/Texture.h"
+#include "D3D12/DescriptorHeaps.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0020, step 7: shaders read textures.
 //
 //   list.setTexture(0, texture)     Texture2D at register(t0)
 //   list.setSampler(0, sampler)     SamplerState at register(s0)
 //
-// Each test draws a textured rectangle, then reads the pixels of the back buffer. The debug layer
-// must stay silent. These tests need a GPU that runs Direct3D 12; on a machine without one (CI), they
-// are skipped.
+// Each test draws a textured rectangle, then reads the pixels of the back buffer. The validation
+// layer must stay silent. These tests run on each backend.
 
 namespace {
+	using lattice::tests::SwapChainTest;
 	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::rhi::AddressMode;
 	using lattice::rhi::BufferHandle;
 	using lattice::rhi::Filter;
@@ -58,18 +54,6 @@ namespace {
 	using lattice::rhi::ShaderStage;
 	using lattice::rhi::TextureHandle;
 	using lattice::rhi::TextureLevel;
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	struct Pixel {
 		std::uint8_t r, g, b, a;
@@ -92,52 +76,24 @@ namespace {
 		float u, v;
 	};
 	const std::array<lattice::rhi::VertexAttribute, 2> kLayout{ {
-		{ "POSITION", Format::RG32Float, 0 },
-		{ "TEXCOORD", Format::RG32Float, 8 },
+		{ 0, Format::RG32Float, 0 },
+		{ 1, Format::RG32Float, 8 },
 	} };
-
-	ShaderBytecode load(std::string_view name, ShaderStage stage)
-	{
-		std::optional<ShaderBytecode> shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, name, stage);
-		return shader ? std::move(*shader) : ShaderBytecode{};
-	}
 
 	SamplerDesc nearest(AddressMode u = AddressMode::Clamp, AddressMode v = AddressMode::Clamp)
 	{
 		return { Filter::Nearest, Filter::Nearest, u, v };
 	}
 
-	class D3D12TextureBinding : public ::testing::Test {
+	class GpuTextureBinding : public SwapChainTest {
 	protected:
 		static constexpr std::uint32_t kSize = 64;	// pixels of a side of the area drawn
 
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			lattice::platform::WindowDesc windowDesc;
-			windowDesc.title = "Lattice test";
-			windowDesc.width = 320;
-			windowDesc.height = 200;
-			windowDesc.visible = false;
-			window = lattice::platform::Window::create(windowDesc);
-			ASSERT_NE(window, nullptr);
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-			swapChain = device->createSwapChain(*window);
-			ASSERT_NE(swapChain, nullptr);
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
-
+			SwapChainTest::SetUp();
+			if (swapChain == nullptr)
+				return;
 			vertexShader = load("Sampling", ShaderStage::Vertex);
 			one = createPipeline(load("Sampling", ShaderStage::Pixel));
 			two = createPipeline(load("SamplingTwo", ShaderStage::Pixel));
@@ -145,40 +101,6 @@ namespace {
 			ASSERT_FALSE(two.isNull());
 			fullArea = rectangle(1.0f, 1.0f);
 			sharp = device->createSampler(nearest());
-		}
-
-		void TearDown() override
-		{
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			swapChain.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
 		}
 
 		PipelineHandle createPipeline(const ShaderBytecode& pixelShader)
@@ -293,24 +215,16 @@ namespace {
 			return error;
 		}
 
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::platform::Window> window;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::SwapChain> swapChain;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		ShaderBytecode vertexShader;
 		PipelineHandle one, two;	// Sampling.ps, SamplingTwo.ps
 		BufferHandle fullArea;
 		SamplerHandle sharp;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel = Level::Info;
 	};
 }
 
 // --- What the image looks like ---
 
-TEST_F(D3D12TextureBinding, TheFirstPixelIsAtTheTopLeft)
+TEST_P(GpuTextureBinding, TheFirstPixelIsAtTheTopLeft)
 {
 	const TextureHandle image = texture(2, 2, { { kRed, kGreen, kBlue, kWhite } });
 	const ReadbackData data = show(image, nearest(), fullArea);
@@ -323,7 +237,7 @@ TEST_F(D3D12TextureBinding, TheFirstPixelIsAtTheTopLeft)
 	EXPECT_EQ(at(data, 64, 0), kBlack);		// outside the area drawn
 }
 
-TEST_F(D3D12TextureBinding, LinearBlendsNeighbours)
+TEST_P(GpuTextureBinding, LinearBlendsNeighbours)
 {
 	// From black to white between the centres of the two pixels, at x = 16 and x = 48.
 	const TextureHandle image = texture(2, 1, { { kBlack, kWhite } }, Format::RGBA8UnormSrgb);
@@ -338,14 +252,14 @@ TEST_F(D3D12TextureBinding, LinearBlendsNeighbours)
 		ASSERT_GE(at(data, x, 10).r, at(data, x - 1, 10).r) << x;
 }
 
-TEST_F(D3D12TextureBinding, SrgbImagesAreConvertedAndLinearOnesAreNot)
+TEST_P(GpuTextureBinding, SrgbImagesAreConvertedAndLinearOnesAreNot)
 {
 	const Pixel grey{ 128, 128, 128, 255 };
 	EXPECT_NEAR(at(show(plain(grey, Format::RGBA8UnormSrgb), nearest(), fullArea), 5, 5).r, 128, 1);
 	EXPECT_NEAR(at(show(plain(grey, Format::RGBA8Unorm), nearest(), fullArea), 5, 5).r, 188, 1);
 }
 
-TEST_F(D3D12TextureBinding, EachAddressModeOutsideTheImage)
+TEST_P(GpuTextureBinding, EachAddressModeOutsideTheImage)
 {
 	// Red then green, over coordinates from 0 to 2: 16 pixels of the screen for each.
 	const TextureHandle across = texture(2, 1, { { kRed, kGreen } });
@@ -369,7 +283,7 @@ TEST_F(D3D12TextureBinding, EachAddressModeOutsideTheImage)
 	}
 }
 
-TEST_F(D3D12TextureBinding, TheMipmapFollowsTheSizeOnScreen)
+TEST_P(GpuTextureBinding, TheMipmapFollowsTheSizeOnScreen)
 {
 	// A 64 x 64 image whose levels each have a colour, drawn smaller and smaller.
 	const std::array<Pixel, 4> colors{ kRed, kGreen, kBlue, kWhite };
@@ -411,7 +325,7 @@ TEST_F(D3D12TextureBinding, TheMipmapFollowsTheSizeOnScreen)
 
 // --- Slots and bindings ---
 
-TEST_F(D3D12TextureBinding, SeveralTexturesAndSamplersAnywhere)
+TEST_P(GpuTextureBinding, SeveralTexturesAndSamplersAnywhere)
 {
 	const TextureHandle across = texture(2, 1, { { kRed, kGreen } });
 	const std::array<float, 4> extra{ 0.0f, 0.0f, 1.0f, 0.0f };
@@ -433,7 +347,7 @@ TEST_F(D3D12TextureBinding, SeveralTexturesAndSamplersAnywhere)
 	EXPECT_EQ(at(data, 56, 8), (Pixel{ 0, 255, 255, 255 }));
 }
 
-TEST_F(D3D12TextureBinding, EachDrawKeepsItsTexture)
+TEST_P(GpuTextureBinding, EachDrawKeepsItsTexture)
 {
 	// The table of a draw is not the one of the next: the GPU runs them after both are recorded.
 	const TextureHandle red = plain(kRed);
@@ -455,7 +369,7 @@ TEST_F(D3D12TextureBinding, EachDrawKeepsItsTexture)
 	EXPECT_EQ(at(data, 133, 5), kRed);
 }
 
-TEST_F(D3D12TextureBinding, TheSamplerCanChangeBetweenTwoDraws)
+TEST_P(GpuTextureBinding, TheSamplerCanChangeBetweenTwoDraws)
 {
 	const TextureHandle across = texture(2, 1, { { kRed, kGreen } });
 	const BufferHandle twice = rectangle(2.0f, 1.0f);
@@ -473,7 +387,7 @@ TEST_F(D3D12TextureBinding, TheSamplerCanChangeBetweenTwoDraws)
 	EXPECT_EQ(at(data, 64 + 40, 5), kRed);
 }
 
-TEST_F(D3D12TextureBinding, BindingsStayAcrossPipelines)
+TEST_P(GpuTextureBinding, BindingsStayAcrossPipelines)
 {
 	const TextureHandle red = plain(kRed);
 	const TextureHandle green = plain(kGreen);
@@ -500,7 +414,7 @@ TEST_F(D3D12TextureBinding, BindingsStayAcrossPipelines)
 	EXPECT_EQ(at(data, 133, 5), kRed);
 }
 
-TEST_F(D3D12TextureBinding, TwoPipelinesOfOneRootSignatureReadTheirOwnSlots)
+TEST_P(GpuTextureBinding, TwoPipelinesOfOneRootSignatureReadTheirOwnSlots)
 {
 	// t0 and s0, or t1 and s0 through a copy of the same code whose table has two places too: the
 	// tables have the same size, but not the same contents.
@@ -528,7 +442,7 @@ TEST_F(D3D12TextureBinding, TwoPipelinesOfOneRootSignatureReadTheirOwnSlots)
 	EXPECT_EQ(at(data, 69, 5), kRed);	// its own table
 }
 
-TEST_F(D3D12TextureBinding, WorksForIndexedDraws)
+TEST_P(GpuTextureBinding, WorksForIndexedDraws)
 {
 	const std::array<std::uint16_t, 6> indices{ 0, 1, 2, 3, 4, 5 };
 	lattice::rhi::BufferDesc desc;
@@ -548,7 +462,7 @@ TEST_F(D3D12TextureBinding, WorksForIndexedDraws)
 	EXPECT_EQ(at(data, 5, 5), kRed);
 }
 
-TEST_F(D3D12TextureBinding, ATextureCreatedDuringTheFrameIsDrawnInIt)
+TEST_P(GpuTextureBinding, ATextureCreatedDuringTheFrameIsDrawnInIt)
 {
 	const ReadbackData data = frame([&] {
 		list->setPipeline(one);
@@ -559,7 +473,7 @@ TEST_F(D3D12TextureBinding, ATextureCreatedDuringTheFrameIsDrawnInIt)
 	EXPECT_EQ(at(data, 5, 5), kGreen);
 }
 
-TEST_F(D3D12TextureBinding, ATextureCanBeDestroyedRightAfterItsDraw)
+TEST_P(GpuTextureBinding, ATextureCanBeDestroyedRightAfterItsDraw)
 {
 	const ReadbackData data = frame([&] {
 		const TextureHandle red = plain(kRed);
@@ -572,7 +486,7 @@ TEST_F(D3D12TextureBinding, ATextureCanBeDestroyedRightAfterItsDraw)
 	EXPECT_EQ(at(data, 5, 5), kRed);
 }
 
-TEST_F(D3D12TextureBinding, ManyFramesWithNewTextures)
+TEST_P(GpuTextureBinding, ManyFramesWithNewTextures)
 {
 	// The places of the views and of the tables are used again and again.
 	for (int i = 0; i < 12; ++i) {
@@ -585,7 +499,7 @@ TEST_F(D3D12TextureBinding, ManyFramesWithNewTextures)
 
 // --- What is refused ---
 
-TEST_F(D3D12TextureBinding, ADrawWithoutItsTextureIsSkipped)
+TEST_P(GpuTextureBinding, ADrawWithoutItsTextureIsSkipped)
 {
 	const ReadbackData data = frame([&] {
 		list->setPipeline(one);
@@ -596,7 +510,7 @@ TEST_F(D3D12TextureBinding, ADrawWithoutItsTextureIsSkipped)
 	EXPECT_EQ(at(data, 5, 5), kBlack);
 }
 
-TEST_F(D3D12TextureBinding, ADrawWithoutItsSamplerIsSkipped)
+TEST_P(GpuTextureBinding, ADrawWithoutItsSamplerIsSkipped)
 {
 	const TextureHandle red = plain(kRed);
 	const ReadbackData data = frame([&] {
@@ -608,7 +522,7 @@ TEST_F(D3D12TextureBinding, ADrawWithoutItsSamplerIsSkipped)
 	EXPECT_EQ(at(data, 5, 5), kBlack);
 }
 
-TEST_F(D3D12TextureBinding, BeginForgetsTheBindings)
+TEST_P(GpuTextureBinding, BeginForgetsTheBindings)
 {
 	const TextureHandle red = plain(kRed);
 	EXPECT_EQ(at(show(red, nearest(), fullArea), 5, 5), kRed);
@@ -619,7 +533,7 @@ TEST_F(D3D12TextureBinding, BeginForgetsTheBindings)
 	EXPECT_NE(takeError().find("t0"), std::string::npos);
 }
 
-TEST_F(D3D12TextureBinding, ATextureReleasedSinceItWasSetSkipsTheDraw)
+TEST_P(GpuTextureBinding, ATextureReleasedSinceItWasSetSkipsTheDraw)
 {
 	const TextureHandle red = plain(kRed);
 	const ReadbackData data = frame([&] {
@@ -634,7 +548,7 @@ TEST_F(D3D12TextureBinding, ATextureReleasedSinceItWasSetSkipsTheDraw)
 	EXPECT_EQ(at(data, 5, 5), kBlack);
 }
 
-TEST_F(D3D12TextureBinding, RefusesWhatShadersCannotRead)
+TEST_P(GpuTextureBinding, RefusesWhatShadersCannotRead)
 {
 	frame([&] { list->setTexture(0, {}); });
 	EXPECT_NE(takeError().find("null or destroyed"), std::string::npos);
@@ -644,7 +558,7 @@ TEST_F(D3D12TextureBinding, RefusesWhatShadersCannotRead)
 	EXPECT_NE(takeError().find("null sampler"), std::string::npos);
 }
 
-TEST_F(D3D12TextureBinding, RefusesASlotPastTheLast)
+TEST_P(GpuTextureBinding, RefusesASlotPastTheLast)
 {
 	const TextureHandle red = plain(kRed);
 	frame([&] { list->setTexture(24, red); });
@@ -653,8 +567,10 @@ TEST_F(D3D12TextureBinding, RefusesASlotPastTheLast)
 	EXPECT_NE(takeError().find("the last slot is s7"), std::string::npos);
 }
 
-TEST_F(D3D12TextureBinding, AFullFrameSkipsTheDrawAndTheNextFrameWorks)
+TEST_P(GpuTextureBinding, AFullFrameSkipsTheDrawAndTheNextFrameWorks)
 {
+	if (backend() != lattice::rhi::Backend::D3D12)
+		GTEST_SKIP() << "only the descriptor heaps of Direct3D 12 have this limit";
 	const std::array<TextureHandle, 2> images{ plain(kRed), plain(kGreen) };
 	const ReadbackData full = frame([&] {
 		list->setPipeline(one);
@@ -673,3 +589,5 @@ TEST_F(D3D12TextureBinding, AFullFrameSkipsTheDrawAndTheNextFrameWorks)
 	EXPECT_EQ(at(full, 69, 5), kBlack);
 	EXPECT_EQ(at(show(images[0], nearest(), fullArea), 5, 5), kRed);
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuTextureBinding);

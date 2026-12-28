@@ -54,7 +54,7 @@ namespace {
 	};
 
 	const std::array<VertexAttribute, 1> kPositionOnly{ {
-		{ "POSITION", Format::RGB32Float, 0 },
+		{ 0, Format::RGB32Float, 0 },
 	} };
 
 	ShaderBytecode load(std::string_view name, ShaderStage stage)

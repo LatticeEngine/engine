@@ -45,8 +45,8 @@ namespace lattice::rhi {
 		{
 			switch (backend) {
 			case Backend::D3D12:  return BackendFiles{".d3d12.shader", ShaderFormat::DXIL};
+			case Backend::Vulkan: return BackendFiles{".vulkan.shader", ShaderFormat::SPIRV};
 			case Backend::Auto:
-			case Backend::Vulkan:
 			case Backend::OpenGL: return std::nullopt;
 			}
 			return std::nullopt;

@@ -19,6 +19,7 @@
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
+#include "RHI/BufferStates.h"
 #include "RHI/Device.h"
 #include "RHI/Handle.h"
 #include "RHI/Pool.h"
@@ -163,6 +164,9 @@ namespace lattice::d3d12 {
 		/// The sampler of handle, or nullptr if the handle is null.
 		[[nodiscard]] Sampler* sampler(rhi::SamplerHandle handle);
 
+		/// Where the storage buffers are, for the command lists. Empty unless rhi::kChecksStates.
+		[[nodiscard]] const rhi::BufferStates& bufferStates() const noexcept { return _bufferStates; }
+
 		/// Keeps readback in the pool and returns its handle. For the command list, which records its
 		/// copy; not part of rhi::Device.
 		rhi::ReadbackHandle addReadback(Readback readback);
@@ -284,6 +288,7 @@ namespace lattice::d3d12 {
 		std::map<RootSignatureKey, Microsoft::WRL::ComPtr<ID3D12RootSignature>> _rootSignatures;
 		rhi::Pool<rhi::TextureTag, Texture> _textures;
 		rhi::Pool<rhi::BufferTag, Buffer> _buffers;
+		rhi::BufferStates _bufferStates;	// of the storage buffers; Debug builds only
 		rhi::Pool<rhi::PipelineTag, Pipeline> _pipelines;
 		rhi::Pool<rhi::ComputePipelineTag, ComputePipeline> _computePipelines;
 		rhi::Pool<rhi::ReadbackTag, Readback> _readbacks;

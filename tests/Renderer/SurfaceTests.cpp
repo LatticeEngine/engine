@@ -11,9 +11,6 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
 #include "Logging/Logger.h"
 #include "Math/Matrix.h"
 #include "Math/Vector.h"
@@ -29,15 +26,15 @@
 #include "Renderer/Shapes.h"
 #include "Renderer/SkyLight.h"
 #include "Renderer/SurfaceConstants.h"
+#include "Support/DeviceTest.h"
 
-// ADR-0021, step 5: the materials of the Renderer, drawn. The surfaces are in tests/Surfaces/, compiled
-// by lattice_add_surfaces. These tests need a GPU that runs Direct3D 12; on a machine without one (CI),
-// they are skipped.
+// ADR-0021, step 5: the materials of the Renderer, drawn. The surfaces are in tests/Surfaces/, compiled by
+// lattice_add_surfaces. These tests run on each backend.
 
 namespace {
+	using lattice::tests::DeviceTest;
+	using lattice::tests::exists;
 	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::math::Mat4;
 	using lattice::math::Vec2;
 	using lattice::math::Vec3;
@@ -53,18 +50,6 @@ namespace {
 	using lattice::rhi::ReadbackHandle;
 	using lattice::rhi::ResourceState;
 	using lattice::rhi::TextureHandle;
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	// The value of a 16-bit float. Enough for these tests: no infinity, no NaN.
 	float fromHalf(std::uint16_t half)
@@ -83,59 +68,20 @@ namespace {
 		return Vec4(fromHalf(half[0]), fromHalf(half[1]), fromHalf(half[2]), fromHalf(half[3]));
 	}
 
-	class D3D12Surface : public ::testing::Test {
+	class GpuSurface : public DeviceTest {
 	protected:
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			renderer = std::make_unique<Renderer>(*device, lattice::renderer::RendererDesc{ Format::RGBA16Float, Format::Unknown });
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
 		}
 
 		void TearDown() override
 		{
 			renderer.reset();
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
+			DeviceTest::TearDown();
 		}
 
 		// One error for each of these, in order, and forgets them.
@@ -280,10 +226,10 @@ namespace {
 		// The first pass over the objects, without the motion.
 		lattice::rhi::PipelineHandle depthPipeline()
 		{
-			const auto vertexShader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, "LatticeMotion", lattice::rhi::ShaderStage::Vertex);
+			const auto vertexShader = lattice::rhi::loadShader(backend(), "LatticeMotion", lattice::rhi::ShaderStage::Vertex);
 			if (!vertexShader)
 				return {};
-			const lattice::rhi::VertexAttribute position{ "POSITION", Format::RGB32Float, 0 };
+			const lattice::rhi::VertexAttribute position{ 0, Format::RGB32Float, 0 };
 			lattice::rhi::PipelineDesc desc;
 			desc.vertexShader = &*vertexShader;
 			desc.vertexAttributes = { &position, 1 };
@@ -300,19 +246,13 @@ namespace {
 			EXPECT_EQ(pixel.w, 1.0f);
 		}
 
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		std::unique_ptr<Renderer> renderer;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel{ Level::Info };
 	};
 }
 
 // --- Creation ---
 
-TEST_F(D3D12Surface, MaterialsOfOneSurfaceShareItsPipeline)
+TEST_P(GpuSurface, MaterialsOfOneSurfaceShareItsPipeline)
 {
 	const Material& first = make("Values");
 	const Material& second = make("Values");
@@ -323,13 +263,13 @@ TEST_F(D3D12Surface, MaterialsOfOneSurfaceShareItsPipeline)
 	EXPECT_EQ(first.surfaceName(), "Values");
 }
 
-TEST_F(D3D12Surface, AnUnknownSurfaceIsAnError)
+TEST_P(GpuSurface, AnUnknownSurfaceIsAnError)
 {
 	EXPECT_TRUE(renderer->createMaterial({ .surface = "Missing", .name = "Wood" }).isNull());
-	expectErrors({ "Missing.surface.ps.d3d12.shader", "\"Wood\": its surface Missing" });
+	expectErrors({ "Missing.surface.ps.", "\"Wood\": its surface Missing" });
 }
 
-TEST_F(D3D12Surface, ADestroyedMaterialIsNoLongerFound)
+TEST_P(GpuSurface, ADestroyedMaterialIsNoLongerFound)
 {
 	const MaterialHandle first = renderer->createMaterial({ .surface = "Values" });
 	const MaterialHandle second = renderer->createMaterial({ .surface = "Values" });
@@ -346,18 +286,18 @@ TEST_F(D3D12Surface, ADestroyedMaterialIsNoLongerFound)
 	expectErrors({ "material that no longer exists" });
 }
 
-TEST_F(D3D12Surface, TheRendererReleasesItsPipelines)
+TEST_P(GpuSurface, TheRendererReleasesItsPipelines)
 {
 	const lattice::rhi::PipelineHandle pipeline = make("Values").pipeline();
-	EXPECT_NE(device->pipeline(pipeline), nullptr);
+	EXPECT_TRUE(exists(*device, pipeline));
 	renderer.reset();
 	device->waitIdle();
-	EXPECT_EQ(device->pipeline(pipeline), nullptr);
+	EXPECT_FALSE(exists(*device, pipeline));
 }
 
 // --- Drawing ---
 
-TEST_F(D3D12Surface, ItsValuesReachTheShader)
+TEST_P(GpuSurface, ItsValuesReachTheShader)
 {
 	Material& material = make("Values");
 	material.set("one", 1.0f);
@@ -375,7 +315,7 @@ TEST_F(D3D12Surface, ItsValuesReachTheShader)
 	expectColor(pixelAt(*data, 0, 0), Vec3(2.0f, 4.0f, 0.25f));
 }
 
-TEST_F(D3D12Surface, ItsTexturesAndSamplersReachTheShader)
+TEST_P(GpuSurface, ItsTexturesAndSamplersReachTheShader)
 {
 	Material& material = make("Values");
 	material.set("one", 1.0f);
@@ -407,7 +347,7 @@ TEST_F(D3D12Surface, ItsTexturesAndSamplersReachTheShader)
 	EXPECT_LT(middle.y, 0.5f);
 }
 
-TEST_F(D3D12Surface, ASurfaceReceivesThePointInTheWorld)
+TEST_P(GpuSurface, ASurfaceReceivesThePointInTheWorld)
 {
 	const std::optional<ReadbackData> data = draw(make("Normals"));	// without values nor textures
 	ASSERT_TRUE(data.has_value());
@@ -416,7 +356,7 @@ TEST_F(D3D12Surface, ASurfaceReceivesThePointInTheWorld)
 	expectColor(pixelAt(*data, 7, 7), Vec3(0.875f, -0.875f, 0.0f));
 }
 
-TEST_F(D3D12Surface, ASurfaceReceivesTheTangent)
+TEST_P(GpuSurface, ASurfaceReceivesTheTangent)
 {
 	const Material& material = make("Tangents");
 	std::optional<ReadbackData> data = draw(material);
@@ -433,7 +373,7 @@ TEST_F(D3D12Surface, ASurfaceReceivesTheTangent)
 
 // --- The surface of the engine ---
 
-TEST_F(D3D12Surface, AStandardMaterialIsWhite)
+TEST_P(GpuSurface, AStandardMaterialIsWhite)
 {
 	const MaterialHandle handle = renderer->createStandardMaterial("Plain");
 	ASSERT_FALSE(handle.isNull());
@@ -456,7 +396,7 @@ TEST_F(D3D12Surface, AStandardMaterialIsWhite)
 }
 
 // ADR-0025, step 4: in a sky of one colour, what sends back all the light it receives cannot be seen.
-TEST_F(D3D12Surface, AWhiteObjectIsInvisibleInAWhiteSky)
+TEST_P(GpuSurface, AWhiteObjectIsInvisibleInAWhiteSky)
 {
 	const std::unique_ptr<lattice::renderer::SkyLight> light = lattice::renderer::SkyLight::create(*device);
 	ASSERT_NE(light, nullptr);
@@ -492,9 +432,11 @@ TEST_F(D3D12Surface, AWhiteObjectIsInvisibleInAWhiteSky)
 	device->destroy(view);
 }
 
-TEST_F(D3D12Surface, WithoutADescriptionItIsStandard)
+TEST_P(GpuSurface, WithoutADescriptionItIsStandard)
 {
 	const MaterialHandle handle = renderer->createMaterial({});
 	ASSERT_FALSE(handle.isNull());
 	EXPECT_EQ(renderer->material(handle)->surfaceName(), "Standard");
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuSurface);

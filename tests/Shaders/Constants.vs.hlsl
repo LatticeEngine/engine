@@ -16,7 +16,7 @@ cbuffer Object : register(b2)
     float scale;
 };
 
-float4 main(float3 position : POSITION) : SV_Position
+float4 main(float3 position : ATTRIBUTE0) : SV_Position
 {
     return mul(viewProjection, float4(position * scale, 1.0)) + tint;
 }

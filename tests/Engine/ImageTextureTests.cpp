@@ -8,68 +8,28 @@
 #include <string_view>
 #include <vector>
 
-#include "D3D12/Device.h"
 #include "Engine/ImageTexture.h"
 #include "Image/Image.h"
 #include "Logging/Logger.h"
 #include "RHI/CommandList.h"
 #include "RHI/Format.h"
 #include "RHI/Readback.h"
+#include "Support/DeviceTest.h"
 
-// ADR-0020, section 6: engine::createTexture, from an image to a texture. These tests need a GPU that
-// runs Direct3D 12; on a machine without one (CI), they are skipped.
+// ADR-0020, section 6: engine::createTexture, from an image to a texture. These tests run on each backend.
 
 namespace {
+	using lattice::tests::DeviceTest;
 	using lattice::Logger;
 	using lattice::image::ColorSpace;
 	using lattice::image::Image;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::rhi::Format;
 	using lattice::rhi::ReadbackData;
 	using lattice::rhi::ReadbackHandle;
 	using lattice::rhi::TextureHandle;
 
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category, std::string_view msg, std::string_view) override
-		{
-			if (level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
-
-	class D3D12ImageTexture : public ::testing::Test {
+	class GpuImageTexture : public DeviceTest {
 	protected:
-		void SetUp() override
-		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
-		}
-
-		void TearDown() override
-		{
-			list.reset();
-			device.reset();
-			Logger& logger = Logger::getInstance();
-			logger.flush();
-			for (const std::string& error : errors)
-				ADD_FAILURE() << error;
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
 		std::optional<ReadbackData> read(TextureHandle texture, std::uint32_t level)
 		{
 			device->beginFrame();
@@ -94,16 +54,10 @@ namespace {
 				level.push_back(static_cast<std::byte>((i * 7) & 0xFF));
 			return result;
 		}
-
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
-	private:
-		Level _previousLevel{ Level::Info };
 	};
 }
 
-TEST_F(D3D12ImageTexture, HoldsEveryLevelOfTheImage)
+TEST_P(GpuImageTexture, HoldsEveryLevelOfTheImage)
 {
 	Image source = image(20, 12, ColorSpace::Srgb);
 	generateMips(source);
@@ -119,15 +73,18 @@ TEST_F(D3D12ImageTexture, HoldsEveryLevelOfTheImage)
 	}
 }
 
-TEST_F(D3D12ImageTexture, TheColorSpacePicksTheFormat)
+TEST_P(GpuImageTexture, TheColorSpacePicksTheFormat)
 {
 	const TextureHandle color = lattice::engine::createTexture(*device, image(4, 4, ColorSpace::Srgb));
 	const TextureHandle data = lattice::engine::createTexture(*device, image(4, 4, ColorSpace::Linear));
-	EXPECT_EQ(device->texture(color)->format, Format::RGBA8UnormSrgb);
-	EXPECT_EQ(device->texture(data)->format, Format::RGBA8Unorm);
+	const std::optional<ReadbackData> colorBytes = read(color, 0);
+	const std::optional<ReadbackData> dataBytes = read(data, 0);
+	ASSERT_TRUE(colorBytes.has_value() && dataBytes.has_value());
+	EXPECT_EQ(colorBytes->format, Format::RGBA8UnormSrgb);
+	EXPECT_EQ(dataBytes->format, Format::RGBA8Unorm);
 }
 
-TEST_F(D3D12ImageTexture, AnEmptyImageIsRefused)
+TEST_P(GpuImageTexture, AnEmptyImageIsRefused)
 {
 	EXPECT_TRUE(lattice::engine::createTexture(*device, Image{}, "Empty image").isNull());
 	Logger::getInstance().flush();
@@ -135,3 +92,5 @@ TEST_F(D3D12ImageTexture, AnEmptyImageIsRefused)
 	EXPECT_NE(errors[0].find("Empty image"), std::string::npos) << errors[0];
 	errors.clear();
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuImageTexture);

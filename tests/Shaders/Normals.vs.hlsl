@@ -1,9 +1,9 @@
 // Draws a renderer::Vertex as it is, seen along +z without perspective (ADR-0021, step 4).
 struct Input
 {
-    float3 position : POSITION;
-    float3 normal : NORMAL;
-    float2 uv : TEXCOORD;
+    float3 position : ATTRIBUTE0;
+    float3 normal : ATTRIBUTE1;
+    float2 uv : ATTRIBUTE2;
 };
 
 struct Output

@@ -2,12 +2,15 @@
 # createDevice, loadShader (ADR-0017), the .shader container (ADR-0018).
 lattice_add_module(RHI
     SOURCES
+        Private/source/RHI/Backend.cpp
+        Private/source/RHI/BufferStates.cpp
         Private/source/RHI/CreateDevice.cpp
         Private/source/RHI/Shader.cpp
         Private/source/RHI/ShaderFile.cpp
     HEADERS
         Public/include/RHI/Backend.h
         Public/include/RHI/Buffer.h
+        Public/include/RHI/BufferStates.h
         Public/include/RHI/Handle.h
         Public/include/RHI/Pool.h
         Public/include/RHI/Device.h

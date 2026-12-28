@@ -26,9 +26,14 @@ namespace lattice::rhi {
 		Front = 2	///< skip the ones seen from the front
 	};
 
+	/// The most attributes a pipeline can have: every GPU that runs Vulkan accepts 16.
+	inline constexpr std::uint32_t kMaxVertexAttributes = 16;
+
 	/// One field of a vertex, or of an instance, as the vertex shader reads it.
 	struct VertexAttribute {
-		std::string_view semantic;			///< the HLSL semantic of the shader's input: "POSITION", "COLOR"
+		/// Which input of the shader: N is ATTRIBUTEN in HLSL, under kMaxVertexAttributes. A number, since
+		/// Vulkan knows no names; what it means is in the name of the variable (ADR-0027, section 3).
+		std::uint32_t location{0};
 		Format format{Format::Unknown};		///< its type: RGB32Float for a float3
 		std::uint32_t offset{0};			///< in bytes from the start of the vertex: offsetof(Vertex, field)
 		/// Read from the instance buffer (CommandList::setInstanceBuffer), once per instance, and not from
@@ -48,7 +53,7 @@ namespace lattice::rhi {
 	struct PipelineDesc {
 		const ShaderBytecode* vertexShader{nullptr};		///< from loadShader(); must be a vertex shader
 		const ShaderBytecode* pixelShader{nullptr};			///< from loadShader(); must be a pixel shader. Optional without a colour target: only the depth is then written
-		std::span<const VertexAttribute> vertexAttributes;	///< the fields of a vertex, in the shader's order
+		std::span<const VertexAttribute> vertexAttributes;	///< the fields of a vertex, one for each input of the vertex shader; their locations tell which
 		std::uint32_t vertexStride{0};						///< size of one vertex in bytes (Vulkan needs it in the pipeline)
 		std::uint32_t instanceStride{ 0 };					///< the same for one instance; must not be 0 if an attribute is perInstance, ignored if none is
 		PrimitiveTopology topology{PrimitiveTopology::TriangleList};

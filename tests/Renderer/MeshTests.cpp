@@ -13,9 +13,6 @@
 #include <utility>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
 #include "Logging/Logger.h"
 #include "Math/Vector.h"
 #include "RHI/CommandList.h"
@@ -28,7 +25,7 @@
 #include "Renderer/Mesh.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
-#include "../D3D12RHI/ReadBuffer.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0021, step 4: the meshes of the Renderer; ADR-0024, step 1: the buffers they share.
 //
@@ -36,12 +33,13 @@
 //   renderer.mesh(cube)      its buffers and its box, or nullptr
 //   renderer.destroy(cube);
 //
-// These tests need a GPU that runs Direct3D 12; on a machine without one (CI), they are skipped.
+// These tests run on each backend.
 
 namespace {
+	using lattice::tests::bytesOf;
+	using lattice::tests::DeviceTest;
+	using lattice::tests::exists;
 	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::math::Vec3;
 	using lattice::math::Vec4;
 	using lattice::renderer::GeometryBuffers;
@@ -60,19 +58,6 @@ namespace {
 	using lattice::rhi::ShaderBytecode;
 	using lattice::rhi::ShaderStage;
 	using lattice::rhi::TextureHandle;
-	using lattice::tests::readBuffer;
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	// The value of a 16-bit float. Enough for these tests: no infinity, no NaN.
 	float fromHalf(std::uint16_t half)
@@ -91,65 +76,20 @@ namespace {
 		return Vec4(fromHalf(half[0]), fromHalf(half[1]), fromHalf(half[2]), fromHalf(half[3]));
 	}
 
-	ShaderBytecode load(std::string_view name, ShaderStage stage)
-	{
-		std::optional<ShaderBytecode> shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, name, stage);
-		return shader ? std::move(*shader) : ShaderBytecode{};
-	}
-
-	class D3D12Mesh : public ::testing::Test {
+	class GpuMesh : public DeviceTest {
 	protected:
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			renderer = std::make_unique<Renderer>(*device);
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
 		}
 
 		void TearDown() override
 		{
 			renderer.reset();
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
+			DeviceTest::TearDown();
 		}
 
 		// One error, about what, and forgets it.
@@ -172,25 +112,19 @@ namespace {
 		{
 			ASSERT_EQ(mesh.vertexCount, data.vertices.size());
 			ASSERT_EQ(mesh.indexCount, data.indices.size());
-			const std::vector<std::byte> vertices = readBuffer(device->nativeDevice(), *device->buffer(mesh.vertices)->resource.Get());
-			const std::vector<std::byte> indices = readBuffer(device->nativeDevice(), *device->buffer(mesh.indices)->resource.Get());
+			const std::vector<std::byte> vertices = bytesOf(*device, mesh.vertices);
+			const std::vector<std::byte> indices = bytesOf(*device, mesh.indices);
 			EXPECT_EQ(std::memcmp(vertices.data() + mesh.firstVertex * sizeof(Vertex), data.vertices.data(), data.vertices.size() * sizeof(Vertex)), 0);
 			EXPECT_EQ(std::memcmp(indices.data() + mesh.firstIndex * sizeof(std::uint32_t), data.indices.data(), data.indices.size() * sizeof(std::uint32_t)), 0);
 		}
 
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		std::unique_ptr<Renderer> renderer;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel{ Level::Info };
 	};
 }
 
 // --- Creation ---
 
-TEST_F(D3D12Mesh, HasItsBuffersAndItsBox)
+TEST_P(GpuMesh, HasItsBuffersAndItsBox)
 {
 	const MeshHandle handle = renderer->createMesh(makeCube(2.0f), "Cube");
 	ASSERT_FALSE(handle.isNull());
@@ -202,20 +136,17 @@ TEST_F(D3D12Mesh, HasItsBuffersAndItsBox)
 
 	EXPECT_EQ(mesh->vertexCount, 24u);
 
-	const lattice::d3d12::Buffer* vertices = device->buffer(mesh->vertices);
-	ASSERT_NE(vertices, nullptr);
-	EXPECT_EQ(vertices->stride, 48u);	// 12 floats (ADR-0026, section 4)
-	const lattice::d3d12::Buffer* indices = device->buffer(mesh->indices);
-	ASSERT_NE(indices, nullptr);
-	EXPECT_EQ(indices->stride, 4u);	// 32 bits
+	static_assert(sizeof(Vertex) == 48);	// 12 floats (ADR-0026, section 4)
+	EXPECT_TRUE(exists(*device, mesh->vertices));
+	EXPECT_TRUE(exists(*device, mesh->indices));
 }
 
-TEST_F(D3D12Mesh, ANameIsOptional)
+TEST_P(GpuMesh, ANameIsOptional)
 {
 	EXPECT_FALSE(renderer->createMesh(makePlane()).isNull());
 }
 
-TEST_F(D3D12Mesh, RefusesDataThatCannotBeDrawn)
+TEST_P(GpuMesh, RefusesDataThatCannotBeDrawn)
 {
 	expectRefused({}, "0 vertices and 0 indices");
 
@@ -240,7 +171,7 @@ TEST_F(D3D12Mesh, RefusesDataThatCannotBeDrawn)
 
 // --- Handles ---
 
-TEST_F(D3D12Mesh, ADestroyedMeshIsNoLongerFound)
+TEST_P(GpuMesh, ADestroyedMeshIsNoLongerFound)
 {
 	const MeshHandle first = renderer->createMesh(makeCube());
 	const MeshHandle other = renderer->createMesh(makePlane());
@@ -255,13 +186,13 @@ TEST_F(D3D12Mesh, ADestroyedMeshIsNoLongerFound)
 	EXPECT_NE(renderer->mesh(second), nullptr);
 }
 
-TEST_F(D3D12Mesh, TheNullHandleIsNoMesh)
+TEST_P(GpuMesh, TheNullHandleIsNoMesh)
 {
 	EXPECT_EQ(renderer->mesh({}), nullptr);
 	renderer->destroy(MeshHandle{});	// nothing, and no error
 }
 
-TEST_F(D3D12Mesh, DestroyingTwiceIsAnError)
+TEST_P(GpuMesh, DestroyingTwiceIsAnError)
 {
 	const MeshHandle handle = renderer->createMesh(makeCube());
 	renderer->destroy(handle);
@@ -271,7 +202,7 @@ TEST_F(D3D12Mesh, DestroyingTwiceIsAnError)
 
 // --- The shared buffers (ADR-0024, section 2) ---
 
-TEST_F(D3D12Mesh, MeshesShareTheirBuffers)
+TEST_P(GpuMesh, MeshesShareTheirBuffers)
 {
 	const Mesh cube = *renderer->mesh(renderer->createMesh(makeCube()));
 	const Mesh plane = *renderer->mesh(renderer->createMesh(makePlane()));
@@ -284,7 +215,7 @@ TEST_F(D3D12Mesh, MeshesShareTheirBuffers)
 	expectContents(plane, makePlane());
 }
 
-TEST_F(D3D12Mesh, APlaceIsUsedAgainOnlyOnceNoFrameReadsIt)
+TEST_P(GpuMesh, APlaceIsUsedAgainOnlyOnceNoFrameReadsIt)
 {
 	const MeshHandle handle = renderer->createMesh(makeCube());
 	const Mesh first = *renderer->mesh(handle);
@@ -300,18 +231,18 @@ TEST_F(D3D12Mesh, APlaceIsUsedAgainOnlyOnceNoFrameReadsIt)
 	expectContents(late, makeCube(3.0f));
 }
 
-TEST_F(D3D12Mesh, TheRendererReleasesTheSharedBuffers)
+TEST_P(GpuMesh, TheRendererReleasesTheSharedBuffers)
 {
 	const MeshHandle destroyed = renderer->createMesh(makeCube());
 	const Mesh mesh = *renderer->mesh(renderer->createMesh(makePlane()));
 	renderer->destroy(destroyed);
 	renderer.reset();
 	device->waitIdle();
-	EXPECT_EQ(device->buffer(mesh.vertices), nullptr);
-	EXPECT_EQ(device->buffer(mesh.indices), nullptr);
+	EXPECT_FALSE(exists(*device, mesh.vertices));
+	EXPECT_FALSE(exists(*device, mesh.indices));
 }
 
-TEST_F(D3D12Mesh, ABlockIsAddedWhenTheOthersAreFull)
+TEST_P(GpuMesh, ABlockIsAddedWhenTheOthersAreFull)
 {
 	GeometryBuffers geometry(*device, { 50, 100 });	// two cubes: 48 vertices, 72 indices
 	std::array<Mesh, 3> meshes;
@@ -340,7 +271,7 @@ TEST_F(D3D12Mesh, ABlockIsAddedWhenTheOthersAreFull)
 	expectContents(again, makeCube());
 }
 
-TEST_F(D3D12Mesh, ABlockThatLacksIndicesGivesItsVerticesBack)
+TEST_P(GpuMesh, ABlockThatLacksIndicesGivesItsVerticesBack)
 {
 	GeometryBuffers geometry(*device, { 100, 40 });	// vertices for four cubes, indices for one
 	Mesh first;
@@ -358,7 +289,7 @@ TEST_F(D3D12Mesh, ABlockThatLacksIndicesGivesItsVerticesBack)
 	EXPECT_EQ(geometry.blockCount(), 2u);
 }
 
-TEST_F(D3D12Mesh, AMeshLargerThanABlockHasItsOwn)
+TEST_P(GpuMesh, AMeshLargerThanABlockHasItsOwn)
 {
 	GeometryBuffers geometry(*device, { 50, 100 });
 	Mesh cube;
@@ -371,23 +302,23 @@ TEST_F(D3D12Mesh, AMeshLargerThanABlockHasItsOwn)
 
 	geometry.remove(sphere);
 	EXPECT_EQ(geometry.blockCount(), 1u);
-	EXPECT_NE(device->buffer(sphere.vertices), nullptr);	// a frame in flight may still read it
+	EXPECT_TRUE(exists(*device, sphere.vertices));	// a frame in flight may still read it
 	device->waitIdle();
-	EXPECT_EQ(device->buffer(sphere.vertices), nullptr);
-	EXPECT_NE(device->buffer(cube.vertices), nullptr);
+	EXPECT_FALSE(exists(*device, sphere.vertices));
+	EXPECT_TRUE(exists(*device, cube.vertices));
 }
 
 // --- Drawn ---
 
-TEST_F(D3D12Mesh, ASphereIsDrawnFromOutside)
+TEST_P(GpuMesh, ASphereIsDrawnFromOutside)
 {
 	// A sphere that fills the target, seen from the front with the back faces culled and no depth: if
 	// the winding were wrong, its other half would show.
 	constexpr std::uint32_t kSize = 64;
 	const std::array<lattice::rhi::VertexAttribute, 3> layout{ {
-		{ "POSITION", Format::RGB32Float, offsetof(Vertex, position) },
-		{ "NORMAL", Format::RGB32Float, offsetof(Vertex, normal) },
-		{ "TEXCOORD", Format::RG32Float, offsetof(Vertex, uv) },
+		{ 0, Format::RGB32Float, offsetof(Vertex, position) },
+		{ 1, Format::RGB32Float, offsetof(Vertex, normal) },
+		{ 2, Format::RG32Float, offsetof(Vertex, uv) },
 	} };
 	const ShaderBytecode vertexShader = load("Normals", ShaderStage::Vertex);
 	const ShaderBytecode pixelShader = load("Normals", ShaderStage::Pixel);
@@ -448,3 +379,5 @@ TEST_F(D3D12Mesh, ASphereIsDrawnFromOutside)
 	EXPECT_LT(pixelAt(*data, 16, 32).w, 0.5f);
 	EXPECT_GT(pixelAt(*data, 48, 32).w, 0.5f);
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuMesh);

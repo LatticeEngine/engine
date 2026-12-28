@@ -409,6 +409,8 @@ namespace lattice::d3d12 {
 
 		// This device created list: it is a d3d12::CommandList.
 		const CommandList& d3dList = static_cast<CommandList&>(list);
+		if constexpr (rhi::kChecksStates)
+			_bufferStates.submit(d3dList.bufferStates());
 		const rhi::QueueType type = d3dList.queue();
 		Queue& target = queue(type);
 
@@ -558,7 +560,13 @@ namespace lattice::d3d12 {
 		buffer.size = static_cast<std::uint32_t>(desc.size);
 		buffer.stride = desc.stride;
 		buffer.usage = desc.usage;
-		return _buffers.add(std::move(buffer));
+		const rhi::BufferHandle handle = _buffers.add(std::move(buffer));
+		if constexpr (rhi::kChecksStates)
+		{
+			if (isStorage)
+				_bufferStates.add(handle, desc.name);
+		}
+		return handle;
 	}
 
 	void Device::removeBuffer(rhi::BufferHandle handle)
@@ -569,6 +577,8 @@ namespace lattice::d3d12 {
 		if (removed != nullptr && removed->uav.ptr != 0)
 			_descriptors->removeView(removed->uav);
 		_buffers.remove(handle);
+		if constexpr (rhi::kChecksStates)
+			_bufferStates.remove(handle);
 	}
 
 	bool Device::writeBuffer(rhi::BufferHandle handle, std::uint64_t offset, const void* data, std::uint64_t size)
@@ -789,16 +799,28 @@ namespace lattice::d3d12 {
 		if (!createBindings(std::span(shaders).first(desc.pixelShader ? 2 : 1), desc.name, pipeline))
 			return {};
 
-		std::vector<std::string> semantics;
-		semantics.reserve(desc.vertexAttributes.size());
 		std::vector<D3D12_INPUT_ELEMENT_DESC> elements;
 		elements.reserve(desc.vertexAttributes.size());
 
-		for (const rhi::VertexAttribute& attribute : desc.vertexAttributes) 
+		std::uint32_t locations = 0;	// bit N: location N is taken
+		for (const rhi::VertexAttribute& attribute : desc.vertexAttributes)
 		{
-			semantics.emplace_back(attribute.semantic);
+			if (attribute.location >= rhi::kMaxVertexAttributes)
+			{
+				LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": a vertex attribute has location {}, the last one is {}", desc.name, attribute.location, rhi::kMaxVertexAttributes - 1);
+				return {};
+			}
+			if ((locations >> attribute.location & 1) != 0)
+			{
+				LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": two vertex attributes have location {}", desc.name, attribute.location);
+				return {};
+			}
+			locations |= 1u << attribute.location;
+
+			// ATTRIBUTE2 in HLSL is a name and a number for D3D12.
 			D3D12_INPUT_ELEMENT_DESC element{};
-			element.SemanticName = semantics.back().c_str();
+			element.SemanticName = "ATTRIBUTE";
+			element.SemanticIndex = attribute.location;
 			element.Format = toDxgi(attribute.format);
 			element.AlignedByteOffset = attribute.offset;
 			element.InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
@@ -806,7 +828,7 @@ namespace lattice::d3d12 {
 			{
 				if (desc.instanceStride == 0)
 				{
-					LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": {} is read once per instance, and instanceStride is 0", desc.name, attribute.semantic);
+					LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": attribute {} is read once per instance, and instanceStride is 0", desc.name, attribute.location);
 					return {};
 				}
 				element.InputSlot = 1;				// the buffer of setInstanceBuffer
@@ -814,6 +836,8 @@ namespace lattice::d3d12 {
 				element.InstanceDataStepRate = 1;	// another element for each instance
 				pipeline.instanceStride = desc.instanceStride;
 			}
+			else
+				pipeline.readsVertices = true;
 			elements.push_back(element);
 		}
 
@@ -848,8 +872,8 @@ namespace lattice::d3d12 {
 
 		const HRESULT hr = _device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&pipeline.pipelineState));
 		if (FAILED(hr)) {
-			// The debug layer writes the exact reason to the debug output (an input layout semantic
-			// the vertex shader does not read, a shader of the wrong model...).
+			// The debug layer writes the exact reason to the debug output (an input of the
+			// vertex shader that no attribute gives, a shader of the wrong model...).
 			LATTICE_LOG_ERROR(Renderer, "Could not create the pipeline state of pipeline \"{}\" (HRESULT 0x{:08X}); the D3D12 debug output tells why", desc.name, static_cast<unsigned long>(hr));
 			return {};
 		}
@@ -1042,9 +1066,10 @@ namespace lattice::d3d12 {
 
 	rhi::TextureHandle Device::createRenderTarget(const rhi::TextureDesc& desc)
 	{
-		if (desc.format != rhi::Format::RGBA16Float && desc.format != rhi::Format::RG16Float && desc.format != rhi::Format::RGBA8Unorm && desc.format != rhi::Format::RGBA8UnormSrgb)
+		if (desc.format != rhi::Format::RGBA16Float && desc.format != rhi::Format::RG16Float && desc.format != rhi::Format::RGBA8Unorm && desc.format != rhi::Format::RGBA8UnormSrgb
+			&& desc.format != rhi::Format::BGRA8UnormSrgb)
 		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a render target must be RGBA16Float, RG16Float, RGBA8Unorm or RGBA8UnormSrgb", desc.name);
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a render target must be RGBA16Float, RG16Float, RGBA8Unorm, RGBA8UnormSrgb or BGRA8UnormSrgb", desc.name);
 			return {};
 		}
 

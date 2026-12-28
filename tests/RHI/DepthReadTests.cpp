@@ -10,10 +10,6 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
-#include "Logging/Logger.h"
 #include "RHI/Buffer.h"
 #include "RHI/CommandList.h"
 #include "RHI/Device.h"
@@ -23,16 +19,15 @@
 #include "RHI/Sampler.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
+#include "Support/DeviceTest.h"
 
-// ADR-0022, step 3: the shaders read a depth target, between DepthWrite and ShaderRead barriers. Each
-// frame draws a square at a depth of 0.75 over the left half of an 8 x 8 target; with reversed-Z, the
-// rest is at 0, the farthest. The debug layer must have nothing to say about any of these tests. They
-// need a GPU that runs Direct3D 12; without one (CI), they are skipped.
+// ADR-0022, step 3: the shaders read a depth target, between DepthWrite and ShaderRead barriers.
+// Each frame draws a square at a depth of 0.75 over the left half of an 8 x 8 target; with
+// reversed-Z, the rest is at 0, the farthest. The validation layer must have nothing to say about
+// any of these tests. These tests run on each backend.
 
 namespace {
-	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
+	using lattice::tests::DeviceTest;
 	using lattice::rhi::BufferHandle;
 	using lattice::rhi::Format;
 	using lattice::rhi::PipelineHandle;
@@ -50,39 +45,15 @@ namespace {
 	struct Position {
 		float x, y, z;
 	};
-	const std::array<lattice::rhi::VertexAttribute, 1> kLayout{ { { "POSITION", Format::RGB32Float, 0 } } };
+	const std::array<lattice::rhi::VertexAttribute, 1> kLayout{ { { 0, Format::RGB32Float, 0 } } };
 
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
-
-	class D3D12DepthRead : public ::testing::Test {
+	class GpuDepthRead : public DeviceTest {
 	protected:
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
-
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			depth = texture(TextureUsage::DepthTarget, Format::D32Float);
 			target = texture(TextureUsage::RenderTarget, Format::RGBA8Unorm);
 			result = texture(TextureUsage::Storage, Format::R32Float);
@@ -104,42 +75,9 @@ namespace {
 			squares = device->createBuffer(desc);
 		}
 
-		void TearDown() override
+		std::optional<ShaderBytecode> load(std::string_view name, ShaderStage stage)
 		{
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
-		}
-
-		static std::optional<ShaderBytecode> load(std::string_view name, ShaderStage stage)
-		{
-			return lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, name, stage);
+			return lattice::rhi::loadShader(backend(), name, stage);
 		}
 
 		TextureHandle texture(TextureUsage usage, Format format)
@@ -221,20 +159,14 @@ namespace {
 			return values;
 		}
 
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		TextureHandle depth, target, result;
 		PipelineHandle scene, show;
 		lattice::rhi::ComputePipelineHandle copy;
 		BufferHandle squares;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel = Level::Info;
 	};
 }
 
-TEST_F(D3D12DepthRead, AComputeShaderReadsTheDepthDrawn)
+TEST_P(GpuDepthRead, AComputeShaderReadsTheDepthDrawn)
 {
 	ReadbackHandle readback;
 	frame([&] {
@@ -250,7 +182,7 @@ TEST_F(D3D12DepthRead, AComputeShaderReadsTheDepthDrawn)
 			ASSERT_FLOAT_EQ(depths[y * kSize + x], x < kSize / 2 ? 0.75f : 0.0f) << x << ", " << y;
 }
 
-TEST_F(D3D12DepthRead, APixelShaderReadsItInTheRedChannel)
+TEST_P(GpuDepthRead, APixelShaderReadsItInTheRedChannel)
 {
 	const lattice::rhi::SamplerHandle sampler = device->createSampler({ lattice::rhi::Filter::Nearest, lattice::rhi::Filter::Nearest });
 	ReadbackHandle readback;
@@ -273,7 +205,7 @@ TEST_F(D3D12DepthRead, APixelShaderReadsItInTheRedChannel)
 	EXPECT_EQ(pixels.back(), (Color{ 0, 0, 0, 255 }));
 }
 
-TEST_F(D3D12DepthRead, ADrawGoesOnWithTheSameDepthOnceRead)
+TEST_P(GpuDepthRead, ADrawGoesOnWithTheSameDepthOnceRead)
 {
 	std::array<ReadbackHandle, 2> readbacks;
 	frame([&] {
@@ -292,7 +224,7 @@ TEST_F(D3D12DepthRead, ADrawGoesOnWithTheSameDepthOnceRead)
 	EXPECT_FLOAT_EQ(depths.back(), 0.25f);
 }
 
-TEST_F(D3D12DepthRead, ItKeepsItsStateFromOneFrameToTheNext)
+TEST_P(GpuDepthRead, ItKeepsItsStateFromOneFrameToTheNext)
 {
 	frame([&] {
 		list->clearDepth(depth);
@@ -303,3 +235,5 @@ TEST_F(D3D12DepthRead, ItKeepsItsStateFromOneFrameToTheNext)
 	frame([&] { readback = readDepth(); });
 	EXPECT_FLOAT_EQ(take<float>(readback).front(), 0.75f);
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuDepthRead);

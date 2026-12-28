@@ -13,9 +13,6 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
 #include "Logging/Logger.h"
 #include "Math/Quaternion.h"
 #include "Math/Vector.h"
@@ -33,13 +30,13 @@
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0025, step 3: the Sky component, the background it draws, and the colour it gives to the sun.
 
 namespace {
+	using lattice::tests::DeviceTest;
 	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::math::Quat;
 	using lattice::math::Vec3;
 	using lattice::math::Vec4;
@@ -68,21 +65,6 @@ namespace {
 	constexpr std::uint32_t kSize = 64;
 	constexpr float kPi = std::numbers::pi_v<float>;
 	constexpr Vec4 kBackground(1.0f, 0.0f, 1.0f, 1.0f);	// a colour the sky never has
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		CaptureSink(std::vector<std::string>& errors, std::vector<std::string>& warnings) : _errors(errors), _warnings(warnings) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-			else if (category == Category::Renderer && level == Level::Warn)
-				_warnings.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-		std::vector<std::string>& _warnings;
-	};
 
 	float fromHalf(std::uint16_t half)
 	{
@@ -114,28 +96,16 @@ namespace {
 
 	// A camera 2 metres above the ground, with a field of view of 90 degrees, in an image of 64 x 64 pixels. The light is
 	// multiplied by 1, and the sun gives 1 lux: the sky is the one of AtmosphereImages.
-	class D3D12Sky : public ::testing::Test {
+	class GpuSky : public DeviceTest {
 	protected:
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors, warnings));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			renderer = std::make_unique<Renderer>(*device, lattice::renderer::RendererDesc{ Format::RGBA16Float, Format::D32Float });
 			scene = std::make_unique<Scene>();
 			scene->addSystem(*renderer);
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-
 			Node& cameraNode = scene->createNode("camera");
 			cameraNode.addComponent<Transform>(Vec3(0.0f, 2.0f, 0.0f));
 			camera = &cameraNode.addComponent<Camera>();
@@ -151,28 +121,7 @@ namespace {
 		{
 			scene.reset();	// before the renderer its components use
 			renderer.reset();
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				for (UINT64 i = 0; _messages && i < _messages->GetNumStoredMessages(); ++i) {
-					SIZE_T length = 0;
-					_messages->GetMessage(i, nullptr, &length);
-					std::vector<std::byte> storage(length);
-					auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-					_messages->GetMessage(i, message, &length);
-					if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-						ADD_FAILURE() << message->pDescription;
-				}
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
+			DeviceTest::TearDown();
 		}
 
 		// In degrees; height is above the horizon, and around is from +Z to +X.
@@ -258,10 +207,6 @@ namespace {
 		}
 		[[nodiscard]] Quat rotation() const { return camera->node().transform()->rotation(); }
 
-		std::vector<std::string> errors;
-		std::vector<std::string> warnings;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		std::unique_ptr<Renderer> renderer;
 		std::unique_ptr<Scene> scene;
 		Camera* camera = nullptr;
@@ -271,9 +216,6 @@ namespace {
 		Image screen;
 		Image drawn;
 		Image motion;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel = Level::Info;
 	};
 
 	void expectClose(const Vec3& found, const Vec3& expected, float part, const std::string& where)
@@ -296,7 +238,7 @@ TEST(Sky, HasTheSettingsOfAClearDay)
 }
 
 // Each pixel is the one of the sky view in its direction, found here with another formula.
-TEST_F(D3D12Sky, EachPixelShowsTheSkyInItsDirection)
+TEST_P(GpuSky, EachPixelShowsTheSkyInItsDirection)
 {
 	makeSun(25.0f, 40.0f).setSourceAngle(0.0f);	// no disc
 	const float height = 0.002f;
@@ -346,7 +288,7 @@ TEST_F(D3D12Sky, EachPixelShowsTheSkyInItsDirection)
 	}
 }
 
-TEST_F(D3D12Sky, TheDiscHasThePlaceTheSizeAndTheLightOfTheSun)
+TEST_P(GpuSky, TheDiscHasThePlaceTheSizeAndTheLightOfTheSun)
 {
 	constexpr float kAngle = 12.0f;	// far larger than the real one, to count its pixels
 	Light& sun = makeSun(30.0f, 15.0f);
@@ -382,7 +324,7 @@ TEST_F(D3D12Sky, TheDiscHasThePlaceTheSizeAndTheLightOfTheSun)
 	expectClose(received, left, 0.06f, "the light of the disc");
 }
 
-TEST_F(D3D12Sky, TheRealSunIsAsBrightAsTheImageCanHold)
+TEST_P(GpuSky, TheRealSunIsAsBrightAsTheImageCanHold)
 {
 	makeSun(40.0f, 0.0f, 120'000.0f);
 	look(40.0f, 0.0f);
@@ -396,7 +338,7 @@ TEST_F(D3D12Sky, TheRealSunIsAsBrightAsTheImageCanHold)
 			ASSERT_TRUE(pixel[c] >= 0.0f && pixel[c] <= 1.0f);
 }
 
-TEST_F(D3D12Sky, AnObjectHidesIt)
+TEST_P(GpuSky, AnObjectHidesIt)
 {
 	makeSun(40.0f, 180.0f);
 	makeObject(lattice::renderer::makeCube(), Vec3(0.0f, 2.0f, 2.0f), Vec3(0.0f), Vec3(5.0f, 6.0f, 7.0f));
@@ -419,7 +361,7 @@ TEST_F(D3D12Sky, AnObjectHidesIt)
 	EXPECT_NEAR(objects, 455, 50);	// a face of 1 metre at 1.5 metres: a third of the image on each side
 }
 
-TEST_F(D3D12Sky, TheSunLosesWhatTheAirTakes)
+TEST_P(GpuSky, TheSunLosesWhatTheAirTakes)
 {
 	makeSun(30.0f, 0.0f, 10.0f).setCastsShadows(false);
 	makeObject(lattice::renderer::makePlane(20.0f, 20.0f), Vec3(0.0f), Vec3(1.0f));
@@ -459,7 +401,7 @@ TEST_F(D3D12Sky, TheSunLosesWhatTheAirTakes)
 	EXPECT_LT(drawn.at(kSize / 2, kSize / 2).x, 0.001f);	// what is left of the light of the sky
 }
 
-TEST_F(D3D12Sky, TheOtherDirectionalLightsDoNotChange)
+TEST_P(GpuSky, TheOtherDirectionalLightsDoNotChange)
 {
 	makeSun(-10.0f, 0.0f, 10.0f);	// it is night
 	Node& moon = scene->createNode("moon");
@@ -487,7 +429,7 @@ TEST_F(D3D12Sky, TheOtherDirectionalLightsDoNotChange)
 	EXPECT_LT(drawn.at(kSize / 2, kSize / 2).z, 5.0f * 0.001f);
 }
 
-TEST_F(D3D12Sky, IsBlackWithoutASun)
+TEST_P(GpuSky, IsBlackWithoutASun)
 {
 	look(0.0f, 0.0f);
 	render();
@@ -495,7 +437,7 @@ TEST_F(D3D12Sky, IsBlackWithoutASun)
 		ASSERT_EQ(pixel, Vec3(0.0f));
 }
 
-TEST_F(D3D12Sky, TheFirstOneEnabledIsUsed)
+TEST_P(GpuSky, TheFirstOneEnabledIsUsed)
 {
 	makeSun(40.0f, 0.0f);
 	look(30.0f, 90.0f);
@@ -518,7 +460,7 @@ TEST_F(D3D12Sky, TheFirstOneEnabledIsUsed)
 	EXPECT_EQ(drawn.pixels, hazy.pixels);
 }
 
-TEST_F(D3D12Sky, OnlyTheRotationOfTheCameraMovesIt)
+TEST_P(GpuSky, OnlyTheRotationOfTheCameraMovesIt)
 {
 	makeSun(40.0f, 0.0f);
 	look(10.0f, 20.0f);
@@ -545,7 +487,7 @@ TEST_F(D3D12Sky, OnlyTheRotationOfTheCameraMovesIt)
 }
 
 // Less than a metre changes nothing: the sky is not computed again.
-TEST_F(D3D12Sky, ASmallMoveOfTheCameraDoesNotChangeIt)
+TEST_P(GpuSky, ASmallMoveOfTheCameraDoesNotChangeIt)
 {
 	makeSun(5.0f, 0.0f);
 	render();
@@ -565,7 +507,7 @@ TEST_F(D3D12Sky, ASmallMoveOfTheCameraDoesNotChangeIt)
 }
 
 // In the shade at noon, only the sky gives light: everything there is blue, and a metal reflects it.
-TEST_F(D3D12Sky, LightsTheObjects)
+TEST_P(GpuSky, LightsTheObjects)
 {
 	makeSun(60.0f, 180.0f).setCastsShadows(true);
 	makeObject(lattice::renderer::makePlane(20.0f, 20.0f), Vec3(0.0f), Vec3(1.0f));
@@ -591,7 +533,7 @@ TEST_F(D3D12Sky, LightsTheObjects)
 }
 
 // A mirror that stands in front of the camera shows the sky behind it.
-TEST_F(D3D12Sky, IsSeenInAMirror)
+TEST_P(GpuSky, IsSeenInAMirror)
 {
 	makeSun(30.0f, 60.0f).setCastsShadows(false);
 	const MaterialHandle metal = renderer->createStandardMaterial("Mirror");
@@ -617,7 +559,7 @@ TEST_F(D3D12Sky, IsSeenInAMirror)
 }
 
 // The disc and the horizon are the only edges of the sky: they must not spread when the camera turns.
-TEST_F(D3D12Sky, StaysSharpWhenTheCameraTurns)
+TEST_P(GpuSky, StaysSharpWhenTheCameraTurns)
 {
 	makeSun(12.0f, 0.0f, 0.05f).setSourceAngle(toRadians(14.0f));	// below 1: half a disc in a pixel gives half its light
 	camera->setAntiAliasing(AntiAliasing::Temporal);
@@ -641,7 +583,7 @@ TEST_F(D3D12Sky, StaysSharpWhenTheCameraTurns)
 	EXPECT_LT(sum / static_cast<float>(screen.pixels.size()), 0.0015f);	// 0.0006 here, and 0.0033 if the sky had no motion
 }
 
-TEST_F(D3D12Sky, TheAutomaticExposureCountsIt)
+TEST_P(GpuSky, TheAutomaticExposureCountsIt)
 {
 	makeSun(40.0f, 180.0f, 120'000.0f);
 	look(45.0f, 0.0f);
@@ -659,3 +601,5 @@ TEST_F(D3D12Sky, TheAutomaticExposureCountsIt)
 	render(8);
 	EXPECT_EQ(camera->currentExposure(), before);	// a background of one colour is not a light
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuSky);

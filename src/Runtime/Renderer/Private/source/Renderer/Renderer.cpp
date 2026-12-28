@@ -30,6 +30,7 @@
 #include "Renderer/Camera.h"
 #include "Renderer/DepthPyramid.h"
 #include "Renderer/Exposure.h"
+#include "Renderer/FillBuffer.h"
 #include "Renderer/GeometryBuffers.h"
 #include "Renderer/ImagePyramid.h"
 #include "Renderer/MeshRenderer.h"
@@ -68,12 +69,12 @@ namespace lattice::renderer {
 		/// Of the motion of its pixels: fractions of the image, positive or negative.
 		constexpr rhi::Format kMotionFormat = rhi::Format::RG16Float;
 
-		/// How the pipelines read a Vertex, as VertexInput in Shaders/LatticeSurface.vs.hlsl.
+		/// How the pipelines read a Vertex, as VertexInput in Shaders/SurfaceVertex.hlsli.
 		constexpr std::array<rhi::VertexAttribute, 4> kVertexLayout{ {
-			{ "POSITION", rhi::Format::RGB32Float, offsetof(Vertex, position) },
-			{ "NORMAL",   rhi::Format::RGB32Float, offsetof(Vertex, normal) },
-			{ "TEXCOORD", rhi::Format::RG32Float,  offsetof(Vertex, uv) },
-			{ "TANGENT",  rhi::Format::RGBA32Float, offsetof(Vertex, tangent) },
+			{ .location = 0, .format = rhi::Format::RGB32Float, .offset = offsetof(Vertex, position) },
+			{ .location = 1, .format = rhi::Format::RGB32Float, .offset = offsetof(Vertex, normal) },
+			{ .location = 2, .format = rhi::Format::RG32Float, .offset = offsetof(Vertex, uv) },
+			{ .location = 3, .format = rhi::Format::RGBA32Float, .offset = offsetof(Vertex, tangent) },
 		} };
 
 		/// Whether an object placed by world is seen as in a mirror: a negative scale, on one axis or on three.
@@ -789,7 +790,7 @@ namespace lattice::renderer {
 		constants.hasDepth = hasSky ? 0 : 1;	// 0: every pixel counts
 
 		constexpr Histogram kEmpty{};
-		commandList.updateBuffer(_histogram, 0, kEmpty.data(), sizeof(kEmpty));
+		fillBuffer(commandList, _histogram, kEmpty.data(), sizeof(kEmpty), rhi::ResourceState::ShaderWrite);
 		commandList.setComputePipeline(_histogramPipeline);
 		commandList.setConstants(0, constants);
 		commandList.setTexture(0, _sceneTexture);
@@ -807,6 +808,7 @@ namespace lattice::renderer {
 		const rhi::ReadbackHandle readback = commandList.readBuffer(_histogram, 0, sizeof(Histogram));
 		if (!readback.isNull())
 			_measures.push_back({ readback, &camera, camera._exposureVersion });
+		commandList.barrier(_histogram, rhi::ResourceState::CopySource, rhi::ResourceState::ShaderRead);
 	}
 
 	std::optional<float> Renderer::takeMeasure(const Camera& camera)

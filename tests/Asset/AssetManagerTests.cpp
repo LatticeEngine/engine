@@ -20,7 +20,6 @@
 #include "Asset/Motif.h"
 #include "Asset/MotifFile.h"
 #include "AssetTool/ImageCompression.h"
-#include "D3D12/Device.h"
 #include "Engine/Application.h"
 #include "Logging/Logger.h"
 #include "Image/Image.h"
@@ -35,10 +34,12 @@
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0026, sections 1 and 8: motifs loaded from files, and copied into a scene.
 
 namespace {
+	using lattice::tests::DeviceTest;
 	using lattice::Logger;
 	using lattice::asset::AssetManager;
 	using lattice::asset::Motif;
@@ -46,10 +47,7 @@ namespace {
 	using lattice::asset::MotifInstance;
 	using lattice::asset::MotifMaterial;
 	using lattice::asset::MotifTexture;
-	using lattice::asset::kNoIndex;
 	using lattice::asset::MotifRef;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::math::Quat;
 	using lattice::math::Vec3;
 	using lattice::math::Vec4;
@@ -61,32 +59,16 @@ namespace {
 	using lattice::scene::Scene;
 	using lattice::scene::Transform;
 
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category, std::string_view msg, std::string_view) override
-		{
-			if (level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
-
-	class AssetManagerTest : public ::testing::Test {
+	class GpuAssetManager : public DeviceTest {
 	protected:
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			folder = std::filesystem::path(testing::TempDir()) / "lattice assets" / testing::UnitTest::GetInstance()->current_test_info()->name();
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
+			std::string name = testing::UnitTest::GetInstance()->current_test_info()->name();
+			std::replace(name.begin(), name.end(), '/', ' ');	// "Test/D3D12": one folder, not two
+			folder = std::filesystem::path(testing::TempDir()) / "lattice assets" / name;
 			std::filesystem::create_directories(folder);
 			renderer = std::make_unique<Renderer>(*device);
 			assets = std::make_unique<AssetManager>(*device, *renderer, folder);
@@ -100,15 +82,10 @@ namespace {
 			scene.reset();
 			assets.reset();
 			renderer.reset();
-			Logger& logger = Logger::getInstance();
-			logger.flush();
-			for (const std::string& error : errors)
-				ADD_FAILURE() << error;
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
 			std::error_code ignored;
 			if (!folder.empty())
 				std::filesystem::remove_all(folder, ignored);
+			DeviceTest::TearDown();
 		}
 
 		// A body of two materials, and two wheels that share a mesh, on an axle that shows nothing.
@@ -170,7 +147,6 @@ namespace {
 			constexpr std::uint32_t kSize = 16;
 			scene->update(0.02f);
 			renderer->updateBoxes(*scene);
-			const std::unique_ptr<lattice::rhi::CommandList> list = device->createCommandList();
 			lattice::rhi::TextureDesc desc;
 			desc.usage = lattice::rhi::TextureUsage::RenderTarget;
 			desc.format = lattice::rhi::Format::RGBA8UnormSrgb;
@@ -211,20 +187,16 @@ namespace {
 
 		static Node& wheelOf(Node& car, const char* name) { return *car.findChild("Body")->findChild("Axle")->findChild(name); }
 
-		std::vector<std::string> errors;
 		std::filesystem::path folder;
-		std::unique_ptr<lattice::d3d12::Device> device;
 		std::unique_ptr<Renderer> renderer;
 		std::unique_ptr<AssetManager> assets;
 		std::unique_ptr<Scene> scene;
-	private:
-		Level _previousLevel{ Level::Info };
 	};
 }
 
 // --- instantiate ---
 
-TEST_F(AssetManagerTest, AnInstanceIsTheTreeOfTheMotif)
+TEST_P(GpuAssetManager, AnInstanceIsTheTreeOfTheMotif)
 {
 	const MotifRef motif = assets->loadMotif("Car.motif");
 	ASSERT_NE(motif, nullptr);
@@ -256,7 +228,7 @@ TEST_F(AssetManagerTest, AnInstanceIsTheTreeOfTheMotif)
 	EXPECT_EQ(place, Vec3(12.0f, 0.0f, 2.0f));
 }
 
-TEST_F(AssetManagerTest, InstancesShareTheMeshesAndNothingElse)
+TEST_P(GpuAssetManager, InstancesShareTheMeshesAndNothingElse)
 {
 	const MotifRef motif = assets->loadMotif("Car.motif");
 	ASSERT_NE(motif, nullptr);
@@ -276,7 +248,7 @@ TEST_F(AssetManagerTest, InstancesShareTheMeshesAndNothingElse)
 
 // --- loadMotif ---
 
-TEST_F(AssetManagerTest, TheSamePathGivesTheSameMotif)
+TEST_P(GpuAssetManager, TheSamePathGivesTheSameMotif)
 {
 	const MotifRef motif = assets->loadMotif("Car.motif");
 	ASSERT_NE(motif, nullptr);
@@ -286,7 +258,7 @@ TEST_F(AssetManagerTest, TheSamePathGivesTheSameMotif)
 	EXPECT_EQ(assets->motifCount(), 1u);
 }
 
-TEST_F(AssetManagerTest, AFileThatCannotBeReadGivesNullAndSaysWhy)
+TEST_P(GpuAssetManager, AFileThatCannotBeReadGivesNullAndSaysWhy)
 {
 	EXPECT_EQ(assets->loadMotif("Missing.motif"), nullptr);
 	expectError("Missing.motif");
@@ -306,7 +278,7 @@ TEST_F(AssetManagerTest, AFileThatCannotBeReadGivesNullAndSaysWhy)
 
 // --- Materials ---
 
-TEST_F(AssetManagerTest, EachPartHasItsMaterial)
+TEST_P(GpuAssetManager, EachPartHasItsMaterial)
 {
 	MotifData data = car();
 	data.materials = { { .name = "Glass", .twoSided = true, .masked = true, .alphaCutoff = 0.25f }, { .name = "Paint" } };
@@ -330,7 +302,7 @@ TEST_F(AssetManagerTest, EachPartHasItsMaterial)
 	EXPECT_EQ(motif->instantiate(*scene).findChild("Body")->getComponent<MeshRenderer>()->material(), parts[0]->material());
 }
 
-TEST_F(AssetManagerTest, AMaterialLooksLikeTheOneMadeByHand)
+TEST_P(GpuAssetManager, AMaterialLooksLikeTheOneMadeByHand)
 {
 	Node& camera = scene->createNode("camera");
 	camera.addComponent<Transform>(Vec3(0.0f, 0.0f, -2.0f));
@@ -398,7 +370,7 @@ TEST_F(AssetManagerTest, AMaterialLooksLikeTheOneMadeByHand)
 	}
 }
 
-TEST_F(AssetManagerTest, TheSameImageInTwoMotifsIsOneTexture)
+TEST_P(GpuAssetManager, TheSameImageInTwoMotifsIsOneTexture)
 {
 	const MotifTexture wood = flatTexture({ 200, 100, 50 }, true);
 	const MotifTexture metal = flatTexture({ 255, 90, 200 });
@@ -424,7 +396,7 @@ TEST_F(AssetManagerTest, TheSameImageInTwoMotifsIsOneTexture)
 	EXPECT_EQ(renderer->material(material), nullptr);
 }
 
-TEST_F(AssetManagerTest, AMotifThatFailsLeavesNothing)
+TEST_P(GpuAssetManager, AMotifThatFailsLeavesNothing)
 {
 	const MotifTexture wood = flatTexture({ 200, 100, 50 }, true);
 	write("Table.motif", cube({ .name = "Wood", .baseColorMap = 0 }, { wood }));
@@ -440,7 +412,7 @@ TEST_F(AssetManagerTest, AMotifThatFailsLeavesNothing)
 
 // --- Lifetime ---
 
-TEST_F(AssetManagerTest, AMotifStaysUntilItsLastInstanceIsGone)
+TEST_P(GpuAssetManager, AMotifStaysUntilItsLastInstanceIsGone)
 {
 	MotifRef motif = assets->loadMotif("Car.motif");
 	ASSERT_NE(motif, nullptr);
@@ -468,7 +440,7 @@ TEST_F(AssetManagerTest, AMotifStaysUntilItsLastInstanceIsGone)
 	EXPECT_NE(assets->loadMotif("Car.motif"), nullptr);	// read again
 }
 
-TEST_F(AssetManagerTest, AReferenceIsEnoughToKeepAMotif)
+TEST_P(GpuAssetManager, AReferenceIsEnoughToKeepAMotif)
 {
 	MotifRef motif = assets->loadMotif("Car.motif");
 	ASSERT_NE(motif, nullptr);
@@ -525,7 +497,7 @@ namespace {
 	};
 }
 
-TEST_F(AssetManagerTest, AnApplicationShowsAndReleasesAModel)
+TEST_P(GpuAssetManager, AnApplicationShowsAndReleasesAModel)
 {
 	lattice::engine::ApplicationDesc desc;
 	desc.window.width = 320;
@@ -536,3 +508,5 @@ TEST_F(AssetManagerTest, AnApplicationShowsAndReleasesAModel)
 	EXPECT_EQ(app.draws, 3u);
 	EXPECT_EQ(app.motifsAtTheEnd, 0u);
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuAssetManager);

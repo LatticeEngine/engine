@@ -12,10 +12,6 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
-#include "Logging/Logger.h"
 #include "Math/Vector.h"
 #include "RHI/Buffer.h"
 #include "RHI/CommandList.h"
@@ -26,14 +22,13 @@
 #include "Renderer/Atmosphere.h"
 #include "Renderer/AtmosphereImages.h"
 #include "Renderer/SkyLight.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0025, step 4: what the surfaces read to be lit by the sky. Each image is compared with a sum made here, over the
 // sky read back from the GPU. SurfaceTests.cpp and SkyTests.cpp test what the surfaces do with them.
 
 namespace {
-	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
+	using lattice::tests::DeviceTest;
 	using lattice::math::Vec3;
 	using lattice::math::Vec4;
 	using lattice::renderer::AtmosphereImages;
@@ -46,18 +41,6 @@ namespace {
 	constexpr double kPi = std::numbers::pi;
 	constexpr float kHeight = 0.002f;
 	const Vec3 kAfternoon(0.5f, 0.5f, 0.3f);
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	float fromHalf(std::uint16_t half)
 	{
@@ -73,24 +56,13 @@ namespace {
 		[[nodiscard]] const Color& at(std::uint32_t x, std::uint32_t y) const { return pixels.at(y * width + x); }
 	};
 
-	class D3D12SkyLight : public ::testing::Test {
+	class GpuSkyLight : public DeviceTest {
 	protected:
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			images = AtmosphereImages::create(*device);
 			ASSERT_NE(images, nullptr);
 			light = SkyLight::create(*device);
@@ -101,28 +73,7 @@ namespace {
 		{
 			images.reset();
 			light.reset();
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				for (UINT64 i = 0; _messages && i < _messages->GetNumStoredMessages(); ++i) {
-					SIZE_T length = 0;
-					_messages->GetMessage(i, nullptr, &length);
-					std::vector<std::byte> storage(length);
-					auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-					_messages->GetMessage(i, message, &length);
-					if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-						ADD_FAILURE() << message->pDescription;
-				}
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
+			DeviceTest::TearDown();
 		}
 
 		// The sky of a sun in this direction, and its light. Keeps the sky in view.
@@ -187,7 +138,7 @@ namespace {
 		// The cube in these directions; w is the level.
 		std::vector<Vec4> readCube(const std::vector<Vec4>& directions)
 		{
-			const auto shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, "Directions", lattice::rhi::ShaderStage::Compute);
+			const auto shader = lattice::rhi::loadShader(backend(), "Directions", lattice::rhi::ShaderStage::Compute);
 			lattice::rhi::ComputePipelineDesc pipelineDesc;
 			pipelineDesc.computeShader = shader ? &*shader : nullptr;
 			const lattice::rhi::ComputePipelineHandle pipeline = device->createComputePipeline(pipelineDesc);
@@ -201,6 +152,7 @@ namespace {
 			device->beginFrame();
 			list->begin();
 			list->setComputePipeline(pipeline);
+			list->barrier(found, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 			list->setBuffer(0, asked);
 			list->setTexture(23, light->cube());
 			list->setSampler(0, device->createSampler({}));
@@ -255,16 +207,10 @@ namespace {
 				EXPECT_NEAR(found[c], expected[c], std::max(expected[c] * part, 2e-6)) << where << ", colour " << c;
 		}
 
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		std::unique_ptr<AtmosphereImages> images;
 		std::unique_ptr<SkyLight> light;
 		Vec3 toSun;
 		Image view;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel = Level::Info;
 	};
 
 	// The centre of the pixel a direction falls in, in a cube whose faces have this size: nothing is blended there.
@@ -286,7 +232,7 @@ namespace {
 		Vec3(0.2f, 0.2f, -1.0f), Vec3(0.7f, 0.6f, 0.4f), Vec3(0.3f, -1.0f, 0.1f), Vec3(-0.5f, -0.4f, -0.8f) };
 }
 
-TEST_F(D3D12SkyLight, IsOnlyComputedWhenSomethingChanges)
+TEST_P(GpuSkyLight, IsOnlyComputedWhenSomethingChanges)
 {
 	EXPECT_TRUE(update(kAfternoon));
 	EXPECT_FALSE(update(kAfternoon));
@@ -295,7 +241,7 @@ TEST_F(D3D12SkyLight, IsOnlyComputedWhenSomethingChanges)
 	EXPECT_TRUE(update(Vec3(-0.5f, 0.5f, 0.3f), 2.0f));
 }
 
-TEST_F(D3D12SkyLight, TheFirstLevelIsTheSky)
+TEST_P(GpuSkyLight, TheFirstLevelIsTheSky)
 {
 	update(kAfternoon);
 	std::vector<Vec4> asked;
@@ -306,7 +252,7 @@ TEST_F(D3D12SkyLight, TheFirstLevelIsTheSky)
 		expectNear({ found[i].x, found[i].y, found[i].z }, sky(kDirections[i].normalisedCopy()), 0.02, "direction " + std::to_string(i));
 }
 
-TEST_F(D3D12SkyLight, TheOtherLevelsAreWhatARoughMirrorShows)
+TEST_P(GpuSkyLight, TheOtherLevelsAreWhatARoughMirrorShows)
 {
 	for (const Vec3& sun : { kAfternoon, Vec3(1.0f, 0.03f, 0.2f) }) {
 		update(sun);
@@ -340,7 +286,7 @@ TEST_F(D3D12SkyLight, TheOtherLevelsAreWhatARoughMirrorShows)
 	}
 }
 
-TEST_F(D3D12SkyLight, TheNineColorsGiveTheLightReceived)
+TEST_P(GpuSkyLight, TheNineColorsGiveTheLightReceived)
 {
 	for (const Vec3& sun : { kAfternoon, Vec3(1.0f, 0.03f, 0.2f) }) {
 		update(sun);
@@ -366,7 +312,7 @@ TEST_F(D3D12SkyLight, TheNineColorsGiveTheLightReceived)
 	}
 }
 
-TEST_F(D3D12SkyLight, TheTableIsTheExactReflection)
+TEST_P(GpuSkyLight, TheTableIsTheExactReflection)
 {
 	update(kAfternoon);
 	const Image table = read(light->table());
@@ -404,3 +350,5 @@ TEST_F(D3D12SkyLight, TheTableIsTheExactReflection)
 	for (std::uint32_t x = 0; x < SkyLight::kTableSize; ++x)
 		EXPECT_NEAR(table.at(x, 0)[0] + table.at(x, 0)[1], 1.0, 0.001) << x;
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuSkyLight);

@@ -12,6 +12,7 @@
 #include <wrl/client.h>
 
 #include "D3D12/Pipeline.h"
+#include "RHI/BufferStates.h"
 #include "RHI/CommandList.h"
 #include "RHI/Device.h"
 #include "RHI/ShaderFile.h"
@@ -33,7 +34,8 @@ namespace lattice::d3d12 {
 		void end() override;
 		/// A transition, or a UAV barrier from ShaderWrite to ShaderWrite: the state does not change then.
 		void barrier(rhi::TextureHandle texture, rhi::ResourceState before, rhi::ResourceState after) override;
-		/// The same for a buffer.
+		/// The same for a buffer. D3D12 puts buffers back in COMMON after each submission, which the RHI does not
+		/// know: the first barrier of a list starts from there, whatever before is (ADR-0027, section 1).
 		void barrier(rhi::BufferHandle buffer, rhi::ResourceState before, rhi::ResourceState after) override;
 		void clearRenderTarget(rhi::TextureHandle target, const math::Vec4& color) override;
 		/// Clears to 0, the farthest depth with reversed-Z: the value createTexture announced, which
@@ -78,7 +80,7 @@ namespace lattice::d3d12 {
 		/// buffer.
 		void dispatchIndirect(rhi::BufferHandle arguments, std::uint32_t offset) override;
 		/// Draws only if a pipeline is set, its depthFormat matches the depth target set (or there is
-		/// none on either side), every constant slot its shaders read was set with at least the size
+		/// none on either side), firstVertex is 0 if the pipeline reads no vertex buffer, every constant slot its shaders read was set with at least the size
 		/// they read, and every texture, buffer and sampler slot too; otherwise logs why and draws nothing. No default for firstVertex
 		/// here: the one of rhi::CommandList applies.
 		void draw(std::uint32_t vertexCount, std::uint32_t firstVertex) override;
@@ -98,6 +100,10 @@ namespace lattice::d3d12 {
 		/// The copies recorded since begin(): the device notes when they will be done, in submit().
 		[[nodiscard]] const std::vector<rhi::ReadbackHandle>& readbacks() const noexcept;
 
+		/// What the commands recorded since begin() expect of the storage buffers: the device checks it, in
+		/// submit(). Empty unless rhi::kChecksStates.
+		[[nodiscard]] const rhi::ListBufferStates& bufferStates() const noexcept;
+
 		/// The queue it was created for.
 		[[nodiscard]] rhi::QueueType queue() const noexcept;
 		/// The D3D12 list itself, for the device to submit it.
@@ -108,7 +114,7 @@ namespace lattice::d3d12 {
 		// False, after an error in the log, on the compute queue, which cannot draw. call is the method that
 		// asks.
 		bool isGraphics(const char* call) const;
-		// The same for the states of a barrier.
+		// The same for the states of a barrier (ADR-0027, section 2).
 		bool canUseStates(rhi::ResourceState before, rhi::ResourceState after) const;
 
 		// The checks common to updateBuffer(), readBuffer() and the indirect commands: a storage buffer, and
@@ -150,9 +156,16 @@ namespace lattice::d3d12 {
 		bool bindTables(Stage& stage);
 		// The graphics or the compute function of D3D12.
 		void setRootConstants(const Stage& stage, std::uint32_t slot, D3D12_GPU_VIRTUAL_ADDRESS gpu);
-		// The work of both barrier(), for a resource that exists. The compute queue does not know the pixel
-		// shaders: their state is left out there.
+		// The work of both barrier(), for a resource that exists. Nothing is recorded between two equal
+		// states, but for UNORDERED_ACCESS.
 		void barrier(ID3D12Resource* resource, D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);
+		// Notes that this list uses buffer. True the first time since begin(): D3D12 still has it in COMMON.
+		bool markUsed(rhi::BufferHandle buffer);
+		// Notes that a command needs buffer in one of these states, if it is a storage buffer: the others have
+		// no state. Debug builds only.
+		void checkState(rhi::BufferHandle buffer, rhi::StateSet accepted);
+		// The same for all the buffers the pipeline of stage uses.
+		void checkStates(const Stage& stage);
 		// Sets state on the list, unless it is the one already set.
 		void setState(ID3D12PipelineState* state);
 		void setRootTable(const Stage& stage, std::uint32_t parameter, D3D12_GPU_DESCRIPTOR_HANDLE table);
@@ -193,13 +206,17 @@ namespace lattice::d3d12 {
 		Microsoft::WRL::ComPtr<ID3D12PipelineState> _dispatchState;	// of the current compute pipeline
 		ID3D12PipelineState* _state{nullptr};						// the one set on _list
 		std::uint32_t _indexCount{0};					// indices in the current index buffer; 0: none set
+		rhi::BufferHandle _instanceBuffer;				// null: none set
 		std::uint32_t _instanceCount{0};				// elements in the current instance buffer; 0: none set
 		std::uint32_t _instanceStride{0};				// bytes of one of them
+		bool _pipelineReadsVertices{false};				// Pipeline::readsVertices of the current pipeline
 		std::uint32_t _pipelineInstanceStride{0};		// Pipeline::instanceStride of the current pipeline
 		rhi::Format _targetFormat{ rhi::Format::Unknown };	// of the current render target; Unknown: none set
 		rhi::Format _pipelineTargetFormat{ rhi::Format::Unknown };	// Pipeline::renderTargetFormat of the current pipeline
 		rhi::Format _depthFormat{rhi::Format::Unknown};	// of the current depth target; Unknown: none set
 		rhi::Format _pipelineDepthFormat{ rhi::Format::Unknown };	// Pipeline::depthFormat of the current pipeline
 		std::vector<rhi::ReadbackHandle> _readbacks;	// recorded since begin()
+		std::vector<rhi::BufferHandle> _usedBuffers;	// by a command or a barrier since begin(), each one once: see markUsed()
+		rhi::ListBufferStates _bufferStates;			// Debug builds only: see checkState()
 	};
 }

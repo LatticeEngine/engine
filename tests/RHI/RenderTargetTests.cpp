@@ -12,9 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
 #include "Logging/Logger.h"
 #include "Math/Vector.h"
 #include "RHI/CommandList.h"
@@ -25,6 +22,7 @@
 #include "RHI/Sampler.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0021, step 1: textures the GPU draws into, then reads.
 //
@@ -32,13 +30,12 @@
 //   list.barrier(texture, ResourceState::RenderTarget, ResourceState::ShaderRead)
 //   list.setTexture(0, texture)
 //
-// Also draws without a vertex buffer. The debug layer must stay silent. These tests need a GPU that
-// runs Direct3D 12; on a machine without one (CI), they are skipped, except the first one.
+// Also draws without a vertex buffer. The validation layer must stay silent. The tests of drawing
+// run on each backend.
 
 namespace {
+	using lattice::tests::DeviceTest;
 	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::math::Vec4;
 	using lattice::rhi::Format;
 	using lattice::rhi::PipelineHandle;
@@ -51,18 +48,6 @@ namespace {
 	using lattice::rhi::TextureHandle;
 	using lattice::rhi::TextureLevel;
 	using lattice::rhi::TextureUsage;
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	// The value of a 16-bit float. Enough for these tests: no infinity, no NaN.
 	float fromHalf(std::uint16_t half)
@@ -81,65 +66,8 @@ namespace {
 		return Vec4(fromHalf(half[0]), fromHalf(half[1]), fromHalf(half[2]), fromHalf(half[3]));
 	}
 
-	ShaderBytecode load(std::string_view name, ShaderStage stage)
-	{
-		std::optional<ShaderBytecode> shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, name, stage);
-		return shader ? std::move(*shader) : ShaderBytecode{};
-	}
-
-	class D3D12RenderTarget : public ::testing::Test {
+	class GpuRenderTarget : public DeviceTest {
 	protected:
-		void SetUp() override
-		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-		}
-
-		void TearDown() override
-		{
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
-		}
-
 		static TextureDesc targetDesc(Format format = Format::RGBA16Float, std::uint32_t width = 20, std::uint32_t height = 10)
 		{
 			TextureDesc desc;
@@ -208,13 +136,6 @@ namespace {
 			EXPECT_TRUE(device->createTexture(desc).isNull());
 			expectError(what);
 		}
-
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel{ Level::Info };
 	};
 }
 
@@ -233,21 +154,7 @@ TEST(RHIFormat, BytesPerPixel)
 
 // --- Creation ---
 
-TEST_F(D3D12RenderTarget, HasAViewToDrawAndOneToRead)
-{
-	for (const Format format : { Format::RGBA16Float, Format::RG16Float, Format::RGBA8Unorm, Format::RGBA8UnormSrgb }) {
-		const TextureHandle handle = device->createTexture(targetDesc(format));
-		ASSERT_FALSE(handle.isNull());
-		const lattice::d3d12::Texture* texture = device->texture(handle);
-		ASSERT_NE(texture, nullptr);
-		EXPECT_NE(texture->rtv.ptr, 0u);
-		EXPECT_NE(texture->srv.ptr, 0u);
-		EXPECT_EQ(texture->dsv.ptr, 0u);
-		EXPECT_EQ(texture->format, format);
-	}
-}
-
-TEST_F(D3D12RenderTarget, RefusesAFormatThatCannotBeDrawn)
+TEST_P(GpuRenderTarget, RefusesAFormatThatCannotBeDrawn)
 {
 	expectRefused(targetDesc(Format::D32Float), "format of a render target");
 	expectRefused(targetDesc(Format::Unknown), "format of a render target");
@@ -255,7 +162,7 @@ TEST_F(D3D12RenderTarget, RefusesAFormatThatCannotBeDrawn)
 }
 
 // ADR-0023: how far each pixel moved, negative numbers included.
-TEST_F(D3D12RenderTarget, TwoHalfFloatsAreDrawnAndReadBack)
+TEST_P(GpuRenderTarget, TwoHalfFloatsAreDrawnAndReadBack)
 {
 	const TextureHandle texture = device->createTexture(targetDesc(Format::RG16Float));
 	const PipelineHandle pipeline = fullScreen("Bright", Format::RG16Float);
@@ -279,7 +186,7 @@ TEST_F(D3D12RenderTarget, TwoHalfFloatsAreDrawnAndReadBack)
 	EXPECT_EQ(value(2, 3, 1), -1.0f);
 }
 
-TEST_F(D3D12RenderTarget, RefusesLevels)
+TEST_P(GpuRenderTarget, RefusesLevels)
 {
 	const std::vector<std::byte> pixels(20 * 10 * 8);
 	const TextureLevel level{ pixels.data() };
@@ -288,7 +195,7 @@ TEST_F(D3D12RenderTarget, RefusesLevels)
 	expectRefused(desc, "takes no levels");
 }
 
-TEST_F(D3D12RenderTarget, ASampledTextureCannotBeHdr)
+TEST_P(GpuRenderTarget, ASampledTextureCannotBeHdr)
 {
 	const std::vector<std::byte> pixels(20 * 10 * 8);
 	const TextureLevel level{ pixels.data() };
@@ -298,33 +205,9 @@ TEST_F(D3D12RenderTarget, ASampledTextureCannotBeHdr)
 	expectRefused(desc, "format of a sampled texture");
 }
 
-TEST_F(D3D12RenderTarget, OneMoreThanTheHeapHoldsIsAnError)
-{
-	std::vector<TextureHandle> targets;
-	for (std::uint32_t i = 0; i < lattice::d3d12::Device::kMaxRenderTargets; ++i)
-		targets.push_back(device->createTexture(targetDesc(Format::RGBA8Unorm, 4, 4)));
-	EXPECT_TRUE(std::none_of(targets.begin(), targets.end(), [](TextureHandle t) { return t.isNull(); }));
-	expectRefused(targetDesc(), "all in use");
-
-	// Both views come back once the GPU is done.
-	device->destroy(targets.back());
-	device->waitIdle();
-	EXPECT_FALSE(device->createTexture(targetDesc()).isNull());
-}
-
-TEST_F(D3D12RenderTarget, ManyCreationsInARowNeverRunOutOfViews)
-{
-	for (std::uint32_t i = 0; i < 3 * lattice::d3d12::Device::kMaxRenderTargets; ++i) {
-		const TextureHandle texture = device->createTexture(targetDesc(Format::RGBA8Unorm, 4, 4));
-		ASSERT_FALSE(texture.isNull()) << i;
-		device->destroy(texture);
-		device->waitIdle();
-	}
-}
-
 // --- Drawing and reading ---
 
-TEST_F(D3D12RenderTarget, ClearsToItsColor)
+TEST_P(GpuRenderTarget, ClearsToItsColor)
 {
 	TextureDesc desc = targetDesc();
 	desc.clearColor = Vec4(2.5f, 0.125f, 100.0f, 0.5f);
@@ -339,7 +222,7 @@ TEST_F(D3D12RenderTarget, ClearsToItsColor)
 	EXPECT_EQ(pixelAt(*data, 19, 9), desc.clearColor);
 }
 
-TEST_F(D3D12RenderTarget, KeepsColorsAboveOneAndBelowZero)
+TEST_P(GpuRenderTarget, KeepsColorsAboveOneAndBelowZero)
 {
 	const PipelineHandle bright = fullScreen("Bright", Format::RGBA16Float);
 	const TextureHandle texture = device->createTexture(targetDesc());
@@ -361,7 +244,7 @@ TEST_F(D3D12RenderTarget, KeepsColorsAboveOneAndBelowZero)
 	}
 }
 
-TEST_F(D3D12RenderTarget, IsReadByASecondDraw)
+TEST_P(GpuRenderTarget, IsReadByASecondDraw)
 {
 	const PipelineHandle bright = fullScreen("Bright", Format::RGBA16Float);
 	const PipelineHandle copy = fullScreen("Sampling", Format::RGBA8Unorm);
@@ -394,7 +277,48 @@ TEST_F(D3D12RenderTarget, IsReadByASecondDraw)
 	}
 }
 
-TEST_F(D3D12RenderTarget, CanBeReadBackFromTheShaderState)
+TEST_P(GpuRenderTarget, BlueFirstIsOnlySeenInTheBytes)
+{
+	// ADR-0027, section 4: the back buffer of many Vulkan drivers.
+	const PipelineHandle bright = fullScreen("Bright", Format::BGRA8UnormSrgb);
+	const PipelineHandle copy = fullScreen("Sampling", Format::RGBA16Float);
+	const TextureHandle image = device->createTexture(targetDesc(Format::BGRA8UnormSrgb));
+	const TextureHandle read = device->createTexture(targetDesc());
+	const lattice::rhi::SamplerHandle sampler = device->createSampler({ lattice::rhi::Filter::Nearest, lattice::rhi::Filter::Nearest });
+	ASSERT_FALSE(bright.isNull() || copy.isNull() || image.isNull() || read.isNull());
+
+	beginFrame();
+	target(image);
+	list->setPipeline(bright);
+	list->draw(3);
+	const std::optional<ReadbackData> data = finishAndRead(image);
+	ASSERT_TRUE(data.has_value());
+	EXPECT_EQ(data->format, Format::BGRA8UnormSrgb);
+	ASSERT_EQ(data->pixels.size(), 20u * 10u * 4u);
+	// The last pixel: 0.25 in red, nothing in green, 0.95 in blue, written as sRGB.
+	const std::byte* last = data->pixels.data() + data->pixels.size() - 4;
+	EXPECT_NEAR(std::to_integer<int>(last[0]), 249, 1);	// blue
+	EXPECT_EQ(std::to_integer<int>(last[1]), 0);
+	EXPECT_NEAR(std::to_integer<int>(last[2]), 137, 1);	// red
+	EXPECT_EQ(std::to_integer<int>(last[3]), 255);
+
+	// A shader finds red in r, and linear numbers.
+	beginFrame();
+	list->barrier(image, ResourceState::RenderTarget, ResourceState::ShaderRead);
+	target(read);
+	list->setPipeline(copy);
+	list->setTexture(0, image);
+	list->setSampler(0, sampler);
+	list->draw(3);
+	const std::optional<ReadbackData> linear = finishAndRead(read);
+	ASSERT_TRUE(linear.has_value());
+	const Vec4 pixel = pixelAt(*linear, 19, 9);
+	EXPECT_NEAR(pixel.x, 0.25f, 0.005f);
+	EXPECT_EQ(pixel.y, 0.0f);
+	EXPECT_NEAR(pixel.z, 0.95f, 0.01f);
+}
+
+TEST_P(GpuRenderTarget, CanBeReadBackFromTheShaderState)
 {
 	const TextureHandle texture = device->createTexture(targetDesc());
 	beginFrame();
@@ -403,7 +327,7 @@ TEST_F(D3D12RenderTarget, CanBeReadBackFromTheShaderState)
 	EXPECT_TRUE(finishAndRead(texture, ResourceState::ShaderRead).has_value());
 }
 
-TEST_F(D3D12RenderTarget, DestroyedWhileAFrameUsesIt)
+TEST_P(GpuRenderTarget, DestroyedWhileAFrameUsesIt)
 {
 	for (int frame = 0; frame < 4; ++frame) {
 		const TextureHandle texture = device->createTexture(targetDesc());
@@ -416,7 +340,7 @@ TEST_F(D3D12RenderTarget, DestroyedWhileAFrameUsesIt)
 
 // --- What a draw refuses ---
 
-TEST_F(D3D12RenderTarget, APipelineOfAnotherFormatIsSkipped)
+TEST_P(GpuRenderTarget, APipelineOfAnotherFormatIsSkipped)
 {
 	const PipelineHandle bright = fullScreen("Bright", Format::RGBA16Float);
 	const TextureHandle texture = device->createTexture(targetDesc(Format::RGBA8Unorm));
@@ -431,7 +355,23 @@ TEST_F(D3D12RenderTarget, APipelineOfAnotherFormatIsSkipped)
 	EXPECT_EQ(std::to_integer<int>(data->pixels[0]), 0);
 }
 
-TEST_F(D3D12RenderTarget, ADrawWithoutATargetIsSkipped)
+TEST_P(GpuRenderTarget, ADrawWithoutVerticesStartsFromZero)
+{
+	// ADR-0027, section 4: SV_VertexID would not have the same values on every API.
+	const PipelineHandle bright = fullScreen("Bright", Format::RGBA16Float);
+	const TextureHandle texture = device->createTexture(targetDesc());
+	beginFrame();
+	list->clearRenderTarget(texture, Vec4(0.0f, 0.0f, 0.0f, 1.0f));
+	target(texture);
+	list->setPipeline(bright);
+	list->draw(3, 3);
+	expectError("starts from vertex 3, it must be 0");
+	const std::optional<ReadbackData> data = finishAndRead(texture);
+	ASSERT_TRUE(data.has_value());
+	EXPECT_EQ(pixelAt(*data, 0, 0), Vec4(0.0f, 0.0f, 0.0f, 1.0f));	// nothing was drawn
+}
+
+TEST_P(GpuRenderTarget, ADrawWithoutATargetIsSkipped)
 {
 	const PipelineHandle bright = fullScreen("Bright", Format::RGBA16Float);
 	beginFrame();
@@ -440,3 +380,5 @@ TEST_F(D3D12RenderTarget, ADrawWithoutATargetIsSkipped)
 	endFrame();
 	expectError("no render target");
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuRenderTarget);

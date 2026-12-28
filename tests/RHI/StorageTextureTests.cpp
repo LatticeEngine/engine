@@ -10,11 +10,6 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/DescriptorHeaps.h"
-#include "D3D12/Device.h"
-#include "D3D12/Texture.h"
 #include "Logging/Logger.h"
 #include "RHI/Buffer.h"
 #include "RHI/CommandList.h"
@@ -25,16 +20,15 @@
 #include "RHI/Sampler.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0022, step 3: textures compute shaders write (TextureUsage::Storage), in the ShaderRead state
-// until a barrier. The debug layer must have nothing to say about any of these tests. They need a GPU
-// that runs Direct3D 12; without one (CI), they are skipped.
+// until a barrier. The validation layer must have nothing to say about any of these tests. These tests run
+// on each backend.
 
 namespace {
+	using lattice::tests::DeviceTest;
 	using lattice::Logger;
-	using lattice::d3d12::DescriptorHeaps;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::rhi::Format;
 	using lattice::rhi::ReadbackData;
 	using lattice::rhi::ReadbackHandle;
@@ -48,71 +42,8 @@ namespace {
 
 	constexpr std::array<Format, 4> kFormats{ Format::RGBA8Unorm, Format::RGBA16Float, Format::R32Float, Format::R32Uint };
 
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
-
-	class D3D12StorageTexture : public ::testing::Test {
+	class GpuStorageTexture : public DeviceTest {
 	protected:
-		void SetUp() override
-		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
-		}
-
-		void TearDown() override
-		{
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
-		}
-
 		static TextureDesc describe(Format format, std::uint32_t width, std::uint32_t height, std::uint32_t levelCount = 1)
 		{
 			TextureDesc desc;
@@ -148,7 +79,7 @@ namespace {
 
 		ComputePipelineHandle pipeline(std::string_view name)
 		{
-			const std::optional<ShaderBytecode> shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, name, ShaderStage::Compute);
+			const std::optional<ShaderBytecode> shader = lattice::rhi::loadShader(backend(), name, ShaderStage::Compute);
 			lattice::rhi::ComputePipelineDesc desc;
 			desc.computeShader = shader ? &*shader : nullptr;
 			desc.name = name;
@@ -178,44 +109,12 @@ namespace {
 			std::memcpy(result.data(), data->pixels.data(), result.size() * sizeof(T));
 			return result;
 		}
-
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel = Level::Info;
 	};
 }
 
-TEST_F(D3D12StorageTexture, EveryFormatHasItsViews)
+TEST_P(GpuStorageTexture, EachLevelCanBeReadBack)
 {
-	for (const Format format : kFormats) {
-		SCOPED_TRACE(static_cast<int>(format));
-		const TextureHandle handle = device->createTexture(describe(format, 64, 32));
-		const lattice::d3d12::Texture* texture = device->texture(handle);
-		ASSERT_NE(texture, nullptr);
-		EXPECT_EQ(texture->format, format);
-		EXPECT_NE(texture->srv.ptr, 0u);
-		EXPECT_EQ(texture->uavs.size(), 1u);
-		EXPECT_EQ(texture->rtv.ptr, 0u);
-		EXPECT_EQ(texture->dsv.ptr, 0u);
-	}
-}
-
-TEST_F(D3D12StorageTexture, EachLevelHasItsOwnView)
-{
-	const lattice::d3d12::Texture* texture = device->texture(device->createTexture(describe(Format::R32Float, 64, 32, 7)));
-	ASSERT_NE(texture, nullptr);
-	EXPECT_EQ(texture->resource->GetDesc().MipLevels, 7u);	// 64, 32, 16, 8, 4, 2, 1
-	ASSERT_EQ(texture->uavs.size(), 7u);
-	for (std::size_t i = 1; i < texture->uavs.size(); ++i)
-		EXPECT_NE(texture->uavs[i].ptr, texture->uavs[i - 1].ptr);
-}
-
-TEST_F(D3D12StorageTexture, EachLevelCanBeReadBack)
-{
-	// Their pixels have no defined value: only the sizes are checked, and the debug layer the states.
+	// Their pixels have no defined value: only the sizes are checked, and the validation layer the states.
 	for (const Format format : kFormats) {
 		SCOPED_TRACE(static_cast<int>(format));
 		const TextureHandle texture = device->createTexture(describe(format, 20, 10, 2));
@@ -239,7 +138,7 @@ TEST_F(D3D12StorageTexture, EachLevelCanBeReadBack)
 	}
 }
 
-TEST_F(D3D12StorageTexture, OtherFormatsAreRefused)
+TEST_P(GpuStorageTexture, OtherFormatsAreRefused)
 {
 	for (const Format format : { Format::Unknown, Format::RGBA8UnormSrgb, Format::D32Float, Format::RGB32Float }) {
 		EXPECT_TRUE(device->createTexture(describe(format, 4, 4)).isNull());
@@ -247,7 +146,7 @@ TEST_F(D3D12StorageTexture, OtherFormatsAreRefused)
 	}
 }
 
-TEST_F(D3D12StorageTexture, AWrongNumberOfLevelsIsRefused)
+TEST_P(GpuStorageTexture, AWrongNumberOfLevelsIsRefused)
 {
 	EXPECT_TRUE(device->createTexture(describe(Format::R32Uint, 64, 32, 0)).isNull());
 	expectError("its levelCount is 0, 64x32 pixels take from 1 to 7");
@@ -262,27 +161,6 @@ TEST_F(D3D12StorageTexture, AWrongNumberOfLevelsIsRefused)
 	expectError("takes no levels but a levelCount");
 }
 
-TEST_F(D3D12StorageTexture, ItsViewsComeBack)
-{
-	// 5 views each (4 levels): the heap is full after 1638 of them, and the last one fails halfway.
-	const TextureDesc desc = describe(Format::R32Uint, 8, 8, 4);
-	for (int round = 0; round < 2; ++round) {
-		std::vector<TextureHandle> textures;
-		for (std::uint32_t i = 0; i < DescriptorHeaps::kMaxViews / 5; ++i) {
-			textures.push_back(device->createTexture(desc));
-			ASSERT_FALSE(textures.back().isNull()) << round << ", " << i;
-		}
-		EXPECT_TRUE(device->createTexture(desc).isNull());
-		expectError("views of textures and buffers are all in use");
-		// What the failure took is free again: there is room for one smaller texture.
-		textures.push_back(device->createTexture(describe(Format::R32Uint, 8, 8)));
-		EXPECT_FALSE(textures.back().isNull());
-		for (const TextureHandle texture : textures)
-			device->destroy(texture);
-		device->waitIdle();
-	}
-}
-
 // --- Written by a shader ---
 
 namespace {
@@ -290,7 +168,7 @@ namespace {
 	using Color = std::array<std::uint8_t, 4>;
 }
 
-TEST_F(D3D12StorageTexture, AShaderPaintsAnImage)
+TEST_P(GpuStorageTexture, AShaderPaintsAnImage)
 {
 	const TextureHandle image = device->createTexture(describe(Format::RGBA8Unorm, 20, 10));
 	const ComputePipelineHandle paint = pipeline("Paint");
@@ -310,7 +188,7 @@ TEST_F(D3D12StorageTexture, AShaderPaintsAnImage)
 			ASSERT_EQ(pixels[y * 20u + x], (Color{ x, y, 255, 255 })) << int(x) << ", " << int(y);
 }
 
-TEST_F(D3D12StorageTexture, AColourCanBeAboveOne)
+TEST_P(GpuStorageTexture, AColourCanBeAboveOne)
 {
 	const TextureHandle image = device->createTexture(describe(Format::RGBA16Float, 8, 8));
 	const ComputePipelineHandle paint = pipeline("Paint");
@@ -328,7 +206,7 @@ TEST_F(D3D12StorageTexture, AColourCanBeAboveOne)
 	EXPECT_EQ(pixels[0], (std::array<std::uint16_t, 4>{ 0, 0, 0x4C00, 0x3C00 }));	// 0, 0, 16, 1 in 16 bits
 }
 
-TEST_F(D3D12StorageTexture, EachLevelIsWrittenAlone)
+TEST_P(GpuStorageTexture, EachLevelIsWrittenAlone)
 {
 	const TextureHandle image = device->createTexture(describe(Format::RGBA8Unorm, 8, 8, 3));
 	const ComputePipelineHandle paint = pipeline("Paint");
@@ -353,7 +231,7 @@ TEST_F(D3D12StorageTexture, EachLevelIsWrittenAlone)
 	}
 }
 
-TEST_F(D3D12StorageTexture, AShaderReadsTheFloatsItWrites)
+TEST_P(GpuStorageTexture, AShaderReadsTheFloatsItWrites)
 {
 	const TextureHandle image = device->createTexture(describe(Format::R32Float, 8, 1));
 	const ComputePipelineHandle ramp = pipeline("Ramp");
@@ -375,7 +253,7 @@ TEST_F(D3D12StorageTexture, AShaderReadsTheFloatsItWrites)
 		EXPECT_FLOAT_EQ(pixels[x], 101.0f * (static_cast<float>(x) + 0.5f));
 }
 
-TEST_F(D3D12StorageTexture, ManyThreadsCountInOnePixel)
+TEST_P(GpuStorageTexture, ManyThreadsCountInOnePixel)
 {
 	const TextureHandle source = device->createTexture(describe(Format::R32Uint, 50, 30));
 	const TextureHandle total = device->createTexture(describe(Format::R32Uint, 1, 1));
@@ -402,14 +280,14 @@ TEST_F(D3D12StorageTexture, ManyThreadsCountInOnePixel)
 	EXPECT_EQ(take<std::uint32_t>(readback), (std::vector<std::uint32_t>{ 1000 + 3 * 50 * 30 }));
 }
 
-TEST_F(D3D12StorageTexture, ADrawShowsWhatAShaderPainted)
+TEST_P(GpuStorageTexture, ADrawShowsWhatAShaderPainted)
 {
 	const TextureHandle image = device->createTexture(describe(Format::RGBA8Unorm, 8, 8));
 	TextureDesc targetDesc = describe(Format::RGBA8Unorm, 8, 8);
 	targetDesc.usage = TextureUsage::RenderTarget;
 	const TextureHandle target = device->createTexture(targetDesc);
-	const std::optional<ShaderBytecode> vertex = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, "FullScreen", ShaderStage::Vertex);
-	const std::optional<ShaderBytecode> pixel = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, "Sampling", ShaderStage::Pixel);
+	const std::optional<ShaderBytecode> vertex = lattice::rhi::loadShader(backend(), "FullScreen", ShaderStage::Vertex);
+	const std::optional<ShaderBytecode> pixel = lattice::rhi::loadShader(backend(), "Sampling", ShaderStage::Pixel);
 	ASSERT_TRUE(vertex.has_value() && pixel.has_value());
 	lattice::rhi::PipelineDesc desc;
 	desc.vertexShader = &*vertex;
@@ -443,7 +321,7 @@ TEST_F(D3D12StorageTexture, ADrawShowsWhatAShaderPainted)
 	EXPECT_EQ(pixels[2 * 8 + 5], (Color{ 5, 2, 255, 255 }));
 }
 
-TEST_F(D3D12StorageTexture, ItKeepsItsStateFromOneFrameToTheNext)
+TEST_P(GpuStorageTexture, ItKeepsItsStateFromOneFrameToTheNext)
 {
 	const TextureHandle image = device->createTexture(describe(Format::RGBA8Unorm, 8, 8));
 	const ComputePipelineHandle paint = pipeline("Paint");
@@ -461,7 +339,7 @@ TEST_F(D3D12StorageTexture, ItKeepsItsStateFromOneFrameToTheNext)
 
 // --- Refused bindings ---
 
-TEST_F(D3D12StorageTexture, AWrongTextureIsNotSet)
+TEST_P(GpuStorageTexture, AWrongTextureIsNotSet)
 {
 	const TextureHandle image = device->createTexture(describe(Format::RGBA8Unorm, 8, 8, 2));
 	TextureDesc targetDesc = describe(Format::RGBA8Unorm, 8, 8);
@@ -479,7 +357,7 @@ TEST_F(D3D12StorageTexture, AWrongTextureIsNotSet)
 	});
 }
 
-TEST_F(D3D12StorageTexture, ABufferAndATextureTakeEachOthersPlace)
+TEST_P(GpuStorageTexture, ABufferAndATextureTakeEachOthersPlace)
 {
 	const TextureHandle image = device->createTexture(describe(Format::RGBA8Unorm, 8, 8));
 	lattice::rhi::BufferDesc bufferDesc;
@@ -523,7 +401,7 @@ namespace {
 		}
 	}
 
-	class D3D12CubeTexture : public D3D12StorageTexture {
+	class GpuCubeTexture : public GpuStorageTexture {
 	protected:
 		static TextureDesc describeCube(std::uint32_t size, std::uint32_t levelCount = 1, Format format = Format::RGBA16Float)
 		{
@@ -572,6 +450,7 @@ namespace {
 			const ComputePipelineHandle reading = pipeline("Directions");
 			ReadbackHandle readback;
 			frame([&] {
+				list->barrier(found, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 				list->setComputePipeline(reading);
 				list->setBuffer(0, asked);
 				list->setTexture(23, cube);
@@ -586,19 +465,7 @@ namespace {
 	};
 }
 
-TEST_F(D3D12CubeTexture, HasSixFacesAndAViewPerLevel)
-{
-	for (const Format format : kFormats) {
-		const lattice::d3d12::Texture* texture = device->texture(device->createTexture(describeCube(16, 5, format)));
-		ASSERT_NE(texture, nullptr);
-		EXPECT_TRUE(texture->isCube);
-		EXPECT_EQ(texture->resource->GetDesc().DepthOrArraySize, 6u);
-		EXPECT_EQ(texture->uavs.size(), 5u);
-		EXPECT_NE(texture->srv.ptr, 0u);
-	}
-}
-
-TEST_F(D3D12CubeTexture, EachPixelIsFoundInItsDirection)
+TEST_P(GpuCubeTexture, EachPixelIsFoundInItsDirection)
 {
 	constexpr std::uint32_t kSize = 8;
 	const TextureHandle cube = paintedCube(kSize, 4);
@@ -620,7 +487,7 @@ TEST_F(D3D12CubeTexture, EachPixelIsFoundInItsDirection)
 		ASSERT_EQ(found[i], expected[i]) << i;
 }
 
-TEST_F(D3D12CubeTexture, TheFilterGoesAcrossTheEdges)
+TEST_P(GpuCubeTexture, TheFilterGoesAcrossTheEdges)
 {
 	const TextureHandle cube = paintedCube(4, 1);
 	// The middle of an edge: half of each face. Between +X and +Z, the first column of one and the last of the
@@ -633,7 +500,7 @@ TEST_F(D3D12CubeTexture, TheFilterGoesAcrossTheEdges)
 			EXPECT_NEAR(found[i][c], expected[i][c], 0.05f) << i << ", " << c;
 }
 
-TEST_F(D3D12CubeTexture, OnlySquareStorageTexturesAreCubes)
+TEST_P(GpuCubeTexture, OnlySquareStorageTexturesAreCubes)
 {
 	TextureDesc desc = describeCube(8);
 	desc.height = 4;
@@ -645,7 +512,7 @@ TEST_F(D3D12CubeTexture, OnlySquareStorageTexturesAreCubes)
 	expectError("a cube must be a storage texture");
 }
 
-TEST_F(D3D12CubeTexture, ACubeAndAFlatTextureAreNotMixedUp)
+TEST_P(GpuCubeTexture, ACubeAndAFlatTextureAreNotMixedUp)
 {
 	const TextureHandle cube = device->createTexture(describeCube(4));
 	const TextureHandle flat = device->createTexture(describe(Format::RGBA16Float, 4, 4));
@@ -673,3 +540,6 @@ TEST_F(D3D12CubeTexture, ACubeAndAFlatTextureAreNotMixedUp)
 		expectError("the pipeline reads a cube at t23, and its texture is flat");
 	});
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuStorageTexture);
+LATTICE_TEST_ON_EACH_BACKEND(GpuCubeTexture);

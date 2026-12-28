@@ -12,23 +12,18 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
-#include "Logging/Logger.h"
 #include "Math/Vector.h"
 #include "RHI/CommandList.h"
 #include "RHI/Readback.h"
 #include "Renderer/Atmosphere.h"
 #include "Renderer/AtmosphereImages.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0025, step 2: the atmosphere. The formulas of the CPU and the images of the GPU are compared with the same
 // sums, made here with doubles and many more steps.
 
 namespace {
-	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
+	using lattice::tests::DeviceTest;
 	using lattice::math::Vec3;
 	using lattice::renderer::AtmosphereImages;
 	using lattice::renderer::AtmosphereState;
@@ -160,18 +155,6 @@ namespace {
 
 	// --- The images ---
 
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
-
 	float fromHalf(std::uint16_t half)
 	{
 		const int exponent = (half >> 10) & 0x1F;
@@ -186,24 +169,13 @@ namespace {
 		[[nodiscard]] const Color& at(std::uint32_t x, std::uint32_t y) const { return pixels.at(y * width + x); }
 	};
 
-	class D3D12Atmosphere : public ::testing::Test {
+	class GpuAtmosphere : public DeviceTest {
 	protected:
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			images = AtmosphereImages::create(*device);
 			ASSERT_NE(images, nullptr);
 		}
@@ -211,28 +183,7 @@ namespace {
 		void TearDown() override
 		{
 			images.reset();
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				for (UINT64 i = 0; _messages && i < _messages->GetNumStoredMessages(); ++i) {
-					SIZE_T length = 0;
-					_messages->GetMessage(i, nullptr, &length);
-					std::vector<std::byte> storage(length);
-					auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-					_messages->GetMessage(i, message, &length);
-					if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-						ADD_FAILURE() << message->pDescription;
-				}
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
+			DeviceTest::TearDown();
 		}
 
 		std::uint32_t update(const AtmosphereState& state)
@@ -278,13 +229,7 @@ namespace {
 				EXPECT_NEAR(found[c], expected[c], std::max(expected[c] * part, 2e-6)) << where << ", colour " << c;
 		}
 
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		std::unique_ptr<AtmosphereImages> images;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel = Level::Info;
 	};
 
 	// The direction of a pixel of AtmosphereImages::view(): the angle from the vertical, and around it.
@@ -366,7 +311,7 @@ TEST(Atmosphere, AHeightOutsideTheAirIsBroughtBack)
 
 // --- The images ---
 
-TEST_F(D3D12Atmosphere, OnlyWhatChangesIsComputed)
+TEST_P(GpuAtmosphere, OnlyWhatChangesIsComputed)
 {
 	AtmosphereState state;
 	EXPECT_EQ(update(state), 3u);
@@ -382,7 +327,7 @@ TEST_F(D3D12Atmosphere, OnlyWhatChangesIsComputed)
 	EXPECT_EQ(update(state), 0u);
 }
 
-TEST_F(D3D12Atmosphere, TheTransmittanceIsTheExactOne)
+TEST_P(GpuAtmosphere, TheTransmittanceIsTheExactOne)
 {
 	for (const float haze : { 1.0f, 5.0f }) {
 		update({ .haze = haze });
@@ -405,7 +350,7 @@ TEST_F(D3D12Atmosphere, TheTransmittanceIsTheExactOne)
 	}
 }
 
-TEST_F(D3D12Atmosphere, TheLightScatteredSeveralTimesIsTheExactOne)
+TEST_P(GpuAtmosphere, TheLightScatteredSeveralTimesIsTheExactOne)
 {
 	update({});
 	const Image image = read(images->scattered());
@@ -435,7 +380,7 @@ TEST_F(D3D12Atmosphere, TheLightScatteredSeveralTimesIsTheExactOne)
 	}
 }
 
-TEST_F(D3D12Atmosphere, TheSkyIsTheExactOne)
+TEST_P(GpuAtmosphere, TheSkyIsTheExactOne)
 {
 	struct Case { float sunCosine; float height; };
 	for (const Case& c : { Case{ 0.8f, 0.0f }, Case{ 0.1f, 0.002f }, Case{ -0.05f, 0.002f }, Case{ 0.5f, 10.0f } }) {
@@ -470,7 +415,7 @@ TEST_F(D3D12Atmosphere, TheSkyIsTheExactOne)
 	}
 }
 
-TEST_F(D3D12Atmosphere, TheSkyIsBlueAtNoonAndOrangeInTheEvening)
+TEST_P(GpuAtmosphere, TheSkyIsBlueAtNoonAndOrangeInTheEvening)
 {
 	update({ .sunCosine = 0.9f });
 	const Image noon = read(images->view());
@@ -493,7 +438,7 @@ TEST_F(D3D12Atmosphere, TheSkyIsBlueAtNoonAndOrangeInTheEvening)
 		ASSERT_LT(brightness(pixel), 1e-5);
 }
 
-TEST_F(D3D12Atmosphere, EveryPixelIsANumber)
+TEST_P(GpuAtmosphere, EveryPixelIsANumber)
 {
 	for (const float haze : { 0.0f, 1.0f, 10.0f })
 		for (const float sunCosine : { -1.0f, -0.01f, 0.0f, 0.3f, 1.0f })
@@ -506,3 +451,5 @@ TEST_F(D3D12Atmosphere, EveryPixelIsANumber)
 	for (const Color& pixel : read(images->scattered()).pixels)
 		ASSERT_TRUE(pixel[2] >= 0.0 && pixel[2] < 1.0) << pixel[2];
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuAtmosphere);

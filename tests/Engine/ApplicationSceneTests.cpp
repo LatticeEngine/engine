@@ -9,7 +9,6 @@
 #include <optional>
 #include <thread>
 
-#include "D3D12/Device.h"
 #include "Engine/Application.h"
 #include "Math/Vector.h"
 #include "RHI/CommandList.h"
@@ -22,9 +21,10 @@
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0021, steps 6, 7 and 11: lattice::engine::Application draws the scene by itself. The back buffer is read in
-// onRender, which runs after the scene. Without an adapter that runs Direct3D 12, the tests are skipped.
+// onRender, which runs after the scene. These tests run on each backend.
 
 namespace {
 	using lattice::engine::Application;
@@ -101,18 +101,18 @@ namespace {
 		lattice::rhi::ReadbackHandle _readback;
 	};
 
-	class EngineApplicationRendering : public ::testing::Test {
+	class EngineApplicationRendering : public testing::TestWithParam<lattice::rhi::Backend> {
 	protected:
 		void SetUp() override
 		{
-			static const bool hasGpu = lattice::d3d12::Device::create() != nullptr;
-			if (!hasGpu)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
+			if (!lattice::tests::canRun(GetParam()))
+				GTEST_SKIP() << "this machine cannot run the backend";
 		}
 
 		static ApplicationDesc hidden()
 		{
 			ApplicationDesc desc;
+			desc.backend = GetParam();
 			desc.window.title = "Lattice test";
 			desc.window.width = 320;
 			desc.window.height = 240;
@@ -123,13 +123,13 @@ namespace {
 	};
 }
 
-TEST_F(EngineApplicationRendering, TheRendererIsASystemOfTheScene)
+TEST_P(EngineApplicationRendering, TheRendererIsASystemOfTheScene)
 {
 	SceneApp app(hidden(), 1);
 	EXPECT_EQ(app.scene().system<Renderer>(), &app.renderer());
 }
 
-TEST_F(EngineApplicationRendering, TheSceneIsDrawnWithoutDrawingCode)
+TEST_P(EngineApplicationRendering, TheSceneIsDrawnWithoutDrawingCode)
 {
 	SceneApp app(hidden(), 2);
 	ASSERT_EQ(app.run(), 0);
@@ -139,7 +139,7 @@ TEST_F(EngineApplicationRendering, TheSceneIsDrawnWithoutDrawingCode)
 	EXPECT_FALSE(app.isGreen(2, 2));	// the background
 }
 
-TEST_F(EngineApplicationRendering, WithoutACameraTheBackgroundIsLeft)
+TEST_P(EngineApplicationRendering, WithoutACameraTheBackgroundIsLeft)
 {
 	SceneApp app(hidden(), 2);
 	app.atStartup = [](SceneApp& self) { self.camera->setActive(false); };
@@ -149,7 +149,7 @@ TEST_F(EngineApplicationRendering, WithoutACameraTheBackgroundIsLeft)
 	EXPECT_FALSE(app.isGreen(app.image->width / 2, app.image->height / 2));
 }
 
-TEST_F(EngineApplicationRendering, AMoveInAFixedStepIsNotLost)
+TEST_P(EngineApplicationRendering, AMoveInAFixedStepIsNotLost)
 {
 	// Brings the cube into view in one fixed step, once: by the end of the frame, the scene no longer
 	// lists it among what moved.
@@ -178,7 +178,7 @@ TEST_F(EngineApplicationRendering, AMoveInAFixedStepIsNotLost)
 	EXPECT_TRUE(app.isGreen(app.image->width / 2, app.image->height / 2));
 }
 
-TEST_F(EngineApplicationRendering, AnInterpolatedObjectIsDrawnAtTheTimeOfTheFrame)
+TEST_P(EngineApplicationRendering, AnInterpolatedObjectIsDrawnAtTheTimeOfTheFrame)
 {
 	// Goes from side to side, 0.4 metre per step.
 	class Shake : public lattice::scene::Component {
@@ -224,3 +224,5 @@ TEST_F(EngineApplicationRendering, AnInterpolatedObjectIsDrawnAtTheTimeOfTheFram
 	const double center = sum / count - app.image->width / 2.0;
 	EXPECT_NEAR(center, (left + right) / 2.0, 1.5);
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(EngineApplicationRendering);

@@ -15,6 +15,7 @@
 #include "RHI/Readback.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
+#include "Renderer/FillBuffer.h"
 #include "Renderer/Material.h"
 #include "Renderer/Mesh.h"
 #include "Renderer/ShadowPages.h"
@@ -39,13 +40,13 @@ namespace lattice::renderer {
 	rhi::PipelineHandle createShadowPipeline(rhi::Device& device, const rhi::ShaderBytecode& vertex, const rhi::ShaderBytecode* pixel, std::string_view name)
 	{
 		constexpr std::array<rhi::VertexAttribute, 7> kLayout{ {
-			{ "POSITION", rhi::Format::RGB32Float, offsetof(Vertex, position) },
-			{ "TOX",      rhi::Format::RGBA32Float, offsetof(ShadowInstance, toX), true },
-			{ "TOY",      rhi::Format::RGBA32Float, offsetof(ShadowInstance, toY), true },
-			{ "TOZ",      rhi::Format::RGBA32Float, offsetof(ShadowInstance, toZ), true },
-			{ "TOW",      rhi::Format::RGBA32Float, offsetof(ShadowInstance, toW), true },
-			{ "PLACE",    rhi::Format::R32Uint,    offsetof(ShadowInstance, place), true },
-			{ "TEXCOORD", rhi::Format::RG32Float,  offsetof(Vertex, uv) },	// last: only a pixel shader needs it
+			{ .location = 0, .format = rhi::Format::RGB32Float, .offset = offsetof(Vertex, position) },
+			{ .location = 1, .format = rhi::Format::RGBA32Float, .offset = offsetof(ShadowInstance, toX), .perInstance = true },
+			{ .location = 2, .format = rhi::Format::RGBA32Float, .offset = offsetof(ShadowInstance, toY), .perInstance = true },
+			{ .location = 3, .format = rhi::Format::RGBA32Float, .offset = offsetof(ShadowInstance, toZ), .perInstance = true },
+			{ .location = 4, .format = rhi::Format::RGBA32Float, .offset = offsetof(ShadowInstance, toW), .perInstance = true },
+			{ .location = 5, .format = rhi::Format::R32Uint, .offset = offsetof(ShadowInstance, place), .perInstance = true },
+			{ .location = 6, .format = rhi::Format::RG32Float, .offset = offsetof(Vertex, uv) },	// last: only a pixel shader needs it
 		} };
 		rhi::PipelineDesc desc;
 		desc.vertexShader = &vertex;
@@ -168,9 +169,9 @@ namespace lattice::renderer {
 
 		const std::uint32_t objectCount = static_cast<std::uint32_t>(objects.size());
 		const std::uint32_t countCount = kFirstCount + static_cast<std::uint32_t>(blocks.size());
-		_hasDrawn = objectCount > 0 && reserve(_objects, objectCount, sizeof(ShadowObjectConstants), "Shadow objects")
+		const bool canDraw = objectCount > 0 && reserve(_objects, objectCount, sizeof(ShadowObjectConstants), "Shadow objects")
 			&& reserve(_counts, countCount, sizeof(std::uint32_t), "Shadow counts");
-		if (!_hasDrawn) {
+		if (!canDraw) {
 			_isIncomplete = objectCount > 0;
 			commandList.barrier(_texture, rhi::ResourceState::DepthWrite, rhi::ResourceState::ShaderRead);
 			return;
@@ -190,8 +191,10 @@ namespace lattice::renderer {
 			object.maxDraws = firstDraws[object.block + 1] - object.firstDraw;
 		}
 		_zeros.assign(countCount, 0u);
-		commandList.updateBuffer(_objects.buffer, 0, objects.data(), static_cast<std::uint32_t>(objects.size_bytes()));
-		commandList.updateBuffer(_counts.buffer, 0, _zeros.data(), countCount * static_cast<std::uint32_t>(sizeof(std::uint32_t)));
+		fillBuffer(commandList, _objects.buffer, objects.data(), static_cast<std::uint32_t>(objects.size_bytes()));
+		fillBuffer(commandList, _counts.buffer, _zeros.data(), countCount * static_cast<std::uint32_t>(sizeof(std::uint32_t)), rhi::ResourceState::ShaderWrite);
+		commandList.barrier(_instances, rhi::ResourceState::ShaderRead, rhi::ResourceState::ShaderWrite);
+		commandList.barrier(_arguments, rhi::ResourceState::ShaderRead, rhi::ResourceState::ShaderWrite);
 
 		// 2. The pages each object touches, in each map.
 		ShadowChooseConstants choose;
@@ -245,6 +248,7 @@ namespace lattice::renderer {
 			drawBlock(i);
 		}
 		commandList.barrier(_texture, rhi::ResourceState::DepthWrite, rhi::ResourceState::ShaderRead);
+		commandList.barrier(_arguments, rhi::ResourceState::IndirectArgument, rhi::ResourceState::ShaderRead);
 
 		// 4. Whether there was room for all, which the CPU reads a few frames later.
 		commandList.barrier(_counts.buffer, rhi::ResourceState::IndirectArgument, rhi::ResourceState::CopySource);
@@ -255,17 +259,12 @@ namespace lattice::renderer {
 		const rhi::ReadbackHandle readback = commandList.readBuffer(_counts.buffer, 0, kFirstCount * static_cast<std::uint32_t>(sizeof(std::uint32_t)));
 		if (!readback.isNull())
 			_lost.push_back(readback);
+		commandList.barrier(_counts.buffer, rhi::ResourceState::CopySource, rhi::ResourceState::ShaderRead);
 	}
 
 	void ShadowPool::finish(rhi::CommandList& commandList)
 	{
 		commandList.barrier(_texture, rhi::ResourceState::ShaderRead, rhi::ResourceState::DepthWrite);
-		if (!_hasDrawn)
-			return;
-		commandList.barrier(_objects.buffer, rhi::ResourceState::ShaderRead, rhi::ResourceState::Common);
-		commandList.barrier(_instances, rhi::ResourceState::ShaderRead, rhi::ResourceState::Common);
-		commandList.barrier(_arguments, rhi::ResourceState::IndirectArgument, rhi::ResourceState::Common);
-		commandList.barrier(_counts.buffer, rhi::ResourceState::CopySource, rhi::ResourceState::Common);
 	}
 
 	bool ShadowPool::hasLostPages()

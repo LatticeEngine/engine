@@ -18,7 +18,7 @@
 #include "RHI/Shader.h"
 
 // ADR-0016, step 5: the pipelines of the D3D12 backend. They are built from tests/Shaders/
-// Test.vs.hlsl (one float3 POSITION input) and Test.ps.hlsl, compiled next to lattice_tests.exe.
+// Test.vs.hlsl (one float3 ATTRIBUTE0 input) and Test.ps.hlsl, compiled next to lattice_tests.exe.
 // These tests need a GPU that runs Direct3D 12; on a machine without one (CI), they are skipped.
 
 namespace {
@@ -45,9 +45,9 @@ namespace {
 		std::vector<std::string>& _errors;
 	};
 
-	// The layout Test.vs.hlsl reads: one float3 POSITION.
+	// The layout Test.vs.hlsl reads: one float3 ATTRIBUTE0.
 	const std::array<VertexAttribute, 1> kPositionOnly{ {
-		{ "POSITION", Format::RGB32Float, 0 },
+		{ 0, Format::RGB32Float, 0 },
 	} };
 
 	// A D3D12 device, the two test shaders, and the Renderer errors of the test.
@@ -164,13 +164,38 @@ TEST_F(D3D12Pipeline, AnUnknownRenderTargetFormatIsAnError)
 
 TEST_F(D3D12Pipeline, ALayoutMissingAShaderInputIsAnError)
 {
-	// Test.vs.hlsl reads POSITION: an empty layout gives it nothing to read. The driver refuses
+	// Test.vs.hlsl reads ATTRIBUTE0: an empty layout gives it nothing to read. The driver refuses
 	// the pipeline state.
 	PipelineDesc desc = validDesc();
 	desc.vertexAttributes = {};
 	EXPECT_TRUE(device->createPipeline(desc).isNull());
 	ASSERT_EQ(errors.size(), 1u);
 	EXPECT_NE(errors[0].find("pipeline state"), std::string::npos);
+}
+
+TEST_F(D3D12Pipeline, AWrongLocationIsAnError)
+{
+	PipelineDesc desc = validDesc();
+	const std::array<VertexAttribute, 2> twice{ { { 0, Format::RGB32Float, 0 }, { 0, Format::RG32Float, 12 } } };
+	desc.vertexAttributes = twice;
+	EXPECT_TRUE(device->createPipeline(desc).isNull());
+	const std::array<VertexAttribute, 2> tooHigh{ { { 0, Format::RGB32Float, 0 }, { 16, Format::RG32Float, 12 } } };
+	desc.vertexAttributes = tooHigh;
+	EXPECT_TRUE(device->createPipeline(desc).isNull());
+	ASSERT_EQ(errors.size(), 2u);
+	EXPECT_NE(errors[0].find("two vertex attributes have location 0"), std::string::npos) << errors[0];
+	EXPECT_NE(errors[1].find("location 16, the last one is 15"), std::string::npos) << errors[1];
+}
+
+TEST_F(D3D12Pipeline, TheOrderOfTheAttributesDoesNotMatter)
+{
+	// They are found by their location. An attribute the shader does not read is allowed.
+	PipelineDesc desc = validDesc();
+	const std::array<VertexAttribute, 2> layout{ { { 1, Format::RG32Float, 12 }, { 0, Format::RGB32Float, 0 } } };
+	desc.vertexAttributes = layout;
+	desc.vertexStride = 20;
+	EXPECT_FALSE(device->createPipeline(desc).isNull());
+	EXPECT_TRUE(errors.empty());
 }
 
 TEST_F(D3D12Pipeline, TwoPipelinesHaveTwoHandles)

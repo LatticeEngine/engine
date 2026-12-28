@@ -150,9 +150,10 @@ namespace lattice::rhi {
 		/// lists submitted before it on this queue. Nothing orders it with the ones of the other queue, but
 		/// after (ADR-0022, section 7).
 		///
-		/// A texture goes from one queue to the other in the Common state: the first list puts it there
-		/// at its end, the second takes it from there. It can also stay in ShaderRead, without any
-		/// barrier in the compute list, if both only read it. A buffer needs no such barrier.
+		/// A texture or a storage buffer goes from one queue to the other in a state both know: ComputeRead,
+		/// ShaderWrite, IndirectArgument, CopySource or CopyDest. The graphics list makes the barriers to and
+		/// from the other states. Both queues can also read it in ShaderRead, without any barrier (ADR-0027,
+		/// section 2).
 		/// @param after The lists that must be done before this one starts. The GPU waits, not the CPU.
 		/// @return Where the list ends. It can be ignored.
 		virtual SyncPoint submit(CommandList& list, std::initializer_list<SyncPoint> after) = 0;

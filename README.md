@@ -23,6 +23,7 @@ Early bring-up. 🚧
 ## Building
 
 Requires CMake ≥ 3.20 and a C++20 compiler (tested with MSVC / Visual Studio 2022).
+The [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) is optional: without it, the shaders are not compiled for Vulkan.
 
 ```bash
 cmake -S . -B build
@@ -34,6 +35,7 @@ ctest --test-dir build -C Debug --output-on-failure
 |---|---|---|
 | `LATTICE_BUILD_TESTS` | `ON` | Builds the unit tests (fetches [GoogleTest](https://github.com/google/googletest) at configure time) |
 | `LATTICE_WARNINGS_AS_ERRORS` | `OFF` | Treats compiler warnings as errors |
+| `LATTICE_REQUIRE_VULKAN` | `OFF` | Stops if the Vulkan SDK is not found, instead of leaving Vulkan out |
 | `LATTICE_BUILD_DOCUMENTATION` | `OFF` | Adds the `lattice_docs` target (requires [Doxygen](https://www.doxygen.nl) and [Graphviz](https://graphviz.org)) |
 
 Targets: `lattice_core` (engine library), `lattice_app` (sandbox), `lattice_tests`, `lattice_docs`.

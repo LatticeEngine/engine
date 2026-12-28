@@ -31,7 +31,7 @@
 // ADR-0022, step 5: the two queues of the GPU, how to know where it is in their work, and how one waits
 // for the other. To be sure of what waits, some tests stop a queue until the CPU lets it go. The debug
 // layer must have nothing to say about any of them. They need a GPU that runs Direct3D 12; without one
-// (CI), they are skipped.
+// (CI), they are skipped. What needs no stopped queue is tested on each backend, in tests/RHI.
 
 namespace {
 	using lattice::Logger;
@@ -190,6 +190,19 @@ namespace {
 			return device->createBuffer(desc);
 		}
 
+		// Puts buffer in state with a list of the graphics queue, and waits: the compute one cannot take a
+		// buffer out of ShaderRead (ADR-0027, section 2).
+		void prepare(BufferHandle buffer, ResourceState state)
+		{
+			device->beginFrame();
+			draws->begin();
+			draws->barrier(buffer, ResourceState::ShaderRead, state);
+			draws->end();
+			device->submit(*draws);
+			device->endFrame();
+			device->waitIdle();
+		}
+
 		// Records result = result * factor + input in list.
 		void accumulate(CommandList& list, BufferHandle input, BufferHandle result, std::uint32_t factor, std::uint32_t count = 1)
 		{
@@ -269,133 +282,6 @@ TEST_F(D3D12Queue, AListDoesNotEndTheFrame)
 	EXPECT_EQ(queue.completedFrame(), 2u);
 }
 
-TEST_F(D3D12Queue, SubmitSaysWhereTheListEnds)
-{
-	// Each queue counts its own lists.
-	for (std::uint64_t frame = 1; frame <= 4; ++frame) {
-		device->beginFrame();
-		draws->begin();
-		draws->end();
-		computes->begin();
-		computes->end();
-		const SyncPoint drawn = device->submit(*draws);
-		const SyncPoint computed = device->submit(*computes);
-		device->endFrame();
-		EXPECT_EQ(drawn.queue, QueueType::Graphics);
-		EXPECT_EQ(drawn.value, frame);
-		EXPECT_EQ(computed.queue, QueueType::Compute);
-		EXPECT_EQ(computed.value, frame);
-	}
-}
-
-TEST_F(D3D12Queue, ADefaultPointIsNothingToWaitFor)
-{
-	EXPECT_EQ(SyncPoint{}.value, 0u);
-}
-
-// --- The compute queue ---
-
-TEST_F(D3D12Queue, AComputeListComputes)
-{
-	// The buffers are filled by the graphics queue: the compute one waits for that by itself.
-	const BufferHandle input = buffer(Numbers(1000, 7));
-	const BufferHandle result = buffer(Numbers(1000, 10));
-	device->beginFrame();
-	computes->begin();
-	accumulate(*computes, input, result, 2, 1000);
-	computes->barrier(result, ResourceState::ShaderWrite, ResourceState::CopySource);
-	const ReadbackHandle readback = computes->readBuffer(result, 0, 4000);
-	computes->end();
-	device->submit(*computes);
-	device->endFrame();
-	EXPECT_EQ(take(readback), Numbers(1000, 27));
-}
-
-TEST_F(D3D12Queue, AComputeListCopiesAndReadsArguments)
-{
-	const BufferHandle input = buffer(Numbers(128, 0));
-	const BufferHandle result = buffer(Numbers(128, 0));
-	const BufferHandle arguments = buffer({ 0, 0, 0 });
-	device->beginFrame();
-	computes->begin();
-	const Numbers ones(128, 1);
-	const DispatchArguments groups{ 1 };
-	computes->updateBuffer(input, 0, ones.data(), 512);
-	computes->updateBuffer(arguments, 0, &groups, sizeof(groups));
-	accumulate(*computes, input, result, 1, 128);	// all
-	computes->barrier(result, ResourceState::ShaderWrite, ResourceState::ShaderWrite);
-	computes->dispatchIndirect(arguments);			// the first 64
-	// Read, then written again.
-	computes->barrier(result, ResourceState::ShaderWrite, ResourceState::ShaderRead);
-	computes->barrier(input, ResourceState::ShaderRead, ResourceState::ShaderWrite);
-	accumulate(*computes, result, input, 1, 128);
-	computes->barrier(input, ResourceState::ShaderWrite, ResourceState::CopySource);
-	const ReadbackHandle readback = computes->readBuffer(input, 0, 512);
-	computes->end();
-	device->submit(*computes);
-	device->endFrame();
-
-	Numbers expected(128, 2);
-	std::fill_n(expected.begin(), 64, 3u);
-	EXPECT_EQ(take(readback), expected);
-}
-
-TEST_F(D3D12Queue, AComputeListCannotDraw)
-{
-	const BufferHandle numbers = buffer({ 1 });
-	TextureDesc desc;
-	desc.usage = TextureUsage::RenderTarget;
-	desc.format = Format::RGBA8Unorm;
-	desc.width = desc.height = 4;
-	const TextureHandle target = device->createTexture(desc);
-	const std::array<std::byte, 4> pixel{};
-	const std::array<lattice::rhi::TextureLevel, 1> levels{ { { pixel.data(), 4 } } };
-	desc.usage = TextureUsage::Sampled;
-	desc.width = desc.height = 1;
-	desc.levels = levels;
-	const TextureHandle sampled = device->createTexture(desc);
-	ASSERT_FALSE(sampled.isNull());
-
-	device->beginFrame();
-	computes->begin();
-	const auto refused = [&](std::string_view call) { expectError(std::string(call) + " ignored: a command list of the compute queue cannot draw"); };
-	computes->clearRenderTarget(target, { 0, 0, 0, 1 });
-	refused("clearRenderTarget");
-	computes->clearDepth({});
-	refused("clearDepth");
-	computes->setRenderTarget(target);
-	refused("setRenderTarget");
-	computes->setViewport({ 0, 0, 4, 4 });
-	refused("setViewport");
-	computes->setScissor({ 0, 0, 4, 4 });
-	refused("setScissor");
-	computes->setPipeline({});
-	refused("setPipeline");
-	computes->setVertexBuffer(numbers);
-	refused("setVertexBuffer");
-	computes->setIndexBuffer(numbers);
-	refused("setIndexBuffer");
-	computes->setInstanceBuffer(numbers);
-	refused("setInstanceBuffer");
-	computes->draw(3);
-	refused("draw");
-	computes->drawIndexed(3);
-	refused("drawIndexed");
-	computes->drawIndexedIndirect(numbers, 0, 1);
-	refused("drawIndexedIndirect");
-	computes->barrier(target, ResourceState::RenderTarget, ResourceState::Common);
-	expectError("cannot use the RenderTarget, DepthWrite and Present states");
-	computes->barrier(target, ResourceState::Common, ResourceState::Present);
-	expectError("cannot use the RenderTarget, DepthWrite and Present states");
-	computes->barrier(numbers, ResourceState::DepthWrite, ResourceState::Common);
-	expectError("cannot use the RenderTarget, DepthWrite and Present states");
-	EXPECT_TRUE(computes->readTexture(sampled).isNull());
-	expectError("Read of a sampled texture in a command list of the compute queue");
-	computes->end();
-	device->submit(*computes);
-	device->endFrame();
-}
-
 // --- One waits for the other ---
 
 TEST_F(D3D12Queue, TheTwoQueuesDoNotWaitByThemselves)
@@ -443,9 +329,11 @@ TEST_F(D3D12Queue, AListWaitsForTheOnesItIsGiven)
 TEST_F(D3D12Queue, AComputeListWaitsForTheNewResources)
 {
 	// Their copies are on the graphics queue, which is stopped: the compute one must stop too.
+	const BufferHandle result = buffer({ 1 });
+	prepare(result, ResourceState::ShaderWrite);
+	const std::uint64_t frame = device->queue(QueueType::Compute).completedFrame() + 1;
 	hold(QueueType::Graphics);
 	const BufferHandle input = buffer({ 4 });
-	const BufferHandle result = buffer({ 1 });
 	device->beginFrame();
 	computes->begin();
 	accumulate(*computes, input, result, 1);
@@ -454,7 +342,7 @@ TEST_F(D3D12Queue, AComputeListWaitsForTheNewResources)
 	computes->end();
 	device->submit(*computes);
 	device->endFrame();
-	EXPECT_FALSE(finishes(QueueType::Compute, 1, std::chrono::milliseconds(100)));
+	EXPECT_FALSE(finishes(QueueType::Compute, frame, std::chrono::milliseconds(100)));
 	release();
 	EXPECT_EQ(take(readback), (Numbers{ 5 }));
 }
@@ -483,82 +371,13 @@ TEST_F(D3D12Queue, AListOfTheSameQueueIsNotWaitedFor)
 	EXPECT_TRUE(finishes(QueueType::Compute, 1, std::chrono::seconds(5)));
 }
 
-TEST_F(D3D12Queue, AResultGoesFromOneToTheOtherManyTimes)
-{
-	// Each step needs the one before: value = value * 3 + 1, on one queue then the other, with enough
-	// numbers for a missing wait to show.
-	constexpr std::uint32_t kCount = 65536;
-	const BufferHandle one = buffer(Numbers(kCount, 1));
-	const BufferHandle value = buffer(Numbers(kCount, 0));
-	SyncPoint drawn;
-	std::uint32_t expected = 0;
-	for (int i = 0; i < 100; ++i) {
-		device->beginFrame();
-		computes->begin();
-		accumulate(*computes, one, value, 3, kCount);
-		computes->end();
-		draws->begin();
-		accumulate(*draws, one, value, 3, kCount);
-		draws->end();
-		const SyncPoint computed = device->submit(*computes, { drawn });	// of the previous frame
-		drawn = device->submit(*draws, { computed });
-		device->endFrame();
-		expected = (expected * 3 + 1) * 3 + 1;
-	}
-	device->beginFrame();
-	draws->begin();
-	draws->barrier(value, ResourceState::Common, ResourceState::CopySource);
-	const ReadbackHandle readback = draws->readBuffer(value, 0, kCount * 4);
-	draws->end();
-	device->submit(*draws);
-	device->endFrame();
-	EXPECT_EQ(take(readback), Numbers(kCount, expected));
-}
-
-TEST_F(D3D12Queue, ATextureGoesThroughCommon)
-{
-	const ComputePipelineHandle paint = createPipeline("Paint");
-	TextureDesc desc;
-	desc.usage = TextureUsage::Storage;
-	desc.format = Format::RGBA8Unorm;
-	desc.width = desc.height = 8;
-	const TextureHandle image = device->createTexture(desc);
-	const std::unique_ptr<CommandList> last = device->createCommandList();
-
-	device->beginFrame();
-	draws->begin();
-	draws->barrier(image, ResourceState::ShaderRead, ResourceState::Common);
-	draws->end();
-	computes->begin();
-	computes->barrier(image, ResourceState::Common, ResourceState::ShaderWrite);
-	computes->setComputePipeline(paint);
-	computes->setConstants(0, std::array<float, 4>{ 1.0f });
-	computes->setStorageTexture(1, image);
-	computes->dispatch(1);
-	computes->barrier(image, ResourceState::ShaderWrite, ResourceState::Common);
-	computes->end();
-	last->begin();
-	last->barrier(image, ResourceState::Common, ResourceState::CopySource);
-	const ReadbackHandle readback = last->readTexture(image);
-	last->barrier(image, ResourceState::CopySource, ResourceState::ShaderRead);
-	last->end();
-	const SyncPoint computed = device->submit(*computes, { device->submit(*draws) });
-	device->submit(*last, { computed });
-	device->endFrame();
-
-	const Numbers pixels = take(readback);
-	ASSERT_EQ(pixels.size(), 64u);
-	EXPECT_EQ(pixels[0], 0xFFFF0000u);
-	EXPECT_EQ(pixels[63], 0xFFFF0707u);	// the last column and row
-}
-
 // --- What the compute queue still uses ---
 
 TEST_F(D3D12Queue, ADestroyedBufferOutlivesBothQueues)
 {
 	const BufferHandle input = buffer({ 5 });
 	const BufferHandle result = buffer({ 1 });
-	device->waitIdle();	// the copies are done
+	prepare(result, ResourceState::ShaderWrite);	// it waits: the copies are done
 	const std::uint64_t frame = device->queue(QueueType::Graphics).completedFrame() + 1;
 
 	hold(QueueType::Compute);

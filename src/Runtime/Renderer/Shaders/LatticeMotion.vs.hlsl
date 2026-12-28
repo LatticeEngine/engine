@@ -10,7 +10,7 @@ struct Output
 };
 
 // The other fields of a renderer::Vertex are not read.
-Output main(float3 position : POSITION)
+Output main(float3 position : ATTRIBUTE0)
 {
     Output output;
     float4 worldPosition;

@@ -14,10 +14,6 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
-#include "Logging/Logger.h"
 #include "Math/Vector.h"
 #include "RHI/Buffer.h"
 #include "RHI/CommandList.h"
@@ -35,13 +31,12 @@
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0025, step 5: the depth and the previous image, smaller and smaller. Each level is compared with one computed here.
 
 namespace {
-	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
+	using lattice::tests::DeviceTest;
 	using lattice::math::Vec3;
 	using lattice::math::Vec4;
 	using lattice::renderer::AntiAliasing;
@@ -57,18 +52,6 @@ namespace {
 	using lattice::scene::Node;
 	using lattice::scene::Scene;
 	using lattice::scene::Transform;
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	float fromHalf(std::uint16_t half)
 	{
@@ -98,52 +81,13 @@ namespace {
 	// Even, odd at one level or another, thin, and the smallest.
 	constexpr std::array<Size, 7> kSizes{ { { 64, 32 }, { 37, 23 }, { 11, 29 }, { 1, 9 }, { 13, 1 }, { 3, 2 }, { 1, 1 } } };
 
-	class D3D12Pyramid : public ::testing::Test {
+	class GpuPyramid : public DeviceTest {
 	protected:
-		void SetUp() override
-		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
-		}
-
 		void TearDown() override
 		{
 			scene.reset();	// before the renderer its components use
 			renderer.reset();
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				for (UINT64 i = 0; _messages && i < _messages->GetNumStoredMessages(); ++i) {
-					SIZE_T length = 0;
-					_messages->GetMessage(i, nullptr, &length);
-					std::vector<std::byte> storage(length);
-					auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-					_messages->GetMessage(i, message, &length);
-					if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-						ADD_FAILURE() << message->pDescription;
-				}
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
+			DeviceTest::TearDown();
 		}
 
 		void submit()
@@ -183,7 +127,7 @@ namespace {
 			bufferDesc.stride = sizeof(Vec4);
 			bufferDesc.initialData = pixels.data();
 			const lattice::rhi::BufferHandle buffer = device->createBuffer(bufferDesc);
-			const auto shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, "Pixels", lattice::rhi::ShaderStage::Compute);
+			const auto shader = lattice::rhi::loadShader(backend(), "Pixels", lattice::rhi::ShaderStage::Compute);
 			lattice::rhi::ComputePipelineDesc pipelineDesc;
 			pipelineDesc.computeShader = shader ? &*shader : nullptr;
 			const lattice::rhi::ComputePipelineHandle pipeline = device->createComputePipeline(pipelineDesc);
@@ -296,7 +240,7 @@ namespace {
 			desc.width = size.width;
 			desc.height = size.height;
 			const TextureHandle copy = device->createTexture(desc);
-			const auto shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, "CopyDepth", lattice::rhi::ShaderStage::Compute);
+			const auto shader = lattice::rhi::loadShader(backend(), "CopyDepth", lattice::rhi::ShaderStage::Compute);
 			lattice::rhi::ComputePipelineDesc pipelineDesc;
 			pipelineDesc.computeShader = shader ? &*shader : nullptr;
 			const lattice::rhi::ComputePipelineHandle pipeline = device->createComputePipeline(pipelineDesc);
@@ -315,21 +259,15 @@ namespace {
 			device->destroy(pipeline);
 		}
 
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		std::unique_ptr<Renderer> renderer;
 		std::unique_ptr<Scene> scene;
 		Camera* camera = nullptr;
 		Node* lamp = nullptr;
 		Image windowDepth;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel = Level::Info;
 	};
 }
 
-TEST_F(D3D12Pyramid, EachDepthIsTheClosestOfThePixelsItCovers)
+TEST_P(GpuPyramid, EachDepthIsTheClosestOfThePixelsItCovers)
 {
 	const std::unique_ptr<DepthPyramid> pyramid = DepthPyramid::create(*device);
 	ASSERT_NE(pyramid, nullptr);
@@ -361,7 +299,7 @@ TEST_F(D3D12Pyramid, EachDepthIsTheClosestOfThePixelsItCovers)
 	}
 }
 
-TEST_F(D3D12Pyramid, EachImageIsTheOneBeforeBlurredAtHalfItsSize)
+TEST_P(GpuPyramid, EachImageIsTheOneBeforeBlurredAtHalfItsSize)
 {
 	const std::unique_ptr<ImagePyramid> pyramid = ImagePyramid::create(*device);
 	ASSERT_NE(pyramid, nullptr);
@@ -414,7 +352,7 @@ TEST_F(D3D12Pyramid, EachImageIsTheOneBeforeBlurredAtHalfItsSize)
 }
 
 // It would stay in the reflections for ever, and spread.
-TEST_F(D3D12Pyramid, WhatIsNotANumberIsRemoved)
+TEST_P(GpuPyramid, WhatIsNotANumberIsRemoved)
 {
 	const std::unique_ptr<ImagePyramid> pyramid = ImagePyramid::create(*device);
 	ASSERT_NE(pyramid, nullptr);
@@ -437,7 +375,7 @@ TEST_F(D3D12Pyramid, WhatIsNotANumberIsRemoved)
 	destroy(source);
 }
 
-TEST_F(D3D12Pyramid, TheRendererFillsBoth)
+TEST_P(GpuPyramid, TheRendererFillsBoth)
 {
 	makeScene();
 	render({ 63, 41 });
@@ -472,7 +410,7 @@ TEST_F(D3D12Pyramid, TheRendererFillsBoth)
 }
 
 // The motion says where a point was in the previous image: this is where its colour is.
-TEST_F(D3D12Pyramid, TheMotionFindsAPointInThePreviousImage)
+TEST_P(GpuPyramid, TheMotionFindsAPointInThePreviousImage)
 {
 	makeScene();
 	const Size size{ 64, 64 };
@@ -502,3 +440,5 @@ TEST_F(D3D12Pyramid, TheMotionFindsAPointInThePreviousImage)
 		}
 	EXPECT_GT(uncovered, 10u);	// without the motion, the background would be found
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuPyramid);

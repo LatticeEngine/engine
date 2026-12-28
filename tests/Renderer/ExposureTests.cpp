@@ -12,10 +12,6 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
-#include "Logging/Logger.h"
 #include "Math/MathsGeneral.h"
 #include "Math/Quaternion.h"
 #include "Math/Vector.h"
@@ -34,14 +30,13 @@
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
+#include "Support/DeviceTest.h"
 
-// ADR-0022, step 6: the automatic exposure. The calculation runs everywhere; the tests that draw need a GPU
-// that runs Direct3D 12, and are skipped without one (CI).
+// ADR-0022, step 6: the automatic exposure. The calculation runs everywhere; those that draw run on each
+// backend.
 
 namespace {
-	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
+	using lattice::tests::DeviceTest;
 	using lattice::math::Quat;
 	using lattice::math::Vec3;
 	using lattice::math::Vec4;
@@ -162,20 +157,10 @@ TEST(Exposure, WithoutAMeasureTheManualOneIsUsedInsideTheLimits)
 // --- With a GPU ---
 
 namespace {
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Warn)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
-
-	class D3D12Exposure : public ::testing::Test {
+	class GpuExposure : public DeviceTest {
 	protected:
+		GpuExposure() { warningsAreErrors = true; }
+
 		// Not a multiple of the 8 pixels of a group.
 		static constexpr std::uint32_t kWidth = 100;
 		static constexpr std::uint32_t kHeight = 37;
@@ -184,20 +169,9 @@ namespace {
 
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			renderer = std::make_unique<Renderer>(*device, lattice::renderer::RendererDesc{ Format::RGBA8Unorm, depthFormat() });
 			scene = std::make_unique<Scene>();
 			scene->addSystem(*renderer);
@@ -219,33 +193,7 @@ namespace {
 		{
 			scene.reset();	// before the renderer its components use
 			renderer.reset();
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-			Logger::getInstance().clearSinks();
-			Logger::getInstance().setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
+			DeviceTest::TearDown();
 		}
 
 		// In the Automatic mode, looking at the origin from 2 metres.
@@ -292,19 +240,13 @@ namespace {
 			device->waitIdle();
 		}
 
-		std::vector<std::string> errors;
 		Vec4 background{ 0.0f, 0.0f, 0.0f, 1.0f };
 		TextureHandle target, depth;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		std::unique_ptr<Renderer> renderer;
 		std::unique_ptr<Scene> scene;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel = Level::Info;
 	};
 
-	class D3D12ExposureWithoutDepth : public D3D12Exposure {
+	class GpuExposureWithoutDepth : public GpuExposure {
 	protected:
 		[[nodiscard]] Format depthFormat() const override { return Format::Unknown; }
 	};
@@ -312,10 +254,10 @@ namespace {
 	constexpr float kTolerance = 0.001f;
 }
 
-TEST_F(D3D12Exposure, TheShaderCountsEveryPixelOnce)
+TEST_P(GpuExposure, TheShaderCountsEveryPixelOnce)
 {
 	// A flat image at 3 EV, drawn with an exposure of 0.5.
-	const std::optional<lattice::rhi::ShaderBytecode> shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, "LatticeHistogram", lattice::rhi::ShaderStage::Compute);
+	const std::optional<lattice::rhi::ShaderBytecode> shader = lattice::rhi::loadShader(backend(), "LatticeHistogram", lattice::rhi::ShaderStage::Compute);
 	ASSERT_TRUE(shader.has_value());
 	lattice::rhi::ComputePipelineDesc pipelineDesc;
 	pipelineDesc.computeShader = &*shader;
@@ -348,6 +290,7 @@ TEST_F(D3D12Exposure, TheShaderCountsEveryPixelOnce)
 	list->clearDepth(depth);
 	list->barrier(image, ResourceState::RenderTarget, ResourceState::ShaderRead);
 	list->barrier(depth, ResourceState::DepthWrite, ResourceState::ShaderRead);
+	list->barrier(histogram, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 	list->setComputePipeline(pipeline);
 	list->setTexture(0, image);
 	list->setTexture(1, depth);
@@ -376,7 +319,7 @@ TEST_F(D3D12Exposure, TheShaderCountsEveryPixelOnce)
 }
 
 // Several steps in each group of 8 x 8 pixels, and groups that go past the edges of the image.
-TEST_F(D3D12Exposure, TheShaderCountsAMixedImage)
+TEST_P(GpuExposure, TheShaderCountsAMixedImage)
 {
 	constexpr std::uint32_t kImageWidth = 37;
 	constexpr std::uint32_t kImageHeight = 21;
@@ -390,7 +333,7 @@ TEST_F(D3D12Exposure, TheShaderCountsAMixedImage)
 			++expected[grey == 0 ? 0 : stepAt(std::log2(static_cast<float>(grey) / 255.0f * 8.0f))];
 		}
 
-	const std::optional<lattice::rhi::ShaderBytecode> shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, "LatticeHistogram", lattice::rhi::ShaderStage::Compute);
+	const std::optional<lattice::rhi::ShaderBytecode> shader = lattice::rhi::loadShader(backend(), "LatticeHistogram", lattice::rhi::ShaderStage::Compute);
 	ASSERT_TRUE(shader.has_value());
 	lattice::rhi::ComputePipelineDesc pipelineDesc;
 	pipelineDesc.computeShader = &*shader;
@@ -416,6 +359,7 @@ TEST_F(D3D12Exposure, TheShaderCountsAMixedImage)
 
 	device->beginFrame();
 	list->begin();
+	list->barrier(histogram, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 	list->setComputePipeline(pipeline);
 	list->setTexture(0, image);
 	list->setTexture(1, image);	// not read: hasDepth is 0
@@ -439,7 +383,7 @@ TEST_F(D3D12Exposure, TheShaderCountsAMixedImage)
 	device->destroy(image);
 }
 
-TEST_F(D3D12Exposure, TheFirstMeasureIsAppliedAtOnce)
+TEST_P(GpuExposure, TheFirstMeasureIsAppliedAtOnce)
 {
 	Camera& camera = makeCamera();
 	makePanel(50.0f, 11.125f);
@@ -453,7 +397,7 @@ TEST_F(D3D12Exposure, TheFirstMeasureIsAppliedAtOnce)
 	EXPECT_NEAR(camera.currentExposure(), 11.125f, kTolerance);
 }
 
-TEST_F(D3D12Exposure, ThenItMovesAtItsSpeed)
+TEST_P(GpuExposure, ThenItMovesAtItsSpeed)
 {
 	Camera& camera = makeCamera();
 	const MaterialHandle panel = makePanel(50.0f, 6.125f);
@@ -476,7 +420,7 @@ TEST_F(D3D12Exposure, ThenItMovesAtItsSpeed)
 	EXPECT_NEAR(camera.currentExposure(), 9.625f, kTolerance);
 }
 
-TEST_F(D3D12Exposure, TheLimitsAreForTheTarget)
+TEST_P(GpuExposure, TheLimitsAreForTheTarget)
 {
 	Camera& camera = makeCamera();
 	const MaterialHandle panel = makePanel(50.0f, 14.125f);
@@ -493,7 +437,7 @@ TEST_F(D3D12Exposure, TheLimitsAreForTheTarget)
 	EXPECT_EQ(camera.currentExposure(), 2.0f);
 }
 
-TEST_F(D3D12Exposure, TheCompensationMakesTheImageBrighter)
+TEST_P(GpuExposure, TheCompensationMakesTheImageBrighter)
 {
 	Camera& camera = makeCamera();
 	makePanel(50.0f, 8.125f);
@@ -503,7 +447,7 @@ TEST_F(D3D12Exposure, TheCompensationMakesTheImageBrighter)
 	EXPECT_NEAR(camera.currentExposure(), 6.625f, kTolerance);
 }
 
-TEST_F(D3D12Exposure, TheBackgroundDoesNotCount)
+TEST_P(GpuExposure, TheBackgroundDoesNotCount)
 {
 	background = Vec4(1000.0f, 1000.0f, 1000.0f, 1.0f);
 	Camera& camera = makeCamera();
@@ -513,7 +457,7 @@ TEST_F(D3D12Exposure, TheBackgroundDoesNotCount)
 	EXPECT_NEAR(camera.currentExposure(), 4.125f, kTolerance);
 }
 
-TEST_F(D3D12Exposure, AnEmptyImageKeepsTheExposure)
+TEST_P(GpuExposure, AnEmptyImageKeepsTheExposure)
 {
 	Camera& camera = makeCamera();
 	for (int i = 0; i < 4; ++i)
@@ -521,7 +465,7 @@ TEST_F(D3D12Exposure, AnEmptyImageKeepsTheExposure)
 	EXPECT_EQ(camera.currentExposure(), 5.0f);
 }
 
-TEST_F(D3D12Exposure, ASmallLampChangesNothing)
+TEST_P(GpuExposure, ASmallLampChangesNothing)
 {
 	Camera& camera = makeCamera();
 	makePanel(50.0f, 4.125f);
@@ -532,7 +476,7 @@ TEST_F(D3D12Exposure, ASmallLampChangesNothing)
 }
 
 // The Renderer has its own depth (ADR-0023, section 4).
-TEST_F(D3D12ExposureWithoutDepth, TheBackgroundStillDoesNotCount)
+TEST_P(GpuExposureWithoutDepth, TheBackgroundStillDoesNotCount)
 {
 	Camera& camera = makeCamera();
 	const float gray = luminanceOf(9.125f) * camera.exposureFactor();	// the background is not multiplied by it
@@ -543,7 +487,7 @@ TEST_F(D3D12ExposureWithoutDepth, TheBackgroundStillDoesNotCount)
 	EXPECT_NEAR(camera.currentExposure(), 4.125f, kTolerance);
 }
 
-TEST_F(D3D12Exposure, AResetForgetsTheOldImages)
+TEST_P(GpuExposure, AResetForgetsTheOldImages)
 {
 	Camera& camera = makeCamera();
 	const MaterialHandle panel = makePanel(50.0f, 6.125f);
@@ -557,7 +501,7 @@ TEST_F(D3D12Exposure, AResetForgetsTheOldImages)
 	EXPECT_NEAR(camera.currentExposure(), 14.125f, kTolerance);
 }
 
-TEST_F(D3D12Exposure, AManualCameraDoesNotMove)
+TEST_P(GpuExposure, AManualCameraDoesNotMove)
 {
 	Camera& camera = makeCamera();
 	makePanel(50.0f, 11.125f);
@@ -574,7 +518,7 @@ TEST_F(D3D12Exposure, AManualCameraDoesNotMove)
 	EXPECT_NEAR(camera.currentExposure(), 11.125f, kTolerance);
 }
 
-TEST_F(D3D12Exposure, EachCameraHasItsOwn)
+TEST_P(GpuExposure, EachCameraHasItsOwn)
 {
 	Camera& first = makeCamera();
 	const MaterialHandle panel = makePanel(50.0f, 11.125f);
@@ -593,7 +537,7 @@ TEST_F(D3D12Exposure, EachCameraHasItsOwn)
 	EXPECT_NEAR(first.currentExposure(), 3.125f, kTolerance);
 }
 
-TEST_F(D3D12Exposure, AListNeverSubmittedDoesNotPileUp)
+TEST_P(GpuExposure, AListNeverSubmittedDoesNotPileUp)
 {
 	Camera& camera = makeCamera();
 	makePanel(50.0f, 7.125f);
@@ -611,3 +555,6 @@ TEST_F(D3D12Exposure, AListNeverSubmittedDoesNotPileUp)
 		frame();
 	EXPECT_NEAR(camera.currentExposure(), 7.125f, kTolerance);
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuExposure);
+LATTICE_TEST_ON_EACH_BACKEND(GpuExposureWithoutDepth);

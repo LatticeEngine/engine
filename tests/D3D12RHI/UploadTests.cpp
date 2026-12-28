@@ -68,7 +68,7 @@ namespace {
 		{ -1.0f, 1.0f, 0.5f }, { 1.0f, 1.0f, 0.5f }, { 1.0f, -1.0f, 0.5f },
 		{ -1.0f, 1.0f, 0.5f }, { 1.0f, -1.0f, 0.5f }, { -1.0f, -1.0f, 0.5f },
 	} };
-	const std::array<lattice::rhi::VertexAttribute, 1> kLayout{ { { "POSITION", Format::RGB32Float, 0 } } };
+	const std::array<lattice::rhi::VertexAttribute, 1> kLayout{ { { 0, Format::RGB32Float, 0 } } };
 
 	// Bytes that differ from one place to the next, and from one seed to the next.
 	std::vector<std::byte> pattern(std::size_t size, std::uint32_t seed)

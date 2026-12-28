@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -153,12 +155,21 @@ TEST_F(LoadShader, AMissingStageLogsAnError)
 
 TEST_F(LoadShader, BackendsWithoutCompiledShadersLogAnError)
 {
-	for (const Backend backend : { Backend::Auto, Backend::Vulkan, Backend::OpenGL })
+	for (const Backend backend : { Backend::Auto, Backend::OpenGL })
 		EXPECT_FALSE(loadShader(backend, "Test", ShaderStage::Vertex).has_value());
-	ASSERT_EQ(errors.size(), 3u);
+	ASSERT_EQ(errors.size(), 2u);
 	EXPECT_NE(errors[0].find("Auto"), std::string::npos);
-	EXPECT_NE(errors[1].find("Vulkan"), std::string::npos);
-	EXPECT_NE(errors[2].find("OpenGL"), std::string::npos);
+	EXPECT_NE(errors[1].find("OpenGL"), std::string::npos);
+}
+
+TEST_F(LoadShader, EachBackendHasItsOwnFiles)
+{
+	// Of a shader that does not exist: the error says which file was looked for.
+	EXPECT_FALSE(loadShader(Backend::D3D12, "Nothing", ShaderStage::Pixel).has_value());
+	EXPECT_FALSE(loadShader(Backend::Vulkan, "Nothing", ShaderStage::Pixel).has_value());
+	ASSERT_EQ(errors.size(), 2u);
+	EXPECT_NE(errors[0].find("Nothing.ps.d3d12.shader"), std::string::npos);
+	EXPECT_NE(errors[1].find("Nothing.ps.vulkan.shader"), std::string::npos);
 }
 
 TEST_F(LoadShader, AShaderWithoutConstantsHasNoBindings)
@@ -273,6 +284,51 @@ TEST_F(LoadShader, AConstantBufferTheShaderNeverReadsIsNotABinding)
 	const std::optional shader = loadShader(Backend::D3D12, "Constants", ShaderStage::Vertex);
 	ASSERT_TRUE(shader.has_value());
 	EXPECT_EQ(findSlot(*shader, 1), nullptr);
+}
+
+TEST_F(LoadShader, EveryShaderIsAlsoCompiledForVulkan)
+{
+#ifndef LATTICE_HAS_VULKAN_SHADERS
+	GTEST_SKIP() << "the Vulkan SDK was not found: no shaders for Vulkan";
+#endif
+	// Every shader of the engine and of the tests. A file of a shader deleted since would fail: clean the build.
+	const std::filesystem::path folder = lattice::platform::executableDirectory() / "shaders";
+	int count = 0;
+	for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+		const std::string file = entry.path().filename().string();
+		const std::string_view end = ".d3d12.shader";
+		if (!file.ends_with(end))
+			continue;
+		const std::string stem = file.substr(0, file.size() - end.size());	// Triangle.vs
+		SCOPED_TRACE(stem);
+		const std::size_t dot = stem.rfind('.');
+		ASSERT_NE(dot, std::string::npos);
+		const std::string name = stem.substr(0, dot);
+		const std::string suffix = stem.substr(dot + 1);
+		const ShaderStage stage = suffix == "vs" ? ShaderStage::Vertex : suffix == "ps" ? ShaderStage::Pixel : ShaderStage::Compute;
+
+		const auto d3d12 = loadShader(Backend::D3D12, name, stage);
+		const auto vulkan = loadShader(Backend::Vulkan, name, stage);
+		ASSERT_TRUE(d3d12.has_value());
+		ASSERT_TRUE(vulkan.has_value());
+		++count;
+
+		// The first word of every SPIR-V module.
+		std::uint32_t magic = 0;
+		ASSERT_GE(vulkan->code.size(), sizeof(magic));
+		std::memcpy(&magic, vulkan->code.data(), sizeof(magic));
+		EXPECT_EQ(magic, 0x07230203u);
+
+		ASSERT_EQ(vulkan->bindings.size(), d3d12->bindings.size());
+		for (std::size_t i = 0; i < d3d12->bindings.size(); ++i) {
+			EXPECT_EQ(vulkan->bindings[i].name, d3d12->bindings[i].name);
+			EXPECT_EQ(vulkan->bindings[i].kind, d3d12->bindings[i].kind);
+			EXPECT_EQ(vulkan->bindings[i].slot, d3d12->bindings[i].slot);
+			EXPECT_EQ(vulkan->bindings[i].size, d3d12->bindings[i].size);
+		}
+	}
+	EXPECT_GT(count, 50);	// the test really looked at them
+	EXPECT_TRUE(errors.empty());
 }
 
 TEST_F(LoadShader, AnInvalidFileLogsItsPath)

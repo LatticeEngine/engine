@@ -12,6 +12,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(LATTICE_BUILD_TESTS "Build Lattice unit tests" ON)
 option(LATTICE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
+option(LATTICE_REQUIRE_VULKAN "Stop if the Vulkan SDK is not found, instead of leaving Vulkan out" OFF)
 option(LATTICE_BUILD_DOCUMENTATION "Build the documentation (requires Doxygen and Graphviz)" OFF)
 
 # Visual Studio builds the files of one project one by one unless /MP is given: one compiler process

@@ -12,10 +12,7 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
 #include "AssetTool/ImageCompression.h"
-#include "D3D12/Device.h"
 #include "Image/Image.h"
 #include "Logging/Logger.h"
 #include "RHI/CommandList.h"
@@ -25,6 +22,7 @@
 #include "RHI/Readback.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0020, step 4: textures read by shaders.
 //
@@ -32,13 +30,11 @@
 //   desc.levels = { { full image }, { half }, { quarter }... }
 //   device.createTexture(desc)
 //
-// The pixels are checked by reading them back. These tests need a GPU that runs Direct3D 12; on a
-// machine without one (CI), they are skipped, except the first ones.
+// The pixels are checked by reading them back. The tests of drawing run on each backend.
 
 namespace {
+	using lattice::tests::DeviceTest;
 	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::rhi::Format;
 	using lattice::rhi::maxTextureLevels;
 	using lattice::rhi::ReadbackData;
@@ -47,18 +43,6 @@ namespace {
 	using lattice::rhi::TextureHandle;
 	using lattice::rhi::TextureLevel;
 	using lattice::rhi::TextureUsage;
-
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
 
 	// An image whose bytes tell the column, the row and the level: a pixel out of place shows.
 	std::vector<std::byte> image(std::uint32_t width, std::uint32_t height, std::uint32_t level = 0)
@@ -91,59 +75,8 @@ namespace {
 		return levels;
 	}
 
-	class D3D12SampledTexture : public ::testing::Test {
+	class GpuSampledTexture : public DeviceTest {
 	protected:
-		void SetUp() override
-		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-		}
-
-		void TearDown() override
-		{
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
-		}
-
 		TextureDesc sampledDesc(std::uint32_t width, std::uint32_t height, const std::vector<TextureLevel>& levels) const
 		{
 			TextureDesc desc;
@@ -197,13 +130,6 @@ namespace {
 			EXPECT_NE(errors[0].find("Test image"), std::string::npos) << errors[0];
 			errors.clear();
 		}
-
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel = Level::Info;
 	};
 }
 
@@ -220,36 +146,36 @@ TEST(TextureLevels, GoDownToOnePixel)
 	SUCCEED();
 }
 
-TEST_F(D3D12SampledTexture, OneLevelIsEnough)
+TEST_P(GpuSampledTexture, OneLevelIsEnough)
 {
 	expectRoundTrip(64, 64, 1);		// rows of 256 bytes: no padding
 	expectRoundTrip(100, 60, 1);	// padded rows
 }
 
-TEST_F(D3D12SampledTexture, KeepsEveryLevel)
+TEST_P(GpuSampledTexture, KeepsEveryLevel)
 {
 	expectRoundTrip(64, 64, 7);
 	expectRoundTrip(300, 200, 9);
 }
 
-TEST_F(D3D12SampledTexture, TheChainCanStopEarly)
+TEST_P(GpuSampledTexture, TheChainCanStopEarly)
 {
 	expectRoundTrip(256, 128, 3);
 }
 
-TEST_F(D3D12SampledTexture, UnusualSizes)
+TEST_P(GpuSampledTexture, UnusualSizes)
 {
 	expectRoundTrip(1, 1, 1);
 	expectRoundTrip(1, 37, 6);
 	expectRoundTrip(255, 3, 8);
 }
 
-TEST_F(D3D12SampledTexture, ALargeImage)
+TEST_P(GpuSampledTexture, ALargeImage)
 {
 	expectRoundTrip(2048, 1024, 12);
 }
 
-TEST_F(D3D12SampledTexture, KeepsSrgbBytesAsTheyAre)
+TEST_P(GpuSampledTexture, KeepsSrgbBytesAsTheyAre)
 {
 	const std::vector<std::vector<std::byte>> images = chain(32, 32, 1);
 	const std::vector<TextureLevel> levels = levelsOf(images);
@@ -261,7 +187,7 @@ TEST_F(D3D12SampledTexture, KeepsSrgbBytesAsTheyAre)
 	EXPECT_TRUE(data->pixels == images[0]);
 }
 
-TEST_F(D3D12SampledTexture, SkipsTheEndOfTheRowsWithARowPitch)
+TEST_P(GpuSampledTexture, SkipsTheEndOfTheRowsWithARowPitch)
 {
 	// A 10 x 8 image inside one of 16 x 8: rows of 40 bytes, 64 apart.
 	const std::vector<std::byte> large = image(16, 8);
@@ -271,7 +197,7 @@ TEST_F(D3D12SampledTexture, SkipsTheEndOfTheRowsWithARowPitch)
 	EXPECT_TRUE(data->pixels == image(10, 8));
 }
 
-TEST_F(D3D12SampledTexture, TheDataCanBeReusedRightAfterTheCall)
+TEST_P(GpuSampledTexture, TheDataCanBeReusedRightAfterTheCall)
 {
 	std::vector<std::byte> pixels = image(20, 20);
 	const std::vector<TextureLevel> levels{ { pixels.data() } };
@@ -282,7 +208,7 @@ TEST_F(D3D12SampledTexture, TheDataCanBeReusedRightAfterTheCall)
 	EXPECT_TRUE(data->pixels == image(20, 20));
 }
 
-TEST_F(D3D12SampledTexture, CanBeReadBackSeveralTimes)
+TEST_P(GpuSampledTexture, CanBeReadBackSeveralTimes)
 {
 	// The copy must leave it in the state it found it.
 	const std::vector<std::vector<std::byte>> images = chain(32, 32, 2);
@@ -295,25 +221,7 @@ TEST_F(D3D12SampledTexture, CanBeReadBackSeveralTimes)
 	}
 }
 
-TEST_F(D3D12SampledTexture, CanBeDestroyedBeforeItsCopyIsSent)
-{
-	const std::vector<std::byte> pixels = image(20, 20);
-	const std::vector<TextureLevel> levels{ { pixels.data() } };
-	const TextureHandle texture = device->createTexture(sampledDesc(20, 20, levels));
-	device->destroy(texture);
-	device->waitIdle();
-	EXPECT_EQ(device->texture(texture), nullptr);
-}
-
-TEST_F(D3D12SampledTexture, TakesNoDepthView)
-{
-	const std::vector<std::byte> pixels = image(4, 4);
-	const std::vector<TextureLevel> levels{ { pixels.data() } };
-	for (std::uint32_t i = 0; i < lattice::d3d12::Device::kMaxDepthTargets + 1; ++i)
-		ASSERT_FALSE(device->createTexture(sampledDesc(4, 4, levels)).isNull()) << i;
-}
-
-TEST_F(D3D12SampledTexture, RefusesAWrongNumberOfLevels)
+TEST_P(GpuSampledTexture, RefusesAWrongNumberOfLevels)
 {
 	expectRefused(sampledDesc(4, 4, {}), "levels");
 	const std::vector<std::byte> pixels = image(4, 4);
@@ -321,21 +229,21 @@ TEST_F(D3D12SampledTexture, RefusesAWrongNumberOfLevels)
 	expectRefused(sampledDesc(4, 4, tooMany), "from 1 to 3");
 }
 
-TEST_F(D3D12SampledTexture, RefusesALevelWithoutData)
+TEST_P(GpuSampledTexture, RefusesALevelWithoutData)
 {
 	const std::vector<std::byte> pixels = image(4, 4);
 	const std::vector<TextureLevel> levels{ { pixels.data() }, { nullptr } };
 	expectRefused(sampledDesc(4, 4, levels), "level 1 has no data");
 }
 
-TEST_F(D3D12SampledTexture, RefusesARowPitchSmallerThanARow)
+TEST_P(GpuSampledTexture, RefusesARowPitchSmallerThanARow)
 {
 	const std::vector<std::byte> pixels = image(4, 4);
 	const std::vector<TextureLevel> levels{ { pixels.data(), 15 } };
 	expectRefused(sampledDesc(4, 4, levels), "rowPitch");
 }
 
-TEST_F(D3D12SampledTexture, RefusesAFormatOrASizeThatCannotBeRead)
+TEST_P(GpuSampledTexture, RefusesAFormatOrASizeThatCannotBeRead)
 {
 	const std::vector<std::byte> pixels = image(4, 4);
 	const std::vector<TextureLevel> levels{ { pixels.data() } };
@@ -346,7 +254,7 @@ TEST_F(D3D12SampledTexture, RefusesAFormatOrASizeThatCannotBeRead)
 	expectRefused(sampledDesc(4, lattice::rhi::kMaxTextureSize + 1, levels), "size");
 }
 
-TEST_F(D3D12SampledTexture, ADepthTargetTakesNoLevels)
+TEST_P(GpuSampledTexture, ADepthTargetTakesNoLevels)
 {
 	const std::vector<std::byte> pixels = image(4, 4);
 	const std::vector<TextureLevel> levels{ { pixels.data() } };
@@ -410,7 +318,7 @@ namespace {
 		return block;	// the alpha indices stay 0
 	}
 
-	class D3D12CompressedTexture : public D3D12SampledTexture {
+	class GpuCompressedTexture : public GpuSampledTexture {
 	protected:
 		TextureDesc compressedDesc(Format format, std::uint32_t width, std::uint32_t height, const std::vector<TextureLevel>& levels) const
 		{
@@ -423,7 +331,7 @@ namespace {
 		std::vector<Pixel> decode(TextureHandle texture, std::uint32_t width, std::uint32_t height, std::uint32_t level = 0)
 		{
 			if (_copyLevel.isNull()) {
-				const auto shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, "CopyLevel", lattice::rhi::ShaderStage::Compute);
+				const auto shader = lattice::rhi::loadShader(backend(), "CopyLevel", lattice::rhi::ShaderStage::Compute);
 				if (!shader)
 					return {};
 				lattice::rhi::ComputePipelineDesc pipeline;
@@ -464,7 +372,7 @@ namespace {
 	};
 }
 
-TEST_F(D3D12CompressedTexture, Bc5HasTwoChannels)
+TEST_P(GpuCompressedTexture, Bc5HasTwoChannels)
 {
 	const Block block = bc5(200, 100, 30, 220);
 	const std::vector<TextureLevel> levels{ { block.data() } };
@@ -474,7 +382,7 @@ TEST_F(D3D12CompressedTexture, Bc5HasTwoChannels)
 		EXPECT_EQ(pixels[i], (Pixel{ static_cast<std::uint8_t>(i % 2 == 0 ? 200 : 100), static_cast<std::uint8_t>(i / 4 % 2 == 0 ? 30 : 220), 0, 255 })) << i;
 }
 
-TEST_F(D3D12CompressedTexture, Bc7HasFourChannels)
+TEST_P(GpuCompressedTexture, Bc7HasFourChannels)
 {
 	const Pixel a{ 255, 0, 255, 77 };
 	const Pixel b{ 0, 255, 0, 77 };
@@ -486,7 +394,7 @@ TEST_F(D3D12CompressedTexture, Bc7HasFourChannels)
 		EXPECT_EQ(pixels[i], i % 2 == 0 ? a : b) << i;
 }
 
-TEST_F(D3D12CompressedTexture, TheSrgbFormatGivesLinearColours)
+TEST_P(GpuCompressedTexture, TheSrgbFormatGivesLinearColours)
 {
 	// 189 out of 255 in sRGB is 0.509 in linear: 130. Alpha is not converted.
 	const Pixel grey{ 189, 189, 189, 189 };
@@ -501,7 +409,7 @@ TEST_F(D3D12CompressedTexture, TheSrgbFormatGivesLinearColours)
 	EXPECT_EQ(srgb[0][3], 189);
 }
 
-TEST_F(D3D12CompressedTexture, EachBlockIsAtItsPlace)
+TEST_P(GpuCompressedTexture, EachBlockIsAtItsPlace)
 {
 	// 12 x 8 pixels: 2 rows of 3 blocks. Then the same with 16 bytes to skip after each row.
 	std::vector<Block> tight;
@@ -526,7 +434,7 @@ TEST_F(D3D12CompressedTexture, EachBlockIsAtItsPlace)
 	}
 }
 
-TEST_F(D3D12CompressedTexture, ALevelSmallerThanABlockTakesAWholeOne)
+TEST_P(GpuCompressedTexture, ALevelSmallerThanABlockTakesAWholeOne)
 {
 	// 12 x 4, 6 x 2, 3 x 1, 1 x 1: 3, 2, 1 and 1 blocks.
 	const std::array<std::uint32_t, 4> counts{ 3, 2, 1, 1 };
@@ -548,7 +456,7 @@ TEST_F(D3D12CompressedTexture, ALevelSmallerThanABlockTakesAWholeOne)
 	}
 }
 
-TEST_F(D3D12CompressedTexture, RefusesASizeThatIsNotAMultipleOfFour)
+TEST_P(GpuCompressedTexture, RefusesASizeThatIsNotAMultipleOfFour)
 {
 	const std::vector<Block> blocks(4);
 	const std::vector<TextureLevel> levels{ { blocks.data() } };
@@ -557,7 +465,7 @@ TEST_F(D3D12CompressedTexture, RefusesASizeThatIsNotAMultipleOfFour)
 	expectRefused(compressedDesc(Format::BC5Unorm, 1, 1, levels), "multiple of 4");
 }
 
-TEST_F(D3D12CompressedTexture, RefusesARowPitchSmallerThanARowOfBlocks)
+TEST_P(GpuCompressedTexture, RefusesARowPitchSmallerThanARowOfBlocks)
 {
 	const std::vector<Block> blocks(4);
 	expectRefused(compressedDesc(Format::BC7Unorm, 8, 4, { { blocks.data(), 31 } }), "level 0 has a rowPitch");
@@ -566,7 +474,7 @@ TEST_F(D3D12CompressedTexture, RefusesARowPitchSmallerThanARowOfBlocks)
 	expectRefused(compressedDesc(Format::BC7Unorm, 8, 4, levels), "level 2 has a rowPitch");
 }
 
-TEST_F(D3D12CompressedTexture, OnlySampledTexturesCanBeCompressed)
+TEST_P(GpuCompressedTexture, OnlySampledTexturesCanBeCompressed)
 {
 	for (const TextureUsage usage : { TextureUsage::DepthTarget, TextureUsage::RenderTarget, TextureUsage::Storage }) {
 		TextureDesc desc = compressedDesc(Format::BC7Unorm, 4, 4, {});
@@ -575,7 +483,7 @@ TEST_F(D3D12CompressedTexture, OnlySampledTexturesCanBeCompressed)
 	}
 }
 
-TEST_F(D3D12CompressedTexture, CannotBeReadBack)
+TEST_P(GpuCompressedTexture, CannotBeReadBack)
 {
 	const Block block = bc5(1, 2, 3, 4);
 	const std::vector<TextureLevel> levels{ { block.data() } };
@@ -626,7 +534,7 @@ namespace {
 	}
 }
 
-TEST_F(D3D12CompressedTexture, TheImagesOfTheToolStayCloseToTheOriginal)
+TEST_P(GpuCompressedTexture, TheImagesOfTheToolStayCloseToTheOriginal)
 {
 	struct Case {
 		const char* name;
@@ -655,3 +563,6 @@ TEST_F(D3D12CompressedTexture, TheImagesOfTheToolStayCloseToTheOriginal)
 		}
 	}
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuSampledTexture);
+LATTICE_TEST_ON_EACH_BACKEND(GpuCompressedTexture);

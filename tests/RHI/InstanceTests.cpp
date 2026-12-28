@@ -12,9 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
 #include "Logging/Logger.h"
 #include "RHI/Buffer.h"
 #include "RHI/CommandList.h"
@@ -24,16 +21,16 @@
 #include "RHI/Readback.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0022, step 4: several instances in a draw, and draws and dispatches whose numbers come from a
-// buffer. The target is 8 pixels in a row; an instance fills the one its number says, with a red of 10
-// for the first, 20 for the second... The debug layer must have nothing to say about any of these
-// tests. They need a GPU that runs Direct3D 12; without one (CI), they are skipped.
+// buffer. The target is 8 pixels in a row; an instance fills the one its number says, with a red of
+// 10 for the first, 20 for the second... The validation layer must have nothing to say about any of
+// these tests. These tests run on each backend.
 
 namespace {
+	using lattice::tests::DeviceTest;
 	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
 	using lattice::rhi::BufferDesc;
 	using lattice::rhi::BufferHandle;
 	using lattice::rhi::BufferUsage;
@@ -63,47 +60,17 @@ namespace {
 	constexpr std::int32_t kSecondSquare = 5;	// its other copy, in the vertex buffer
 
 	const std::array<VertexAttribute, 2> kLayout{ {
-		{ "POSITION", Format::RG32Float, 0 },
-		{ "COLUMN", Format::R32Uint, 0, true },
+		{ 0, Format::RG32Float, 0 },
+		{ 1, Format::R32Uint, 0, true },
 	} };
 
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
-
-	ShaderBytecode load(std::string_view name, ShaderStage stage)
-	{
-		std::optional<ShaderBytecode> shader = lattice::rhi::loadShader(lattice::rhi::Backend::D3D12, name, stage);
-		return shader ? std::move(*shader) : ShaderBytecode{};
-	}
-
-	class D3D12Instance : public ::testing::Test {
+	class GpuInstance : public DeviceTest {
 	protected:
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
-
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			TextureDesc desc;
 			desc.usage = lattice::rhi::TextureUsage::RenderTarget;
 			desc.format = Format::RGBA8Unorm;
@@ -119,39 +86,6 @@ namespace {
 			const std::array<std::uint16_t, 9> cornerIndices{ 0, 0, 0, 0, 1, 2, 0, 2, 3 };
 			vertices = createBuffer(BufferUsage::Vertex, corners.data(), sizeof(corners), sizeof(Corner));
 			indices = createBuffer(BufferUsage::Index, cornerIndices.data(), sizeof(cornerIndices), 2);
-		}
-
-		void TearDown() override
-		{
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				expectNoDebugMessage();
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
-		}
-
-		void expectNoDebugMessage()
-		{
-			if (!_messages)
-				return;
-			for (UINT64 i = 0; i < _messages->GetNumStoredMessages(); ++i) {
-				SIZE_T length = 0;
-				_messages->GetMessage(i, nullptr, &length);
-				std::vector<std::byte> storage(length);
-				auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-				_messages->GetMessage(i, message, &length);
-				if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-					ADD_FAILURE() << message->pDescription;
-			}
 		}
 
 		ComputePipelineHandle createPipeline(std::string_view name)
@@ -265,16 +199,10 @@ namespace {
 			EXPECT_NE(error.find(text), std::string::npos) << error;
 		}
 
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		ShaderBytecode vertexShader, pixelShader;
 		TextureHandle target;
 		PipelineHandle columns;
 		BufferHandle vertices, indices;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel = Level::Info;
 	};
 
 	const Reds kNothing(8, 0);
@@ -282,7 +210,7 @@ namespace {
 
 // --- Instances ---
 
-TEST_F(D3D12Instance, OneDrawMakesSeveral)
+TEST_P(GpuInstance, OneDrawMakesSeveral)
 {
 	const BufferHandle instances = numbers({ 1, 4, 6 }, BufferUsage::Vertex);
 	EXPECT_EQ(drawn([&] {
@@ -291,7 +219,7 @@ TEST_F(D3D12Instance, OneDrawMakesSeveral)
 	}), (Reds{ 0, 20, 0, 0, 50, 0, 70, 0 }));
 }
 
-TEST_F(D3D12Instance, TheyStartAtFirstInstance)
+TEST_P(GpuInstance, TheyStartAtFirstInstance)
 {
 	const BufferHandle instances = numbers({ 0, 1, 2, 3, 4 });
 	EXPECT_EQ(drawn([&] {
@@ -300,7 +228,7 @@ TEST_F(D3D12Instance, TheyStartAtFirstInstance)
 	}), (Reds{ 0, 0, 0, 40, 50, 0, 0, 0 }));
 }
 
-TEST_F(D3D12Instance, OneInstanceIsTheDefault)
+TEST_P(GpuInstance, OneInstanceIsTheDefault)
 {
 	const BufferHandle instances = numbers({ 2, 5 });
 	EXPECT_EQ(drawn([&] {
@@ -309,7 +237,7 @@ TEST_F(D3D12Instance, OneInstanceIsTheDefault)
 	}), (Reds{ 0, 0, 30, 0, 0, 0, 0, 0 }));
 }
 
-TEST_F(D3D12Instance, NoInstanceDrawsNothing)
+TEST_P(GpuInstance, NoInstanceDrawsNothing)
 {
 	const BufferHandle instances = numbers({ 2 });
 	EXPECT_EQ(drawn([&] {
@@ -318,7 +246,7 @@ TEST_F(D3D12Instance, NoInstanceDrawsNothing)
 	}), kNothing);
 }
 
-TEST_F(D3D12Instance, ADrawChecksItsInstances)
+TEST_P(GpuInstance, ADrawChecksItsInstances)
 {
 	const BufferHandle instances = numbers({ 1, 2, 3 });
 	const BufferHandle pairs = createBuffer(BufferUsage::Vertex, Numbers(4).data(), 16, 8);
@@ -338,7 +266,7 @@ TEST_F(D3D12Instance, ADrawChecksItsInstances)
 	}), kNothing);
 }
 
-TEST_F(D3D12Instance, AWrongInstanceBufferIsNotSet)
+TEST_P(GpuInstance, AWrongInstanceBufferIsNotSet)
 {
 	frame([&] {
 		list->setInstanceBuffer({});
@@ -348,7 +276,7 @@ TEST_F(D3D12Instance, AWrongInstanceBufferIsNotSet)
 	});
 }
 
-TEST_F(D3D12Instance, ANewListForgetsTheInstances)
+TEST_P(GpuInstance, ANewListForgetsTheInstances)
 {
 	const BufferHandle instances = numbers({ 1 });
 	frame([&] { list->setInstanceBuffer(instances); });
@@ -358,17 +286,17 @@ TEST_F(D3D12Instance, ANewListForgetsTheInstances)
 	}), kNothing);
 }
 
-TEST_F(D3D12Instance, APipelineNeedsTheSizeOfAnInstance)
+TEST_P(GpuInstance, APipelineNeedsTheSizeOfAnInstance)
 {
 	PipelineDesc desc = describeColumns();
 	desc.instanceStride = 0;
 	EXPECT_TRUE(device->createPipeline(desc).isNull());
-	expectError("COLUMN is read once per instance, and instanceStride is 0");
+	expectError("attribute 1 is read once per instance, and instanceStride is 0");
 }
 
 // --- Indirect draws ---
 
-TEST_F(D3D12Instance, ABufferSaysWhatToDraw)
+TEST_P(GpuInstance, ABufferSaysWhatToDraw)
 {
 	const BufferHandle instances = numbers({ 0, 1, 2, 3, 4, 5, 6, 7 });
 	const BufferHandle arguments = draws({
@@ -379,6 +307,7 @@ TEST_F(D3D12Instance, ABufferSaysWhatToDraw)
 		{ 6, 1, kFirstIndex, 0, 7 },				// 7
 	});
 	EXPECT_EQ(drawn([&] {
+		list->barrier(arguments, ResourceState::ShaderRead, ResourceState::IndirectArgument);
 		list->setInstanceBuffer(instances);
 		list->drawIndexedIndirect(arguments, 0, 5);
 	}), (Reds{ 10, 20, 0, 0, 50, 0, 0, 80 }));
@@ -388,7 +317,7 @@ TEST_F(D3D12Instance, ABufferSaysWhatToDraw)
 	}), (Reds{ 0, 0, 0, 0, 50, 0, 0, 0 }));
 }
 
-TEST_F(D3D12Instance, AnotherBufferSaysHowMany)
+TEST_P(GpuInstance, AnotherBufferSaysHowMany)
 {
 	const BufferHandle instances = numbers({ 0, 1, 2 });
 	const BufferHandle arguments = draws({ { 6, 1, kFirstIndex, 0, 0 }, { 6, 1, kFirstIndex, 0, 1 }, { 6, 1, kFirstIndex, 0, 2 } });
@@ -400,13 +329,17 @@ TEST_F(D3D12Instance, AnotherBufferSaysHowMany)
 	} };
 	for (std::uint32_t i = 0; i < 3; ++i) {
 		EXPECT_EQ(drawn([&] {
+			if (i == 0) {
+				list->barrier(arguments, ResourceState::ShaderRead, ResourceState::IndirectArgument);
+				list->barrier(counts, ResourceState::ShaderRead, ResourceState::IndirectArgument);
+			}
 			list->setInstanceBuffer(instances);
 			list->drawIndexedIndirect(arguments, 0, 3, counts, i * 4);
 		}), expected[i]) << i;
 	}
 }
 
-TEST_F(D3D12Instance, AComputeShaderDecidesWhatIsDrawn)
+TEST_P(GpuInstance, AComputeShaderDecidesWhatIsDrawn)
 {
 	const ComputePipelineHandle keepEven = createPipeline("KeepEven");
 	ASSERT_FALSE(keepEven.isNull());
@@ -422,9 +355,18 @@ TEST_F(D3D12Instance, AComputeShaderDecidesWhatIsDrawn)
 		EXPECT_EQ(drawn([&] {
 			const DrawIndexedArguments empty{ 6, 0, kFirstIndex, 0, 0 };
 			const std::uint32_t zero = 0;
+			// The first frame finds them as they were created, the second as the first one left them.
+			const ResourceState argumentsState = i == 0 ? ResourceState::ShaderRead : ResourceState::IndirectArgument;
+			list->barrier(candidates, ResourceState::ShaderRead, ResourceState::CopyDest);
+			list->barrier(arguments, argumentsState, ResourceState::CopyDest);
+			list->barrier(count, argumentsState, ResourceState::CopyDest);
 			list->updateBuffer(candidates, 0, lists[i].data(), 28);
 			list->updateBuffer(arguments, 0, &empty, sizeof(empty));
 			list->updateBuffer(count, 0, &zero, 4);
+			list->barrier(candidates, ResourceState::CopyDest, ResourceState::ShaderRead);
+			list->barrier(arguments, ResourceState::CopyDest, ResourceState::ShaderWrite);
+			list->barrier(count, ResourceState::CopyDest, ResourceState::ShaderWrite);
+			list->barrier(kept, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 			list->setComputePipeline(keepEven);
 			list->setConstants(0, std::array<std::uint32_t, 4>{ 7 });
 			list->setBuffer(0, candidates);
@@ -441,7 +383,7 @@ TEST_F(D3D12Instance, AComputeShaderDecidesWhatIsDrawn)
 	}
 }
 
-TEST_F(D3D12Instance, AWrongIndirectDrawIsSkipped)
+TEST_P(GpuInstance, AWrongIndirectDrawIsSkipped)
 {
 	const BufferHandle instances = numbers({ 0 });
 	const BufferHandle arguments = draws({ { 6, 1, kFirstIndex, 0, 0 } });
@@ -475,7 +417,7 @@ TEST_F(D3D12Instance, AWrongIndirectDrawIsSkipped)
 
 // --- Indirect dispatches ---
 
-TEST_F(D3D12Instance, ABufferSaysHowManyGroups)
+TEST_P(GpuInstance, ABufferSaysHowManyGroups)
 {
 	// Accumulate adds input to result, 64 numbers per group.
 	const ComputePipelineHandle accumulate = createPipeline("Accumulate");
@@ -485,6 +427,8 @@ TEST_F(D3D12Instance, ABufferSaysHowManyGroups)
 	const BufferHandle arguments = createBuffer(BufferUsage::Storage, groups.data(), sizeof(groups), sizeof(DispatchArguments));
 	ReadbackHandle readback;
 	frame([&] {
+		list->barrier(arguments, ResourceState::ShaderRead, ResourceState::IndirectArgument);
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 		list->setComputePipeline(accumulate);
 		list->setConstants(0, std::array<std::uint32_t, 4>{ 1, 256 });
 		list->setBuffer(0, input);
@@ -500,7 +444,7 @@ TEST_F(D3D12Instance, ABufferSaysHowManyGroups)
 	EXPECT_EQ(take(readback), expected);
 }
 
-TEST_F(D3D12Instance, AWrongIndirectDispatchIsSkipped)
+TEST_P(GpuInstance, AWrongIndirectDispatchIsSkipped)
 {
 	const ComputePipelineHandle accumulate = createPipeline("Accumulate");
 	const BufferHandle input = numbers({ 1 });
@@ -522,12 +466,13 @@ TEST_F(D3D12Instance, AWrongIndirectDispatchIsSkipped)
 		expectError("Indirect dispatch of 12 bytes at byte 4 of a buffer of 12 bytes");
 		list->dispatchIndirect(arguments, 1);
 		expectError("must be a multiple of 4");
+		list->barrier(result, ResourceState::ShaderRead, ResourceState::CopySource);
 		readback = list->readBuffer(result, 0, 4);
 	});
 	EXPECT_EQ(take(readback), (Numbers{ 5 }));
 }
 
-TEST_F(D3D12Instance, ABufferCanBeReadThenWritten)
+TEST_P(GpuInstance, ABufferCanBeReadThenWritten)
 {
 	// Read first, without a barrier: the next one starts from ShaderRead.
 	const ComputePipelineHandle accumulate = createPipeline("Accumulate");
@@ -535,6 +480,7 @@ TEST_F(D3D12Instance, ABufferCanBeReadThenWritten)
 	const BufferHandle second = numbers({ 10 });
 	ReadbackHandle readback;
 	frame([&] {
+		list->barrier(second, ResourceState::ShaderRead, ResourceState::ShaderWrite);
 		list->setComputePipeline(accumulate);
 		list->setConstants(0, std::array<std::uint32_t, 4>{ 1, 1 });
 		list->setBuffer(0, first);
@@ -550,3 +496,5 @@ TEST_F(D3D12Instance, ABufferCanBeReadThenWritten)
 	});
 	EXPECT_EQ(take(readback), (Numbers{ 12 }));
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuInstance);

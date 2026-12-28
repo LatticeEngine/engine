@@ -5,6 +5,12 @@
 ///     lattice_shader_tool --dxc-dir <folder of dxc.exe> --stage vs|ps|cs
 ///                         --input <file.dxil> --output <file.shader> [--source <file.hlsl>]
 ///                         [--kind shader|surface]
+///                         [--spirv <file.spv> --spirv-output <file.shader>]
+///
+/// With --spirv, it also writes the .shader of Vulkan, with the bindings found in the .dxil, and checks that
+/// the SPIR-V has the same ones (ADR-0027, section 6).
+///
+/// It also checks that the inputs of a vertex shader are numbered in their order (ADR-0027, section 3).
 ///
 /// --source only changes the messages: they name the .hlsl file, which the user edits, rather
 /// than the intermediate .dxil. --kind surface also checks that the shader leaves the slots of the
@@ -36,8 +42,10 @@
 #include <utility>
 #include <vector>
 
+#include "RHI/Pipeline.h"
 #include "RHI/Shader.h"
 #include "RHI/ShaderFile.h"
+#include "ShaderTool/Spirv.h"
 
 namespace {
 	using lattice::rhi::ShaderBinding;
@@ -49,6 +57,9 @@ namespace {
 	using lattice::rhi::ShaderValueType;
 	using lattice::rhi::maxSlots;
 	using lattice::rhi::registerLetter;
+	using lattice::shadertool::SpirvResource;
+	using lattice::shadertool::findBindingError;
+	using lattice::shadertool::readSpirvResources;
 	using Microsoft::WRL::ComPtr;
 
 	/// What the command line asks for.
@@ -57,13 +68,15 @@ namespace {
 		std::filesystem::path input;	///< the .dxil written by DXC
 		std::filesystem::path output;	///< the .shader to write
 		std::filesystem::path source;	///< optional: the .hlsl file, named in the messages
+		std::filesystem::path spirv;		///< optional: the .spv of the same shader, written by the DXC of Vulkan
+		std::filesystem::path spirvOutput;	///< with spirv: the .shader of Vulkan to write
 		ShaderStage stage{ShaderStage::Vertex};
 		bool isSurface = false;			///< a surface shader, between the two files of the engine
 	};
 
 	void printUsage()
 	{
-		std::fputs("usage: lattice_shader_tool --dxc-dir <folder> --stage vs|ps|cs --input <file.dxil> --output <file.shader> [--source <file.hlsl>] [--kind shader|surface]\n", stderr);
+		std::fputs("usage: lattice_shader_tool --dxc-dir <folder> --stage vs|ps|cs --input <file.dxil> --output <file.shader> [--source <file.hlsl>] [--kind shader|surface] [--spirv <file.spv> --spirv-output <file.shader>]\n", stderr);
 	}
 
 	/// "vs", "ps" or "cs", as in shader file names (ADR-0017, section 4).
@@ -115,6 +128,12 @@ namespace {
 			else if (name == "--source") {
 				options.source = value;
 			}
+			else if (name == "--spirv") {
+				options.spirv = value;
+			}
+			else if (name == "--spirv-output") {
+				options.spirvOutput = value;
+			}
 			else if (name == "--kind") {
 				if (value != "shader" && value != "surface") {
 					std::fprintf(stderr, "lattice_shader_tool: error: unknown kind %s, expected shader or surface\n", argv[i + 1]);
@@ -131,6 +150,11 @@ namespace {
 
 		if (!hasDxcDir || !hasStage || !hasInput || !hasOutput) {
 			std::fputs("lattice_shader_tool: error: --dxc-dir, --stage, --input and --output are all required\n", stderr);
+			printUsage();
+			return std::nullopt;
+		}
+		if (options.spirv.empty() != options.spirvOutput.empty()) {
+			std::fputs("lattice_shader_tool: error: --spirv and --spirv-output go together\n", stderr);
 			printUsage();
 			return std::nullopt;
 		}
@@ -556,6 +580,48 @@ namespace {
 		return true;
 	}
 
+	/// Whether the inputs of a vertex shader are ATTRIBUTE0, 1, 2... in this order, what the GPU makes itself
+	/// (SV_VertexID) aside. D3D12 finds them by their number, and DXC numbers them for Vulkan in the order they
+	/// are written: this way both are the same (ADR-0027, section 3). Prints an error naming the input if not.
+	bool checkVertexInputs(ID3D12ShaderReflection* reflection, const std::filesystem::path& input)
+	{
+		D3D12_SHADER_DESC desc{};
+		HRESULT hr = reflection->GetDesc(&desc);
+		if (FAILED(hr)) {
+			printError(input, "could not read the shader description", hr);
+			return false;
+		}
+
+		UINT expected = 0;
+		for (UINT i = 0; i < desc.InputParameters; ++i) {
+			D3D12_SIGNATURE_PARAMETER_DESC parameter{};
+			hr = reflection->GetInputParameterDesc(i, &parameter);
+			if (FAILED(hr)) {
+				printError(input, "could not read an input of the vertex shader", hr);
+				return false;
+			}
+			if (parameter.SystemValueType != D3D_NAME_UNDEFINED) {
+				continue;
+			}
+
+			// HLSL does not tell capitals apart in semantics.
+			const bool isAttribute = _stricmp(parameter.SemanticName, "ATTRIBUTE") == 0;
+			if (!isAttribute || parameter.SemanticIndex != expected) {
+				const std::string number = isAttribute || parameter.SemanticIndex != 0 ? std::to_string(parameter.SemanticIndex) : std::string();
+				printError(input, ("reads " + std::string(parameter.SemanticName) + number + " where ATTRIBUTE" + std::to_string(expected)
+					+ " is expected: the inputs of a vertex shader are ATTRIBUTE0, ATTRIBUTE1, ATTRIBUTE2... in this order (ADR-0027)").c_str());
+				return false;
+			}
+			if (expected >= lattice::rhi::kMaxVertexAttributes) {
+				printError(input, ("reads ATTRIBUTE" + std::to_string(expected) + ", the last one is ATTRIBUTE"
+					+ std::to_string(lattice::rhi::kMaxVertexAttributes - 1) + " (ADR-0027)").c_str());
+				return false;
+			}
+			++expected;
+		}
+		return true;
+	}
+
 	/// Writes the bytes to the file, replacing it. Returns whether it worked.
 	bool writeFile(const std::filesystem::path& path, std::span<const std::byte> bytes)
 	{
@@ -565,6 +631,40 @@ namespace {
 		}
 		file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
 		return static_cast<bool>(file);
+	}
+
+	/// Writes the .shader file of a backend. Prints an error, leaves no file and returns false if it cannot.
+	bool writeShaderFile(const std::filesystem::path& output, const ShaderBytecode& shader, ShaderFormat format)
+	{
+		const std::vector<std::byte> file = lattice::rhi::encodeShaderFile(shader, format);
+		if (!writeFile(output, file)) {
+			printError(output, "could not write the shader file");
+			std::error_code ignored;
+			std::filesystem::remove(output, ignored);
+			return false;
+		}
+		return true;
+	}
+
+	/// The bytes of the SPIR-V of a shader, once sure that it reads the same resources as its DXIL, whose bindings
+	/// are given. Prints an error and returns nothing otherwise. shown is the file named when the shader is wrong.
+	std::optional<std::vector<std::byte>> readCheckedSpirv(const std::filesystem::path& spirv, std::span<const ShaderBinding> bindings, const std::filesystem::path& shown)
+	{
+		std::optional<std::vector<std::byte>> code = readFile(spirv);
+		if (!code) {
+			printError(spirv, "could not read the compiled shader");
+			return std::nullopt;
+		}
+		const std::optional<std::vector<SpirvResource>> resources = readSpirvResources(*code);
+		if (!resources) {
+			printError(spirv, "is not SPIR-V: was it compiled with -spirv?");
+			return std::nullopt;
+		}
+		if (const std::optional<std::string> error = findBindingError(bindings, *resources)) {
+			printError(shown, error->c_str());
+			return std::nullopt;
+		}
+		return code;
 	}
 }
 
@@ -601,18 +701,33 @@ int main(int argc, char** argv)
 		return 1;
 	}
 
+	if (options->stage == ShaderStage::Vertex && !checkVertexInputs(reflection.Get(), shown)) {
+		return 1;
+	}
+
+	std::optional<std::vector<std::byte>> spirv;
+	if (!options->spirv.empty()) {
+		spirv = readCheckedSpirv(options->spirv, *bindings, shown);
+		if (!spirv) {
+			return 1;
+		}
+	}
+
 	ShaderBytecode shader;
 	shader.stage = options->stage;
 	shader.code = std::move(*dxil);
 	shader.bindings = std::move(*bindings);
 
-	// Written last, in one go: a failed run leaves no partial .shader for the build to trust.
-	const std::vector<std::byte> file = lattice::rhi::encodeShaderFile(shader, ShaderFormat::DXIL);
-	if (!writeFile(options->output, file)) {
-		printError(options->output, "could not write the shader file");
-		std::error_code ignored;
-		std::filesystem::remove(options->output, ignored);
+	// Written last, once everything is checked: a failed run leaves no .shader for the build to trust.
+	if (!writeShaderFile(options->output, shader, ShaderFormat::DXIL)) {
 		return 1;
+	}
+	if (spirv) {
+		// The same stage and the same bindings: only the code is another.
+		shader.code = std::move(*spirv);
+		if (!writeShaderFile(options->spirvOutput, shader, ShaderFormat::SPIRV)) {
+			return 1;
+		}
 	}
 
 	return 0;

@@ -12,10 +12,6 @@
 #include <string_view>
 #include <vector>
 
-#include <d3d12sdklayers.h>
-
-#include "D3D12/Device.h"
-#include "Logging/Logger.h"
 #include "Math/Vector.h"
 #include "RHI/CommandList.h"
 #include "RHI/Readback.h"
@@ -30,14 +26,13 @@
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
+#include "Support/DeviceTest.h"
 
 // ADR-0025, step 6: boxes that shine by themselves above a mirror. There is no other light: what the mirror shows is
 // what it reflects, and black where it finds nothing.
 
 namespace {
-	using lattice::Logger;
-	using lattice::logging::Category;
-	using lattice::logging::Level;
+	using lattice::tests::DeviceTest;
 	using lattice::math::Quat;
 	using lattice::math::Vec3;
 	using lattice::math::Vec4;
@@ -59,18 +54,6 @@ namespace {
 	const Vec3 kRed(4.0f, 1.0f, 0.5f);
 	const Vec3 kGreen(0.5f, 3.0f, 1.0f);
 
-	class CaptureSink : public lattice::logging::Sink {
-	public:
-		explicit CaptureSink(std::vector<std::string>& errors) : _errors(errors) {}
-		void write(Level level, Category category, std::string_view msg, std::string_view) override
-		{
-			if (category == Category::Renderer && level >= Level::Error)
-				_errors.emplace_back(msg);
-		}
-	private:
-		std::vector<std::string>& _errors;
-	};
-
 	float fromHalf(std::uint16_t half)
 	{
 		const int exponent = (half >> 10) & 0x1F;
@@ -91,25 +74,13 @@ namespace {
 		return std::abs(a.x - b.x) <= difference && std::abs(a.y - b.y) <= difference && std::abs(a.z - b.z) <= difference;
 	}
 
-	class D3D12ScreenReflection : public ::testing::Test {
+	class GpuScreenReflection : public DeviceTest {
 	protected:
 		void SetUp() override
 		{
-			Logger& logger = Logger::getInstance();
-			_previousLevel = logger.getMinLevel();
-			logger.clearSinks();
-			logger.setMinLevel(Level::Debug);
-			logger.addSink(std::make_unique<CaptureSink>(errors));
-
-			device = lattice::d3d12::Device::create();
-			if (device == nullptr)
-				GTEST_SKIP() << "no GPU running Direct3D 12 on this machine";
-			// Missing in Release: the messages are then not checked.
-			if (SUCCEEDED(device->nativeDevice().QueryInterface(IID_PPV_ARGS(&_messages))))
-				_messages->ClearStoredMessages();
-			list = device->createCommandList();
-			ASSERT_NE(list, nullptr);
-
+			DeviceTest::SetUp();
+			if (list == nullptr)
+				return;
 			renderer = std::make_unique<Renderer>(*device, lattice::renderer::RendererDesc{ Format::RGBA16Float, Format::Unknown });
 			scene = std::make_unique<Scene>();
 			scene->addSystem(*renderer);
@@ -125,28 +96,7 @@ namespace {
 		{
 			scene.reset();	// before the renderer its components use
 			renderer.reset();
-			if (device != nullptr) {
-				device->waitIdle();
-				Logger::getInstance().flush();
-				for (const std::string& error : errors)
-					ADD_FAILURE() << error;
-				for (UINT64 i = 0; _messages && i < _messages->GetNumStoredMessages(); ++i) {
-					SIZE_T length = 0;
-					_messages->GetMessage(i, nullptr, &length);
-					std::vector<std::byte> storage(length);
-					auto* message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
-					_messages->GetMessage(i, message, &length);
-					if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
-						ADD_FAILURE() << message->pDescription;
-				}
-			}
-			_messages.Reset();
-			list.reset();
-			device.reset();
-
-			Logger& logger = Logger::getInstance();
-			logger.clearSinks();
-			logger.setMinLevel(_previousLevel);
+			DeviceTest::TearDown();
 		}
 
 		Node& makeBox(const Vec3& position, const Vec3& scale, const Vec3& color)
@@ -215,16 +165,10 @@ namespace {
 			return image;
 		}
 
-		std::vector<std::string> errors;
-		std::unique_ptr<lattice::d3d12::Device> device;
-		std::unique_ptr<lattice::rhi::CommandList> list;
 		std::unique_ptr<Renderer> renderer;
 		std::unique_ptr<Scene> scene;
 		Camera* camera = nullptr;
 		MaterialHandle mirrorMaterial;
-	private:
-		Microsoft::WRL::ComPtr<ID3D12InfoQueue> _messages;
-		Level _previousLevel = Level::Info;
 	};
 
 	// The pixels of found that are not the ones of expected, among those of the lower part where expected has one colour
@@ -255,7 +199,7 @@ namespace {
 }
 
 // The image in a mirror is the one of the same objects upside down, under it.
-TEST_F(D3D12ScreenReflection, AMirrorShowsTheObjectsUpsideDown)
+TEST_P(GpuScreenReflection, AMirrorShowsTheObjectsUpsideDown)
 {
 	makeBox(Vec3(0.0f, -0.75f, 3.0f), Vec3(1.0f, 0.5f, 1.0f), kRed);
 	makeBox(Vec3(0.0f, -0.25f, 3.0f), Vec3(1.0f, 0.5f, 1.0f), kGreen);
@@ -277,7 +221,7 @@ TEST_F(D3D12ScreenReflection, AMirrorShowsTheObjectsUpsideDown)
 }
 
 // Without anti-aliasing the image before is the scene; with it, it is the history, larger than the scene.
-TEST_F(D3D12ScreenReflection, WorksWithASceneSmallerThanTheWindow)
+TEST_P(GpuScreenReflection, WorksWithASceneSmallerThanTheWindow)
 {
 	makeBox(Vec3(0.0f, -0.5f, 3.0f), Vec3(1.0f), kRed);
 	Node& mirror = makeMirror();
@@ -291,7 +235,7 @@ TEST_F(D3D12ScreenReflection, WorksWithASceneSmallerThanTheWindow)
 }
 
 // The box hangs very close to the camera, and nothing is under it in the mirror: rays only pass behind it.
-TEST_F(D3D12ScreenReflection, NothingComesFromBehindAnObject)
+TEST_P(GpuScreenReflection, NothingComesFromBehindAnObject)
 {
 	makeBox(Vec3(0.0f, 0.0f, 1.0f), Vec3(0.1f), kRed);
 	makeMirror();
@@ -303,7 +247,7 @@ TEST_F(D3D12ScreenReflection, NothingComesFromBehindAnObject)
 }
 
 // A wall higher than the image: its reflection stops where the image does.
-TEST_F(D3D12ScreenReflection, FadesNearTheEdgesOfTheImage)
+TEST_P(GpuScreenReflection, FadesNearTheEdgesOfTheImage)
 {
 	makeBox(Vec3(0.0f, 19.0f, 6.0f), Vec3(60.0f, 40.0f, 1.0f), kRed);
 	camera->node().transform()->setRotation(Quat::fromEuler(std::numbers::pi_v<float> / 9.0f, 0.0f, 0.0f));	// 20 degrees down
@@ -321,7 +265,7 @@ TEST_F(D3D12ScreenReflection, FadesNearTheEdgesOfTheImage)
 	EXPECT_TRUE(isEmpty);
 }
 
-TEST_F(D3D12ScreenReflection, FadesNearTheLargestRoughness)
+TEST_P(GpuScreenReflection, FadesNearTheLargestRoughness)
 {
 	makeBox(Vec3(0.0f, -0.25f, 3.0f), Vec3(3.0f, 1.5f, 1.0f), kRed);
 	makeMirror();
@@ -343,7 +287,7 @@ TEST_F(D3D12ScreenReflection, FadesNearTheLargestRoughness)
 }
 
 // The rougher the mirror, the more the edge of a box is blurred.
-TEST_F(D3D12ScreenReflection, ARoughMirrorBlurs)
+TEST_P(GpuScreenReflection, ARoughMirrorBlurs)
 {
 	makeBox(Vec3(-2.0f, -0.25f, 3.0f), Vec3(4.0f, 1.5f, 1.0f), kRed);	// up to the middle
 	makeMirror();
@@ -360,7 +304,7 @@ TEST_F(D3D12ScreenReflection, ARoughMirrorBlurs)
 	}
 }
 
-TEST_F(D3D12ScreenReflection, NeedsAnImageBefore)
+TEST_P(GpuScreenReflection, NeedsAnImageBefore)
 {
 	makeBox(Vec3(0.0f, -0.25f, 3.0f), Vec3(3.0f, 1.5f, 1.0f), kRed);
 	makeMirror();
@@ -384,7 +328,7 @@ TEST_F(D3D12ScreenReflection, NeedsAnImageBefore)
 }
 
 // The image before was made with another exposure.
-TEST_F(D3D12ScreenReflection, FollowsTheExposureAtOnce)
+TEST_P(GpuScreenReflection, FollowsTheExposureAtOnce)
 {
 	makeBox(Vec3(0.0f, -0.25f, 3.0f), Vec3(3.0f, 1.5f, 1.0f), kRed);
 	makeMirror();
@@ -394,7 +338,7 @@ TEST_F(D3D12ScreenReflection, FollowsTheExposureAtOnce)
 }
 
 // The mirror shows the box where it is now, with the colour found where it was.
-TEST_F(D3D12ScreenReflection, FollowsWhatMoves)
+TEST_P(GpuScreenReflection, FollowsWhatMoves)
 {
 	Node& box = makeBox(Vec3(-1.0f, -0.25f, 3.0f), Vec3(1.0f, 1.5f, 1.0f), kRed);
 	makeMirror();
@@ -407,7 +351,7 @@ TEST_F(D3D12ScreenReflection, FollowsWhatMoves)
 }
 
 // An object hides the sky in the mirror.
-TEST_F(D3D12ScreenReflection, ReplacesTheSky)
+TEST_P(GpuScreenReflection, ReplacesTheSky)
 {
 	scene->createNode("sky").addComponent<lattice::renderer::Sky>();
 	Node& sun = scene->createNode("sun");
@@ -422,3 +366,5 @@ TEST_F(D3D12ScreenReflection, ReplacesTheSky)
 	EXPECT_LT(image.at(64, 96).z, first.at(64, 96).z * 0.7f);
 	EXPECT_TRUE(isClose(image.at(10, 110), first.at(10, 110), first.at(10, 110).z * 0.02f));	// nothing there
 }
+
+LATTICE_TEST_ON_EACH_BACKEND(GpuScreenReflection);
