@@ -316,3 +316,81 @@ function(lattice_add_assets target)
     set_target_properties(${target}_assets PROPERTIES FOLDER Assets)
     add_dependencies(${target} ${target}_assets)
 endfunction()
+
+# lattice_add_motifs(<target>
+#     FILES <file.gltf|file.glb> ...
+#     SCALE <metres>    optional: the size of one unit of these files, for the ones not in metres
+# )
+#
+# Turns each model into assets/<Name>.motif next to <target>'s executable (ADR-0026, section 2), with
+# lattice_asset_tool. It runs again when the model, one of the files it reads (.bin) or the tool changes, and
+# a model that cannot be read fails the build. Call it once per set of options.
+function(lattice_add_motifs target)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "" "SCALE" "FILES")
+
+    if(ARG_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "lattice_add_motifs(${target}): unknown arguments ${ARG_UNPARSED_ARGUMENTS}")
+    endif()
+    if(NOT ARG_FILES)
+        message(FATAL_ERROR "lattice_add_motifs(${target}): no FILES")
+    endif()
+    if(NOT TARGET lattice_asset_tool)
+        message(FATAL_ERROR "Motifs of ${target}: the lattice_asset_tool target does not exist")
+    endif()
+
+    set(options "")
+    if(DEFINED ARG_SCALE)
+        list(APPEND options --scale ${ARG_SCALE})
+    endif()
+
+    _lattice_executable_dir(${target} binaryDir executableDir)
+    set(outputDir "${executableDir}/assets")
+    set(intermediateDir "${binaryDir}/assets.dir/$<CONFIG>")
+
+    get_target_property(names ${target} LATTICE_MOTIFS)
+    if(NOT names)
+        set(names "")
+    endif()
+    set(outputs "")
+    set(sources "")
+    foreach(file IN LISTS ARG_FILES)
+        get_filename_component(source ${file} ABSOLUTE)
+        get_filename_component(fileName ${source} NAME)
+        get_filename_component(name ${source} NAME_WLE)
+
+        # Two files would write the same .motif. Windows does not see the case.
+        string(TOLOWER ${name} lowerName)
+        if(lowerName IN_LIST names)
+            message(FATAL_ERROR "lattice_add_motifs(${target}): there are two models named ${name}")
+        endif()
+        list(APPEND names ${lowerName})
+
+        set(output "${outputDir}/${name}.motif")
+        set(depfile "${intermediateDir}/${name}.motif.d")
+        add_custom_command(
+            OUTPUT ${output}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${outputDir} ${intermediateDir}
+            COMMAND $<TARGET_FILE:lattice_asset_tool> --input ${source} --output ${output} --depfile ${depfile} ${options}
+            MAIN_DEPENDENCY ${source}
+            # The tool is built first, and a new tool converts every model again.
+            DEPENDS lattice_asset_tool
+            DEPFILE ${depfile}
+            COMMENT "Converting model ${fileName}"
+            VERBATIM
+        )
+        list(APPEND outputs ${output})
+        list(APPEND sources ${source})
+    endforeach()
+    set_target_properties(${target} PROPERTIES LATTICE_MOTIFS "${names}")
+
+    # One target per call: <target>_motifs, <target>_motifs_2...
+    set(motifsTarget ${target}_motifs)
+    set(number 1)
+    while(TARGET ${motifsTarget})
+        math(EXPR number "${number} + 1")
+        set(motifsTarget ${target}_motifs_${number})
+    endwhile()
+    add_custom_target(${motifsTarget} DEPENDS ${outputs} SOURCES ${sources})
+    set_target_properties(${motifsTarget} PROPERTIES FOLDER Assets)
+    add_dependencies(${target} ${motifsTarget})
+endfunction()

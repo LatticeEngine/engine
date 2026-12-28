@@ -13,6 +13,9 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(lattice_tests
     Asset/MotifFileTests.cpp
+    AssetTool/GltfReaderTests.cpp
+    AssetTool/ModelConverterTests.cpp
+    AssetTool/MotifsTests.cpp
     Core/ClockTests.cpp
     Core/FixedStepperTests.cpp
     Core/TimeTests.cpp
@@ -107,6 +110,7 @@ add_executable(lattice_tests
     Scene/UpdateTests.cpp
 )
 target_link_libraries(lattice_tests PRIVATE
+    lattice_asset_tool_core
     Lattice::Asset
     Lattice::Core
     Lattice::Engine
@@ -167,6 +171,15 @@ lattice_add_surfaces(lattice_tests FILES
     Surfaces/Tangents.surface.hlsl
 )
 
+# The models of MotifsTests.cpp, converted as the ones of a game (ADR-0026, section 2).
+lattice_add_motifs(lattice_tests FILES
+    Motifs/Car.gltf
+)
+lattice_add_motifs(lattice_tests FILES
+    Motifs/Centimetres.gltf
+    SCALE 0.01
+)
+
 include(GoogleTest)
 gtest_discover_tests(lattice_tests)
 
@@ -183,3 +196,9 @@ if(LATTICE_DXC)
                 -DENGINE_DIR=${PROJECT_SOURCE_DIR}/src/Runtime/Renderer/Shaders
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/ShaderTool/RefusedSurfaces.cmake)
 endif()
+
+# What lattice_asset_tool refuses, what it says, and the files it leaves (ADR-0026, section 2).
+add_test(NAME AssetTool.StopsWhereItMust
+    COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:lattice_asset_tool> -DMODELS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/Motifs
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/AssetTool/$<CONFIG>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/AssetTool/RefusedModels.cmake)
