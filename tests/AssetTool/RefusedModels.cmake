@@ -41,6 +41,21 @@ endforeach()
 # An option without a value, between two that have one.
 run(FlipGreen "" --input ${car} --flip-green --output ${output})
 
+# The same for an OBJ file, with its .mtl. A capital in the extension changes nothing.
+file(COPY ${MODELS_DIR}/Roof.obj ${MODELS_DIR}/Roof.mtl DESTINATION "${WORK_DIR}/a folder")
+file(RENAME "${WORK_DIR}/a folder/Roof.obj" "${WORK_DIR}/a folder/Roof.OBJ")
+run(Roof "" --input "${WORK_DIR}/a folder/Roof.OBJ" --output ${output} --depfile ${WORK_DIR}/Roof.d)
+file(READ ${WORK_DIR}/Roof.d list)
+foreach(expected "a\\ folder/Roof.OBJ" "a\\ folder/Roof.mtl" "a\\ folder/Paint.png")
+    string(FIND "${list}" "${expected}" position)
+    if(position EQUAL -1)
+        message(SEND_ERROR "the list of files does not have ${expected}: ${list}")
+    endif()
+endforeach()
+run(Sign "" --input ${MODELS_DIR}/Sign.fbx --output ${output})
+file(WRITE ${WORK_DIR}/Damaged.fbx "not a model")
+run(DamagedFbx "Damaged.fbx: error: it is " --input ${WORK_DIR}/Damaged.fbx --output ${output})
+
 # The error names the model.
 file(WRITE "${WORK_DIR}/a folder/Paint.png" "not an image")
 run(DamagedImage "a folder/Car.gltf: error: image \"Paint.png\" cannot be read" --input ${car} --output ${output})
@@ -51,7 +66,7 @@ run(MissingBin "a folder/Car.gltf: error: its data file Car.bin: the file does n
 file(WRITE ${WORK_DIR}/Damaged.gltf "{ \"asset\": ")
 run(Damaged "Damaged.gltf: error: " --input ${WORK_DIR}/Damaged.gltf --output ${output})
 file(WRITE ${WORK_DIR}/Model.blend "")
-run(OtherFormat "reads .gltf and .glb files" --input ${WORK_DIR}/Model.blend --output ${output})
+run(OtherFormat "reads .gltf, .glb, .fbx and .obj files" --input ${WORK_DIR}/Model.blend --output ${output})
 
 set(panel ${MODELS_DIR}/Centimetres.gltf)
 run(ScaleZero "--scale is" --input ${panel} --output ${output} --scale 0)

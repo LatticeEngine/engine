@@ -5,11 +5,13 @@ add_subdirectory(Libraries)
 
 # Everything but main(), so that lattice_tests can call it.
 add_library(lattice_asset_tool_core STATIC
+    FbxReader.cpp
     GltfReader.cpp
     ImageCompression.cpp
     ImagePreparation.cpp
     MaterialConverter.cpp
     ModelConverter.cpp
+    FbxReader.h
     GltfReader.h
     ImageCompression.h
     ImagePreparation.h

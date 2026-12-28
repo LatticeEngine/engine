@@ -5,11 +5,13 @@ add_library(lattice_asset_tool_libraries STATIC
     ${PROJECT_SOURCE_DIR}/third_party/bc7enc/bc7enc.cpp
     ${PROJECT_SOURCE_DIR}/third_party/bc7enc/rgbcx.cpp
     ${PROJECT_SOURCE_DIR}/third_party/mikktspace/mikktspace.c
+    ${PROJECT_SOURCE_DIR}/third_party/ufbx/ufbx.c
 )
 target_include_directories(lattice_asset_tool_libraries SYSTEM PUBLIC
     ${PROJECT_SOURCE_DIR}/third_party/bc7enc
     ${PROJECT_SOURCE_DIR}/third_party/cgltf
     ${PROJECT_SOURCE_DIR}/third_party/mikktspace
+    ${PROJECT_SOURCE_DIR}/third_party/ufbx
 )
 if(MSVC)
     target_compile_options(lattice_asset_tool_libraries PRIVATE /W0)

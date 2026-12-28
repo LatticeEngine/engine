@@ -1,6 +1,7 @@
 #include "AssetTool/MaterialConverter.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -8,6 +9,8 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <span>
+#include <string>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -73,9 +76,12 @@ namespace lattice::assettool {
 
 		private:
 			enum class Use { Color, Normals, Orm };
+			/// The images of a texture. Color: the colour, then the opacity. Normals: the normals. Orm: the occlusion,
+			/// the roughness, the metal, then the last two in one image.
+			using Sources = std::array<std::uint32_t, 4>;
 			/// What a texture is made of: two materials that ask for the same share it.
 			/// The last one is the alphaCutoff of PrepareOptions, kNoHoles without one.
-			using Key = std::tuple<Use, std::uint32_t, std::uint32_t, float, float>;
+			using Key = std::tuple<Use, Sources, float, float>;
 			static constexpr float kNoHoles = 0.0f;
 
 			/// The alpha that a pixel of the image needs to be visible: the value of the material multiplies it.
@@ -105,11 +111,14 @@ namespace lattice::assettool {
 				material.twoSided = source.twoSided;
 				material.masked = source.masked;
 				material.alphaCutoff = source.alphaCutoff;
-				if (!addTexture({ Use::Color, source.baseColorMap, kNoIndex, 1.0f, cutoffOfImage(source) }, material.baseColorMap)
-						|| !addTexture({ Use::Color, source.emissiveMap, kNoIndex, 1.0f, kNoHoles }, material.emissiveMap)
-						|| !addTexture({ Use::Normals, source.normalMap, kNoIndex, source.normalScale, kNoHoles }, material.normalMap)
-						|| !addTexture({ Use::Orm, source.metallicRoughnessMap, source.occlusionMap,
-							source.occlusionMap != kNoIndex ? source.occlusionStrength : 1.0f, kNoHoles }, material.ormMap))
+				// Without holes, the opacity is never read.
+				const std::uint32_t opacity = source.masked && source.opacityMap != source.baseColorMap ? source.opacityMap : kNoIndex;
+				const bool isPacked = source.roughnessMap == kNoIndex && source.metallicMap == kNoIndex;
+				const Sources orm{ source.occlusionMap, source.roughnessMap, source.metallicMap, isPacked ? source.metallicRoughnessMap : kNoIndex };
+				if (!addTexture({ Use::Color, { source.baseColorMap, opacity, kNoIndex, kNoIndex }, 1.0f, cutoffOfImage(source) }, material.baseColorMap)
+						|| !addTexture({ Use::Color, { source.emissiveMap, kNoIndex, kNoIndex, kNoIndex }, 1.0f, kNoHoles }, material.emissiveMap)
+						|| !addTexture({ Use::Normals, { source.normalMap, kNoIndex, kNoIndex, kNoIndex }, source.normalScale, kNoHoles }, material.normalMap)
+						|| !addTexture({ Use::Orm, orm, source.occlusionMap != kNoIndex ? source.occlusionStrength : 1.0f, kNoHoles }, material.ormMap))
 					return false;
 				_motif.materials.push_back(std::move(material));
 				return true;
@@ -118,16 +127,26 @@ namespace lattice::assettool {
 			/// Gives in index the texture of key, made the first time; kNoIndex if key has no image.
 			bool addTexture(const Key& key, std::uint32_t& index)
 			{
-				const auto& [use, first, second, strength, cutoff] = key;
-				if (first == kNoIndex && second == kNoIndex)
+				const auto& [use, sources, strength, cutoff] = key;
+				// The name of the texture is the one of its main image.
+				std::uint32_t named = kNoIndex;
+				for (const std::size_t i : use == Use::Orm ? Sources{ 3, 1, 2, 0 } : Sources{ 0, 1, 2, 3 })
+					if (named == kNoIndex)
+						named = sources[i];
+				if (named == kNoIndex)
 					return true;
 				if (const auto found = _textures.find(key); found != _textures.end()) {
 					index = found->second;
 					return true;
 				}
 
-				const std::uint32_t named = first != kNoIndex ? first : second;
-				std::optional<Image> image = use == Use::Orm ? packOrm(first, second, strength) : decode(first, use == Use::Color ? ColorSpace::Srgb : ColorSpace::Linear);
+				std::optional<Image> image;
+				if (use == Use::Orm)
+					image = packOrm(sources, strength);
+				else if (use == Use::Color && sources[1] != kNoIndex)
+					image = packOpacity(sources[0], sources[1]);
+				else
+					image = decode(sources[0], use == Use::Color ? ColorSpace::Srgb : ColorSpace::Linear);
 				if (!image)
 					return false;
 				if (use == Use::Normals && _flipsGreen)
@@ -161,42 +180,81 @@ namespace lattice::assettool {
 				return image;
 			}
 
-			/// Occlusion in red, roughness in green, metal in blue. A missing image is white: it changes nothing.
-			std::optional<Image> packOrm(std::uint32_t metallicRoughness, std::uint32_t occlusion, float strength)
+			/// Gives the images the size of the largest one: nothing is lost.
+			static void growToSameSize(std::span<Image> images)
 			{
-				const bool isShared = metallicRoughness == occlusion;
-				std::optional<Image> result;
-				if (metallicRoughness != kNoIndex) {
-					result = decode(metallicRoughness, ColorSpace::Linear);
-					if (!result)
-						return std::nullopt;
+				std::uint32_t width = 0;
+				std::uint32_t height = 0;
+				for (const Image& image : images) {
+					width = std::max(width, image.width);
+					height = std::max(height, image.height);
 				}
-				std::optional<Image> red;
-				if (occlusion != kNoIndex && !isShared) {
-					red = decode(occlusion, ColorSpace::Linear);
-					if (!red)
-						return std::nullopt;
-				}
+				for (Image& image : images)
+					if (image.width != width || image.height != height)
+						image = resizeImage(image, width, height);
+			}
 
-				if (!result) {
-					result = Image{ red->width, red->height, ColorSpace::Linear, {} };
-					result->levels.emplace_back(red->levels[0].size(), kFull);
-				} else if (red) {
-					// The smaller one grows: nothing is lost.
-					const std::uint32_t width = std::max(result->width, red->width);
-					const std::uint32_t height = std::max(result->height, red->height);
-					for (std::optional<Image>* image : { &result, &red })
-						if ((*image)->width != width || (*image)->height != height)
-							**image = resizeImage(**image, width, height);
-				}
+			/// The colour of an image, white if there is none, with the opacity of another one in its alpha.
+			std::optional<Image> packOpacity(std::uint32_t color, std::uint32_t opacity)
+			{
+				std::optional<Image> holes = decode(opacity, ColorSpace::Linear);
+				if (!holes)
+					return std::nullopt;
+				std::optional<Image> result = Image{ holes->width, holes->height, ColorSpace::Srgb, { std::vector<std::byte>(holes->levels[0].size(), kFull) } };
+				if (color != kNoIndex && !(result = decode(color, ColorSpace::Srgb)))
+					return std::nullopt;
 
-				std::vector<std::byte>& pixels = result->levels[0];
-				for (std::size_t i = 0; i < pixels.size(); i += 4) {
-					// Without an occlusion, the red of the other image means nothing.
-					const std::byte value = occlusion == kNoIndex ? kFull : isShared ? pixels[i] : red->levels[0][i];
-					pixels[i] = strength == 1.0f ? value : toByte(1.0f + (toFloat(value) - 1.0f) * strength);
-					pixels[i + 3] = kFull;
+				// An image without an alpha is full there, and says it in grey.
+				std::size_t channel = 0;
+				for (std::size_t i = 3; i < holes->levels[0].size() && channel == 0; i += 4)
+					if (holes->levels[0][i] != kFull)
+						channel = 3;
+
+				std::array<Image, 2> images{ std::move(*result), std::move(*holes) };
+				growToSameSize(images);
+				for (std::size_t i = 0; i < images[0].levels[0].size(); i += 4)
+					images[0].levels[0][i + 3] = images[1].levels[0][i + channel];
+				return std::move(images[0]);
+			}
+
+			/// Occlusion in red, roughness in green, metal in blue. A missing image is white: it changes nothing.
+			std::optional<Image> packOrm(const Sources& sources, float strength)
+			{
+				const auto& [occlusion, roughness, metallic, both] = sources;
+				/// Where a channel of the result comes from.
+				struct Channel {
+					std::uint32_t source;
+					std::size_t channel;	///< in that image
+					std::size_t image{ 0 };	///< in images
+				};
+				std::array<Channel, 3> channels{ { { occlusion, 0 }, both != kNoIndex ? Channel{ both, 1 } : Channel{ roughness, 0 },
+					both != kNoIndex ? Channel{ both, 2 } : Channel{ metallic, 0 } } };
+
+				std::vector<Image> images;	// each one once, even if two channels come from it
+				std::map<std::uint32_t, std::size_t> known;
+				for (Channel& channel : channels) {
+					if (channel.source == kNoIndex)
+						continue;
+					const auto [found, isNew] = known.try_emplace(channel.source, images.size());
+					channel.image = found->second;
+					if (!isNew)
+						continue;
+					std::optional<Image> image = decode(channel.source, ColorSpace::Linear);
+					if (!image)
+						return std::nullopt;
+					images.push_back(std::move(*image));
 				}
+				growToSameSize(images);
+
+				Image result{ images[0].width, images[0].height, ColorSpace::Linear, { std::vector<std::byte>(images[0].levels[0].size(), kFull) } };
+				std::vector<std::byte>& pixels = result.levels[0];
+				for (std::size_t c = 0; c < channels.size(); ++c)
+					if (channels[c].source != kNoIndex)
+						for (std::size_t i = 0; i < pixels.size(); i += 4)
+							pixels[i + c] = images[channels[c].image].levels[0][i + channels[c].channel];
+				if (strength != 1.0f)
+					for (std::size_t i = 0; i < pixels.size(); i += 4)
+						pixels[i] = toByte(1.0f + (toFloat(pixels[i]) - 1.0f) * strength);
 				return result;
 			}
 

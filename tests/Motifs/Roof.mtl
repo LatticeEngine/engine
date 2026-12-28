@@ -1,0 +1,4 @@
+newmtl Tiles
+Kd 0.5 0.5 0.5
+Ns 30
+map_Kd Paint.png

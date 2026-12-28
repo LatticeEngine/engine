@@ -295,8 +295,9 @@ namespace lattice::assettool {
 				if (source.mesh != kNoIndex)
 					node.mesh = meshFor(source.mesh, deformation);
 				// Mirrored along x, like the vertices: a rotation then turns the other way around y and z.
-				node.position = Vec3(-position.x, position.y, position.z) * _options.scale;
-				node.rotation = Quat(rotation.x, -rotation.y, -rotation.z, rotation.w);
+				// With 0 instead of -0, so that the same model gives the same file whatever its format.
+				node.position = Vec3(0.0f - position.x, position.y + 0.0f, position.z + 0.0f) * _options.scale;
+				node.rotation = Quat(rotation.x + 0.0f, 0.0f - rotation.y, 0.0f - rotation.z, rotation.w);
 				node.scale = scale;
 				_motif.nodes.push_back(std::move(node));
 				_deformations.push_back(deformation);

@@ -14,6 +14,7 @@ FetchContent_MakeAvailable(googletest)
 add_executable(lattice_tests
     Asset/AssetManagerTests.cpp
     Asset/MotifFileTests.cpp
+    AssetTool/FbxReaderTests.cpp
     AssetTool/GltfReaderTests.cpp
     AssetTool/ImageCompressionTests.cpp
     AssetTool/ImagePreparationTests.cpp
@@ -179,6 +180,8 @@ lattice_add_surfaces(lattice_tests FILES
 # The models of MotifsTests.cpp, converted as the ones of a game (ADR-0026, section 2).
 lattice_add_motifs(lattice_tests FILES
     Motifs/Car.gltf
+    Motifs/Sign.fbx
+    Motifs/Roof.obj
 )
 lattice_add_motifs(lattice_tests FILES
     Motifs/Centimetres.gltf

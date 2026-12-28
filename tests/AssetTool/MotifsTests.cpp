@@ -69,6 +69,33 @@ TEST(Motifs, AModelIsConvertedByTheBuild)
 	expectNear(box.max, Vec3(0.0f, 1.0f, 0.0f));
 }
 
+TEST(Motifs, AnFbxFileIsConvertedToMetresAndToItsAxes)
+{
+	const std::optional<MotifData> motif = load("Sign.motif");
+	ASSERT_TRUE(motif.has_value());
+	ASSERT_EQ(motif->nodes.size(), 1u);
+	EXPECT_EQ(motif->nodes[0].name, "Sign");
+	expectNear(motif->nodes[0].position, Vec3(-1.0f, 2.0f, 3.0f));
+	const lattice::geometry::AABB box = lattice::renderer::computeBounds(motif->meshes.at(0).parts.at(0).triangles);
+	expectNear(box.min, Vec3(-2.0f, 0.0f, 0.0f));
+	expectNear(box.max, Vec3(0.0f, 1.0f, 0.0f));
+	EXPECT_EQ(motif->materials.at(0).name, "Metal");
+	EXPECT_EQ(motif->materials[0].baseColor, lattice::math::Vec4(0.25f, 0.5f, 0.75f, 1.0f));
+	EXPECT_FLOAT_EQ(motif->materials[0].roughness, 0.25f);
+}
+
+TEST(Motifs, AnObjFileIsReadWithItsMaterials)
+{
+	const std::optional<MotifData> motif = load("Roof.motif");
+	ASSERT_TRUE(motif.has_value());
+	EXPECT_EQ(motif->nodes.at(0).name, "Roof");
+	const lattice::geometry::AABB box = lattice::renderer::computeBounds(motif->meshes.at(0).parts.at(0).triangles);
+	expectNear(box.min, Vec3(-2.0f, 0.0f, 0.0f));
+	expectNear(box.max, Vec3(0.0f, 1.0f, 0.0f));
+	EXPECT_EQ(motif->materials.at(0).name, "Tiles");
+	EXPECT_EQ(motif->textures.at(motif->materials[0].baseColorMap).name, "Paint.png");
+}
+
 TEST(Motifs, TheOptionsOfTheBuildAreApplied)
 {
 	const std::optional<MotifData> motif = load("Centimetres.motif");

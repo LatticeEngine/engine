@@ -2,12 +2,15 @@
 /// lattice_asset_tool (ADR-0026, section 2): reads a model made by an artist and writes the .motif file
 /// that the engine loads.
 ///
-///     lattice_asset_tool --input <file.gltf|file.glb> --output <file.motif>
+///     lattice_asset_tool --input <file.gltf|file.glb|file.fbx|file.obj> --output <file.motif>
 ///                        [--depfile <file.d>] [--scale <metres in one unit of the file>]
 ///                        [--flip-green]
 ///
 /// --depfile receives the list of the files it read, in the format of make: the build then runs the tool
 /// again when one of them changes.
+///
+/// --scale is for a file in other units than its format says: an OBJ file is taken in metres, an FBX file in the
+/// unit it gives.
 ///
 /// --flip-green is for a model whose normal maps were made for DirectX or Unreal: their relief looks inside out
 /// without it.
@@ -31,6 +34,7 @@
 #include <vector>
 
 #include "Asset/MotifFile.h"
+#include "AssetTool/FbxReader.h"
 #include "AssetTool/GltfReader.h"
 #include "AssetTool/ModelConverter.h"
 
@@ -131,15 +135,16 @@ namespace {
 	{
 		std::string extension = options.input.extension().string();
 		std::transform(extension.begin(), extension.end(), extension.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
-		if (extension != ".gltf" && extension != ".glb") {
-			printError(options.input, "the tool reads .gltf and .glb files");
+		const bool isGltf = extension == ".gltf" || extension == ".glb";
+		if (!isGltf && extension != ".fbx" && extension != ".obj") {
+			printError(options.input, "the tool reads .gltf, .glb, .fbx and .obj files");
 			return 1;
 		}
 
 		std::vector<std::filesystem::path> files;
 		Report report;
 		std::optional<lattice::asset::MotifData> motif;
-		if (const std::optional<SourceModel> model = lattice::assettool::readGltf(options.input, files, report))
+		if (const std::optional<SourceModel> model = isGltf ? lattice::assettool::readGltf(options.input, files, report) : lattice::assettool::readFbx(options.input, files, report))
 			motif = lattice::assettool::convertModel(*model, options.convert, report);
 		if (!motif) {
 			printError(options.input, report.error);

@@ -6,6 +6,9 @@
 *.lo
 *.o
 *.obj
+# But .obj is a 3D model too: the ones of these folders are kept.
+!/src/**/Assets/**/*.obj
+!/tests/Motifs/*.obj
 
 # Precompiled Headers
 *.gch

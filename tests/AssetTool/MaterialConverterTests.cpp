@@ -222,6 +222,46 @@ TEST_F(MaterialConverter, OcclusionRoughnessAndMetalGoIntoOneImage)
 	}
 }
 
+// FBX and OBJ files have an image for each.
+TEST_F(MaterialConverter, RoughnessAndMetalCanBeInTwoImages)
+{
+	SourceModel model;
+	model.images = { file("Rough", 8, 8, [](std::uint32_t x, std::uint32_t) { return Pixel{ static_cast<int>(x * 30), 1, 2, 255 }; }),
+		file("Metal", 4, 4, [](std::uint32_t, std::uint32_t) { return Pixel{ 70, 3, 4, 255 }; }), file("Both", 8, 8, slopes) };
+	const auto expectOrm = [&](const SourceMaterial& material, const Painter& expected) {
+		model.materials = { material };
+		const MotifData motif = convert(model);
+		ASSERT_EQ(motif.textures.size(), 1u);
+		EXPECT_EQ(motif.textures[motif.materials.at(0).ormMap].hash, hashOf(paint(8, 8, ColorSpace::Linear, expected)));
+	};
+	expectOrm({ .roughnessMap = 0, .metallicMap = 1 }, [](std::uint32_t x, std::uint32_t) { return Pixel{ 255, static_cast<int>(x * 30), 70, 255 }; });
+	expectOrm({ .roughnessMap = 0 }, [](std::uint32_t x, std::uint32_t) { return Pixel{ 255, static_cast<int>(x * 30), 255, 255 }; });
+	expectOrm({ .metallicRoughnessMap = 2, .roughnessMap = 0 }, [](std::uint32_t x, std::uint32_t) { return Pixel{ 255, static_cast<int>(x * 30), 255, 255 }; });
+	expectOrm({ .roughnessMap = 0, .metallicMap = 0, .occlusionMap = 0 }, [](std::uint32_t x, std::uint32_t) { const int v = static_cast<int>(x * 30); return Pixel{ v, v, v, 255 }; });
+}
+
+TEST_F(MaterialConverter, TheHolesCanBeInAnotherImage)
+{
+	const auto column = [](std::uint32_t x) { return x < 4 ? 0 : 255; };
+	SourceModel model;
+	model.images = { file("Color", 8, 8, slopes), file("Grey", 8, 8, [&](std::uint32_t x, std::uint32_t) { return Pixel{ column(x), column(x), column(x), 255 }; }),
+		file("Alpha", 8, 8, [&](std::uint32_t x, std::uint32_t) { return Pixel{ 9, 9, 9, column(x) }; }) };
+	const auto colorOf = [&](const SourceMaterial& material) {
+		model.materials = { material };
+		const MotifData motif = convert(model);
+		return motif.materials.at(0).baseColorMap != kNoIndex ? motif.textures.at(motif.materials[0].baseColorMap).hash : 0;
+	};
+	const auto expected = [&](const Painter& pixel) {
+		return lattice::assettool::compressImage(lattice::assettool::prepareImage(paint(8, 8, ColorSpace::Srgb, pixel), { .alphaCutoff = 0.5f }), ImageContent::Values).hash;
+	};
+	const std::uint64_t holes = expected([&](std::uint32_t x, std::uint32_t y) { Pixel p = slopes(x, y); p[3] = column(x); return p; });
+	EXPECT_EQ(colorOf({ .baseColorMap = 0, .opacityMap = 1, .masked = true }), holes);	// white is solid
+	EXPECT_EQ(colorOf({ .baseColorMap = 0, .opacityMap = 2, .masked = true }), holes);	// its alpha, not its grey
+	EXPECT_EQ(colorOf({ .opacityMap = 1, .masked = true }), expected([&](std::uint32_t x, std::uint32_t) { return Pixel{ 255, 255, 255, column(x) }; }));
+	EXPECT_EQ(colorOf({ .baseColorMap = 2, .opacityMap = 2, .masked = true }), expected([&](std::uint32_t x, std::uint32_t) { return Pixel{ 9, 9, 9, column(x) }; }));
+	EXPECT_EQ(colorOf({ .baseColorMap = 0, .opacityMap = 1 }), hashOf(paint(8, 8, ColorSpace::Srgb, slopes)));	// nothing is masked
+}
+
 TEST_F(MaterialConverter, TheSmallerOfTwoImagesGrows)
 {
 	SourceModel model;

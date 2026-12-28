@@ -10,7 +10,7 @@
 
 namespace lattice::assettool {
 	struct ConvertOptions {
-		float scale{ 1.0f };	///< metres in one unit of the file
+		float scale{ 1.0f };	///< metres in one unit of the SourceModel, which its reader may have converted
 		bool flipGreen{ false };	///< the green of its normal maps goes down, as for DirectX and Unreal
 	};
 

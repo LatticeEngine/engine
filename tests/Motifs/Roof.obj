@@ -1,0 +1,13 @@
+# In metres: this format does not say it.
+mtllib Roof.mtl
+o Roof
+v 0 0 0
+v 2 0 0
+v 2 1 0
+v 0 1 0
+vt 0 0
+vt 1 0
+vt 1 1
+vt 0 1
+usemtl Tiles
+f 1/1 2/2 3/3 4/4
