@@ -2,10 +2,11 @@
 
 /// @file
 /// Free functions of the platform layer: the event pump, key names (ADR-0013, section 4) and the
-/// executable's folder (ADR-0017).
+/// executable's folder (ADR-0017), the folder of the user's data (ADR-0029).
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "Platform/Event.h"
@@ -25,5 +26,11 @@ namespace lattice::platform {
 	/// shaders (ADR-0017, section 4). Independent of the current directory, so it holds however
 	/// the program was started. Empty if the system cannot tell.
 	[[nodiscard]] std::filesystem::path executableDirectory();
+
+	/// Where program can write for the current user, even when the folder of the executable is
+	/// protected (ADR-0029, section 11): %LOCALAPPDATA%\<program> on Windows. The folder may not exist
+	/// yet. Empty if the system cannot tell.
+	/// @param program The name of the program, in ASCII.
+	[[nodiscard]] std::filesystem::path userDataDirectory(std::string_view program);
 
 }

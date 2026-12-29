@@ -5,19 +5,42 @@
 #include <cstdint>
 #include <thread>
 #include <variant>
+#include <filesystem>
+#include <vector>
 
+#include "Logging/LogFile.h"
 #include "Logging/Logger.h"
 #include "Platform/Platform.h"
 #include "RHI/CreateDevice.h"
 #include "RHI/Texture.h"
 
 namespace lattice::engine {
+	namespace {
+		// The folder of the logs in directory. Empty if directory is: "log" alone would be in the current directory.
+		std::filesystem::path logFolder(const std::filesystem::path& directory)
+		{
+			return directory.empty() ? std::filesystem::path() : directory / "log";
+		}
+	}
+
 	Application::Application(const ApplicationDesc& desc)
 		: _desc(desc)
 		, _window(platform::Window::create(desc.window))
 		, _stepper(desc.fixedTimeStep, desc.maxFixedStepsPerFrame)
 	{
 		_time.fixedDeltaTime = static_cast<float>(desc.fixedTimeStep);
+
+		if (!desc.logName.empty())
+		{
+			// The best folder first. Before the first message below, so that the file has them all.
+			const std::vector<std::filesystem::path> folders{ logFolder(platform::executableDirectory()), logFolder(platform::userDataDirectory(desc.logName)) };
+			const std::filesystem::path log = logging::startLogFile(folders, desc.logName, std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()));
+
+			if (log.empty())
+				LATTICE_LOG_WARN(Core, "No folder accepts the log file");
+			else
+				LATTICE_LOG_INFO(Core, "Log file: {}", log.string());
+		}
 
 		// Each step needs the one before: the first failure stops, and run() returns 1.
 		if (!_window) {

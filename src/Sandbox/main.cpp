@@ -539,6 +539,7 @@ namespace
 int main(int argc, char** argv)
 {
 	lattice::engine::ApplicationDesc desc;
+	desc.logName = "lattice_app";	// log/lattice_app_<date>_<time>.log, next to the executable
 	desc.window.title = "Lattice Sandbox";
 	// -d3d12 or -vulkan: the command line wins over the code (ADR-0016, section 4).
 	if (const auto backend = lattice::rhi::parseBackend(std::span<const char* const>(argv, static_cast<std::size_t>(argc))))

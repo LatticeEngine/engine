@@ -2,16 +2,24 @@
 
 #include <chrono>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
+#include <memory>
 #include <string>
+#include <system_error>
 #include <type_traits>
 #include <variant>
 #include <vector>
 
 #include "D3D12/Device.h"
 #include "Engine/Application.h"
+#include "Logging/Logger.h"
+#include "Logging/Sink/ConsoleSink.h"
 #include "Platform/Event.h"
 #include "Platform/Key.h"
+#include "Platform/Platform.h"
 #include "Platform/Window.h"
 #include "Scene/Component.h"
 #include "Scene/Node.h"
@@ -130,6 +138,84 @@ TEST(EngineApplicationDesc, Defaults)
 	EXPECT_EQ(desc.maxFixedStepsPerFrame, 5);
 	EXPECT_DOUBLE_EQ(desc.maxFrameTime, 0.25);
 	EXPECT_EQ(desc.targetFrameRate, 0);
+	EXPECT_TRUE(desc.logName.empty());	// no file unless a program asks for one
+}
+
+// =============================================================================================
+// The log file (ADR-0029, section 11)
+// =============================================================================================
+
+namespace {
+	namespace fs = std::filesystem;
+
+	// The logs of the tests are in log/ next to lattice_tests.exe: found by their name, and removed at the end.
+	class ApplicationLog : public ::testing::Test {
+	protected:
+		static constexpr const char* kName = "lattice_log_test";
+
+		void SetUp() override { removeLogs(); }
+
+		void TearDown() override
+		{
+			// Closes the file, which can then be removed.
+			lattice::Logger::getInstance().clearSinks();
+			lattice::Logger::getInstance().addSink(std::make_unique<lattice::logging::ConsoleSink>());
+			removeLogs();
+		}
+
+		static std::vector<fs::path> logs()
+		{
+			std::vector<fs::path> found;
+			std::error_code ignored;	// the folder may not exist
+			for (const fs::directory_entry& entry : fs::directory_iterator(lattice::platform::executableDirectory() / "log", ignored))
+				if (entry.path().filename().wstring().starts_with(L"lattice_log_test_"))
+					found.push_back(entry.path());
+			return found;
+		}
+
+		static void removeLogs()
+		{
+			std::error_code ignored;
+			for (const fs::path& path : logs())
+				fs::remove(path, ignored);
+		}
+
+		static std::string read(const fs::path& path)
+		{
+			std::ifstream file(path);
+			return { std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>() };
+		}
+	};
+}
+
+TEST_F(ApplicationLog, IsInAFolderNextToTheExecutableAndSaysWhereItIs)
+{
+	ApplicationDesc desc = hidden();
+	desc.logName = kName;
+	const Application app(desc);
+
+	ASSERT_EQ(logs().size(), 1u);
+	lattice::Logger::getInstance().clearSinks();	// writes what waits in memory
+	EXPECT_NE(read(logs()[0]).find(logs()[0].filename().string()), std::string::npos);
+}
+
+TEST_F(ApplicationLog, HoldsWhatTheDeviceSays)
+{
+	if (!hasGpu())
+		GTEST_SKIP() << "no Direct3D 12 device on this machine";
+	ApplicationDesc desc = hidden();
+	desc.logName = kName;
+	const Application app(desc);
+
+	ASSERT_EQ(logs().size(), 1u);
+	lattice::Logger::getInstance().clearSinks();
+	EXPECT_NE(read(logs()[0]).find("GPU: "), std::string::npos);
+}
+
+TEST_F(ApplicationLog, IsNotWrittenWithoutAName)
+{
+	const Application app(hidden());
+	EXPECT_TRUE(logs().empty());
 }
 
 // =============================================================================================

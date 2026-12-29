@@ -5,11 +5,13 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <shlobj.h>		// SHGetKnownFolderPath; after windows.h
 
 namespace lattice::platform {
 
@@ -78,6 +80,24 @@ namespace lattice::platform {
 
 		// ...\Debug\lattice_app.exe -> ...\Debug
 		return std::filesystem::path(path).parent_path();
+	}
+
+	std::filesystem::path userDataDirectory(std::string_view program)
+	{
+		// Windows allocates the text of the answer, and writes its address in folder.
+		PWSTR folder = nullptr;
+		const HRESULT result = SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &folder);	// nullptr: the current user
+
+		std::filesystem::path directory;
+		if (SUCCEEDED(result))
+			directory = folder;
+
+		CoTaskMemFree(folder);
+
+		if (directory.empty())
+			return {};
+
+		return directory / program;
 	}
 
 }

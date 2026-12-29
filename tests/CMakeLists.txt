@@ -62,6 +62,9 @@ add_executable(lattice_tests
     Image/LoadImageTests.cpp
     Image/MipmapTests.cpp
     IO/ByteTests.cpp
+    Logging/FileSinkTests.cpp
+    Logging/LogFileTests.cpp
+    Logging/LogHistoryTests.cpp
     Logging/LoggerTests.cpp
     Math/ColorTests.cpp
     Math/MathsGeneralTests.cpp
@@ -70,6 +73,7 @@ add_executable(lattice_tests
     Math/VectorTests.cpp
     Platform/EventTests.cpp
     Platform/ExecutableDirectoryTests.cpp
+    Platform/UserDataDirectoryTests.cpp
     Platform/InputTests.cpp
     Platform/Win32InputTests.cpp
     Platform/WindowTests.cpp

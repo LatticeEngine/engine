@@ -5,6 +5,7 @@
 /// (ADR-0013, step 4; ADR-0016, section 6; ADR-0021, section 10).
 
 #include <memory>
+#include <string>
 
 #include "Asset/AssetManager.h"
 #include "Math/Vector.h"
@@ -28,6 +29,9 @@ namespace lattice::engine {
 	/// How an Application starts: its window and the settings of its main loop.
 	struct ApplicationDesc 
 	{
+		/// The name of the log of this run, in ASCII: "lattice_app" gives log/lattice_app_<date>_<time>.log, next to the executable, or in
+		/// platform::userDataDirectory if its folder is protected (ADR-0029, section 11). Empty: no file.
+		std::string logName;
 		platform::WindowDesc window;		///< the main window
 		double fixedTimeStep = 1.0 / 50.0;	///< seconds of one fixed step (50 Hz)
 		int maxFixedStepsPerFrame = 5;		///< fixed steps run at most per frame; the time left over is dropped
@@ -46,7 +50,7 @@ namespace lattice::engine {
 	/// Not copyable nor movable: it owns the window and the scene, which cannot move.
 	class Application {
 	public:
-		/// Creates the window, then the device, the swap chain of the window, the depth buffer, the
+		/// Creates the window, opens the log file, then creates the device, the swap chain of the window, the depth buffer, the
 		/// command list of the frames and the renderer, a system of the scene. If one fails, an error is logged and run() returns 1.
 		explicit Application(const ApplicationDesc& desc);
 		/// Waits for the GPU, then destroys the scene, the assets, the renderer, the command list, the swap chain,
