@@ -23,7 +23,7 @@
 #include "Renderer/AtmosphereImages.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Light.h"
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
 #include "Renderer/Sky.h"
@@ -48,7 +48,7 @@ namespace {
 	using lattice::renderer::Light;
 	using lattice::renderer::LightType;
 	using lattice::renderer::MaterialHandle;
-	using lattice::renderer::MeshRenderer;
+	using lattice::renderer::MeshComponent;
 	using lattice::renderer::Renderer;
 	using lattice::renderer::Sky;
 	using lattice::renderer::sunTransmittance;
@@ -148,7 +148,7 @@ namespace {
 			renderer->material(material)->set("roughness", 1.0f);
 			Node& node = scene->createNode("object");
 			node.addComponent<Transform>(position);
-			node.addComponent<MeshRenderer>(renderer->createMesh(mesh, "Object"), material);
+			node.addComponent<MeshComponent>(renderer->createMesh(mesh, "Object"), material);
 			return node;
 		}
 
@@ -541,7 +541,7 @@ TEST_P(GpuSky, IsSeenInAMirror)
 	renderer->material(metal)->set("roughness", 0.0f);
 	Node& mirror = scene->createNode("mirror");
 	mirror.addComponent<Transform>(Vec3(0.0f, 2.0f, 1.0f), Quat::fromEuler(toRadians(-90.0f), 0.0f, 0.0f));	// it faces -Z
-	mirror.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(4.0f, 4.0f), "Mirror"), metal);
+	mirror.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makePlane(4.0f, 4.0f), "Mirror"), metal);
 	sunNode->getComponent<Light>()->setSourceAngle(0.0f);	// no disc
 	render();
 	const Image reflection = drawn;

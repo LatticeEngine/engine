@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file
-/// MeshRenderer: the component that makes a node visible (ADR-0021, section 2).
+/// MeshComponent: the component that makes a node visible (ADR-0021, section 2).
 
 #include <cstdint>
 #include <tuple>
@@ -22,19 +22,19 @@ namespace lattice::renderer {
 	/// While its node is active, it is known by the Renderer of its scene (Scene::addSystem); in a scene
 	/// without one, it does nothing.
 	///
-	/// With a null mesh or material, the object is not drawn. If one was destroyed, it is not drawn
-	/// either, and an error is logged, once.
+	/// With a null mesh, the object is not drawn. With a null material, it is drawn with a checkerboard, meant to be
+	/// noticed (ADR-0029, section 2). If one of them was destroyed, the same happens, and an error is logged, once.
 	///
 	/// A negative scale draws the mesh as in a mirror: a left wheel can be made from the right one.
-	class MeshRenderer final : public scene::Component {
+	class MeshComponent final : public scene::Component {
 	public:
 		/// Added with it if the node has none.
 		using Requires = std::tuple<scene::Transform>;
 
 		/// Nothing to draw yet.
-		MeshRenderer() = default;
+		MeshComponent() = default;
 		/// Draws mesh with material.
-		MeshRenderer(MeshHandle mesh, MaterialHandle material) noexcept : _mesh(mesh), _material(material) {}
+		MeshComponent(MeshHandle mesh, MaterialHandle material) noexcept : _mesh(mesh), _material(material) {}
 
 		/// @name What it draws
 		/// @{

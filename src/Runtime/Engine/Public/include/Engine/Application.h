@@ -46,7 +46,7 @@ namespace lattice::engine {
 	/// Each frame: events, time, fixed steps, update, render, then the frame limiter.
 	///
 	/// The objects of the scene are drawn by themselves: a game adds a renderer::Camera and
-	/// renderer::MeshRenderers to its nodes, and writes no drawing code.
+	/// renderer::MeshComponents to its nodes, and writes no drawing code.
 	/// Not copyable nor movable: it owns the window and the scene, which cannot move.
 	class Application {
 	public:
@@ -77,7 +77,7 @@ namespace lattice::engine {
 		/// The scene the loop updates.
 		[[nodiscard]] scene::Scene& scene() noexcept;
 
-		/// Draws the scene: makes the meshes and the materials its MeshRenderers use. Only valid when
+		/// Draws the scene: makes the meshes and the materials its MeshComponents use. Only valid when
 		/// run() can start (see run()).
 		[[nodiscard]] renderer::Renderer& renderer() noexcept;
 		/// Loads the models of assets/, next to the executable (ADR-0026). Only valid when run() can start

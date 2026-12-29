@@ -1,11 +1,11 @@
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 
 #include "Renderer/Renderer.h"
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 
 namespace lattice::renderer {
-	void MeshRenderer::setMesh(MeshHandle mesh)
+	void MeshComponent::setMesh(MeshHandle mesh)
 	{
 		_mesh = mesh;
 		_missingLogged = false;
@@ -13,13 +13,13 @@ namespace lattice::renderer {
 			_renderer->updateBox(*this);
 	}
 
-	void MeshRenderer::setMaterial(MaterialHandle material) noexcept
+	void MeshComponent::setMaterial(MaterialHandle material) noexcept
 	{
 		_material = material;
 		_missingLogged = false;
 	}
 
-	void MeshRenderer::onEnable()
+	void MeshComponent::onEnable()
 	{
 		if (_renderer != nullptr)
 			return;
@@ -28,7 +28,7 @@ namespace lattice::renderer {
 			_renderer->add(*this);
 	}
 
-	void MeshRenderer::onDisable()
+	void MeshComponent::onDisable()
 	{
 		if (_renderer != nullptr)
 			_renderer->remove(*this);

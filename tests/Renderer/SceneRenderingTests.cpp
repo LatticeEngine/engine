@@ -23,7 +23,7 @@
 #include "RHI/Readback.h"
 #include "RHI/Texture.h"
 #include "Renderer/Camera.h"
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
 #include "Scene/Node.h"
@@ -31,7 +31,7 @@
 #include "Scene/Transform.h"
 #include "Support/DeviceTest.h"
 
-// ADR-0021, steps 6, 7 and 11: the Camera and the MeshRenderers of a scene, drawn by the Renderer, then the
+// ADR-0021, steps 6, 7 and 11: the Camera and the MeshComponents of a scene, drawn by the Renderer, then the
 // exposure and the tone mapping. The tests of drawing run on each backend.
 
 namespace {
@@ -42,8 +42,8 @@ namespace {
 	using lattice::math::Vec4;
 	using lattice::renderer::Camera;
 	using lattice::renderer::MaterialHandle;
+	using lattice::renderer::MeshComponent;
 	using lattice::renderer::MeshHandle;
-	using lattice::renderer::MeshRenderer;
 	using lattice::renderer::Renderer;
 	using lattice::rhi::Format;
 	using lattice::rhi::ReadbackData;
@@ -159,7 +159,7 @@ namespace {
 		{
 			Node& node = scene->createNode("cube");
 			node.addComponent<Transform>(position);
-			node.addComponent<MeshRenderer>(cube(), material);
+			node.addComponent<MeshComponent>(cube(), material);
 			return node;
 		}
 
@@ -312,11 +312,11 @@ TEST(RendererCamera, OneMoreEvIsHalfTheLight)
 	EXPECT_NEAR(camera.exposureFactor(), 2.0f / 1.2f, 1e-6f);
 }
 
-TEST(RendererMeshRenderer, WithoutARendererItDoesNothing)
+TEST(RendererMeshComponent, WithoutARendererItDoesNothing)
 {
 	Scene scene;
 	Node& node = scene.createNode("cube");
-	MeshRenderer& object = node.addComponent<MeshRenderer>(MeshHandle{ 3, 1 }, MaterialHandle{ 4, 1 });
+	MeshComponent& object = node.addComponent<MeshComponent>(MeshHandle{ 3, 1 }, MaterialHandle{ 4, 1 });
 	EXPECT_NE(node.transform(), nullptr);
 	object.setMesh(MeshHandle{ 5, 1 });
 	object.setMaterial(MaterialHandle{ 6, 1 });
@@ -375,7 +375,7 @@ TEST_P(GpuScene, NormalsStayPerpendicularWhenStretched)
 	parent.addComponent<Transform>(Vec3(0.0f, 0.0f, 0.0f), Quat::IDENTITY, Vec3(1.0f, 3.0f, 1.0f));
 	Node& node = scene->createNode("plane", parent);
 	node.addComponent<Transform>(Vec3(0.0f, 0.0f, 0.0f), Quat::fromAxisAngle(Vec3::UNIT_X, -kPi / 4.0f));
-	node.addComponent<MeshRenderer>(plane, renderer->createMaterial({ .surface = "Normals" }));
+	node.addComponent<MeshComponent>(plane, renderer->createMaterial({ .surface = "Normals" }));
 	update();
 	render();
 	// Up and towards the camera, (0, 1, -1), then divided by the scale: (0, 1/3, -1).
@@ -404,7 +404,7 @@ TEST_P(GpuScene, AMovedObjectIsFollowed)
 	Node& parent = scene->createNode("parent");
 	parent.addComponent<Transform>(Vec3(100.0f, 0.0f, 0.0f));
 	Node& node = scene->createNode("cube", parent);
-	node.addComponent<MeshRenderer>(cube(), colored(kRed));
+	node.addComponent<MeshComponent>(cube(), colored(kRed));
 	update();
 	render();
 	EXPECT_EQ(renderer->stats().draws, 0u);
@@ -469,7 +469,7 @@ TEST_P(GpuScene, ADestroyedObjectIsNotDrawn)
 	Node& third = makeCube(Vec3(-1.0f, 0.0f, 0.0f), red);
 	update();
 	scene->destroy(first);
-	second.removeComponent(*second.getComponent<MeshRenderer>());
+	second.removeComponent(*second.getComponent<MeshComponent>());
 	third.transform()->setPosition(Vec3(-1.0f, 0.5f, 0.0f));	// the others still move
 	update();
 	render();
@@ -482,7 +482,7 @@ TEST_P(GpuScene, ANodeCanShowSeveralMeshes)
 {
 	makeCamera();
 	Node& node = makeCube(Vec3(0.0f, 0.0f, 0.0f), colored(kRed));
-	MeshRenderer& second = node.addComponent<MeshRenderer>(cube(), colored(kGreen));
+	MeshComponent& second = node.addComponent<MeshComponent>(cube(), colored(kGreen));
 	update();
 	render();
 	EXPECT_EQ(renderer->stats().draws, 2u);
@@ -499,7 +499,7 @@ TEST_P(GpuScene, ANodeCanShowSeveralMeshes)
 TEST_P(GpuScene, AnotherMeshOrMaterial)
 {
 	makeCamera();
-	MeshRenderer& object = *makeCube(Vec3(0.0f, 0.0f, 0.0f), colored(kRed)).getComponent<MeshRenderer>();
+	MeshComponent& object = *makeCube(Vec3(0.0f, 0.0f, 0.0f), colored(kRed)).getComponent<MeshComponent>();
 	update();
 	object.setMaterial(colored(kGreen));
 	render();
@@ -514,7 +514,43 @@ TEST_P(GpuScene, AnotherMeshOrMaterial)
 	object.setMesh(cube());
 	object.setMaterial({});
 	render();
-	EXPECT_EQ(renderer->stats().draws, 0u);	// null is not an error
+	EXPECT_EQ(renderer->stats().draws, 1u);	// the checkerboard; null is not an error
+}
+
+TEST_P(GpuScene, AnObjectWithoutAMaterialIsACheckerboard)
+{
+	makeCamera();
+	makeCube(Vec3(0.0f, 0.0f, 0.0f), {});
+	update();
+	// The face of the cube is at 1.5 m, where the image is 3 m wide: 64 pixels, and 8 for each square.
+	render(192, 192);
+	EXPECT_EQ(renderer->stats().draws, 1u);
+
+	const Vec3 magenta(1.0f, 0.0f, 1.0f);
+	const bool firstIsMagenta = at(68, 68).x > 0.5f;
+	for (std::uint32_t row = 0; row < 8; ++row)
+		for (std::uint32_t column = 0; column < 8; ++column) {
+			SCOPED_TRACE("square " + std::to_string(column) + ", " + std::to_string(row));
+			const bool isMagenta = ((row + column) % 2 == 0) == firstIsMagenta;
+			// Near two opposite corners: the squares have sharp edges.
+			expectNear(at(64 + column * 8 + 1, 64 + row * 8 + 1), isMagenta ? magenta : kBlack);
+			expectNear(at(64 + column * 8 + 6, 64 + row * 8 + 6), isMagenta ? magenta : kBlack);
+		}
+}
+
+TEST_P(GpuScene, TheCheckerboardIsOneMaterialForAll)
+{
+	makeCamera(Vec3(0.0f, 0.0f, -10.0f));
+	const MaterialHandle red = colored(kRed);
+	for (int i = 0; i < 4; ++i)
+		makeCube(Vec3(static_cast<float>(i), 0.0f, 0.0f), i == 3 ? red : MaterialHandle{});
+	update();
+	for (int frame = 0; frame < 2; ++frame) {
+		render();
+		EXPECT_EQ(renderer->stats().draws, 4u);
+		EXPECT_EQ(renderer->stats().pipelineChanges, 1u);
+		EXPECT_EQ(renderer->stats().materialChanges, 2u);
+	}
 }
 
 TEST_P(GpuScene, ADestroyedMeshOrMaterialIsLoggedOnce)
@@ -523,7 +559,7 @@ TEST_P(GpuScene, ADestroyedMeshOrMaterialIsLoggedOnce)
 	const MaterialHandle red = colored(kRed);
 	const MeshHandle other = renderer->createMesh(lattice::renderer::makeCube(), "Other");
 	Node& node = makeCube(Vec3(0.0f, 0.0f, 0.0f), red);
-	MeshRenderer& object = *node.getComponent<MeshRenderer>();
+	MeshComponent& object = *node.getComponent<MeshComponent>();
 	object.setMesh(other);
 	update();
 	renderer->destroy(other);
@@ -541,7 +577,8 @@ TEST_P(GpuScene, ADestroyedMeshOrMaterialIsLoggedOnce)
 	renderer->destroy(red);
 	render();
 	render();
-	expectErrors({ "its material no longer exists" });
+	EXPECT_EQ(renderer->stats().draws, 1u);
+	expectErrors({ "The node \"cube\" is drawn with a checkerboard: its material no longer exists" });
 	object.setMaterial(colored(kGreen));
 	render();
 	expectNear(middle(), kGreen);
@@ -615,7 +652,7 @@ TEST_P(GpuScene, FromNearToFar)
 		return renderer->createMesh(data);
 	};
 	for (const float behind : { 4.0f, 1.0f, 2.0f })
-		scene->createNode("square").addComponent<MeshRenderer>(square(behind), normals);
+		scene->createNode("square").addComponent<MeshComponent>(square(behind), normals);
 	update();
 	render();
 	EXPECT_EQ(renderer->stats().draws, 3u);

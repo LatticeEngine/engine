@@ -19,7 +19,7 @@
 #include "Renderer/Camera.h"
 #include "Renderer/Light.h"
 #include "Renderer/Material.h"
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
 #include "Renderer/Sky.h"
@@ -39,7 +39,7 @@ namespace {
 	using lattice::renderer::Light;
 	using lattice::renderer::LightType;
 	using lattice::renderer::MaterialHandle;
-	using lattice::renderer::MeshRenderer;
+	using lattice::renderer::MeshComponent;
 	using lattice::renderer::Renderer;
 	using lattice::rhi::Backend;
 	using lattice::rhi::Format;
@@ -64,7 +64,7 @@ namespace {
 			renderer.material(material)->set("roughness", roughness);
 			Node& node = scene.createNode("object");
 			node.addComponent<Transform>(position);
-			node.addComponent<MeshRenderer>(renderer.createMesh(mesh, "Object"), material);
+			node.addComponent<MeshComponent>(renderer.createMesh(mesh, "Object"), material);
 		};
 		add(lattice::renderer::makePlane(20.0f, 20.0f), Vec3(0.0f, 0.0f, 0.0f), Vec4(0.5f, 0.5f, 0.5f, 1.0f), 0.0f, 0.2f);
 		add(lattice::renderer::makeCube(), Vec3(0.0f, 0.5f, 1.5f), Vec4(0.6f, 0.3f, 0.1f, 1.0f), 0.0f, 0.7f);

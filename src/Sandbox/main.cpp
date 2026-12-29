@@ -28,7 +28,7 @@
 #include "RHI/Handle.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Light.h"
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
 #include "Renderer/Sky.h"
@@ -61,8 +61,8 @@ namespace
 	using lattice::renderer::Light;
 	using lattice::renderer::LightType;
 	using lattice::renderer::MaterialHandle;
+	using lattice::renderer::MeshComponent;
 	using lattice::renderer::MeshHandle;
-	using lattice::renderer::MeshRenderer;
 	using lattice::renderer::Sky;
 	using lattice::scene::Component;
 	using lattice::scene::Node;
@@ -345,7 +345,7 @@ namespace
 				material->set("tiles", 16.0f);
 				material->setTexture("tileNormals", tileNormals);
 			}
-			scene().createNode("floor").addComponent<MeshRenderer>(
+			scene().createNode("floor").addComponent<MeshComponent>(
 				renderer().createMesh(lattice::renderer::makePlane(12.0f, 12.0f), "Floor"), floor);
 
 			const MaterialHandle wood = makeMaterial("Crate", Vec4(1.0f, 1.0f, 1.0f, 1.0f), 0.0f, 0.7f);
@@ -355,7 +355,7 @@ namespace
 			_cube = renderer().createMesh(lattice::renderer::makeCube(), "Cube");
 			Node& crate = scene().createNode("crate");
 			crate.addComponent<Transform>(Vec3(0.0f, 0.5f, 1.5f));
-			crate.addComponent<MeshRenderer>(_cube, wood);
+			crate.addComponent<MeshComponent>(_cube, wood);
 			crate.addComponent<Spin>(12.0f);
 
 			// Two rows of spheres, from polished on the left to matte on the right: plastic, then gold.
@@ -420,7 +420,7 @@ namespace
 				material->set("emissive", warm * 8000.0f);
 			Node& glow = scene().createNode("glow", bulb);
 			glow.addComponent<Transform>().setScale(Vec3(0.125f, 0.125f, 0.125f));
-			glow.addComponent<MeshRenderer>(_sphere, glass).setCastsShadows(false);	// the light is inside
+			glow.addComponent<MeshComponent>(_sphere, glass).setCastsShadows(false);	// the light is inside
 
 			// A torch on the left, which sweeps over the spheres.
 			Node& torch = scene().createNode("torch");
@@ -433,14 +433,14 @@ namespace
 			torchLight.setAngles(toRadians(10.0f), toRadians(16.0f));
 			Node& body = scene().createNode("body", torch);
 			body.addComponent<Transform>(Vec3(0.0f, 0.0f, -0.15f)).setScale(Vec3(0.08f, 0.08f, 0.3f));
-			body.addComponent<MeshRenderer>(_cube, makeMaterial("Torch", color(0.2f, 0.2f, 0.22f), 0.0f, 0.4f));
+			body.addComponent<MeshComponent>(_cube, makeMaterial("Torch", color(0.2f, 0.2f, 0.22f), 0.0f, 0.4f));
 		}
 
 		void makeSphere(const Vec3& position, MaterialHandle material)
 		{
 			Node& node = scene().createNode("sphere");
 			node.addComponent<Transform>(position);
-			node.addComponent<MeshRenderer>(_sphere, material);
+			node.addComponent<MeshComponent>(_sphere, material);
 		}
 
 		MaterialHandle makeMaterial(std::string_view name, const Vec4& baseColor, float metallic, float roughness)

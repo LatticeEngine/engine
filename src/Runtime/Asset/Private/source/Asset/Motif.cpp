@@ -1,6 +1,6 @@
 #include "Asset/Motif.h"
 
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
@@ -25,11 +25,11 @@ namespace lattice::asset {
 			node.addComponent<scene::Transform>(source.position, source.rotation, source.scale);
 			if (source.mesh == kNoIndex)
 				continue;
-			// Before the MeshRenderers: components are destroyed from the last to the first, so the motif is
+			// Before the MeshComponents: components are destroyed from the last to the first, so the motif is
 			// released after them.
 			node.addComponent<MotifInstance>(shared_from_this());
 			for (const Part& part : _meshes[source.mesh])
-				node.addComponent<renderer::MeshRenderer>(part.mesh, part.material);
+				node.addComponent<renderer::MeshComponent>(part.mesh, part.material);
 		}
 		return top;
 	}

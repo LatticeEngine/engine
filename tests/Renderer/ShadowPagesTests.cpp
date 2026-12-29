@@ -28,7 +28,7 @@
 #include "RHI/Texture.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Light.h"
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/ShadowMaps.h"
 #include "Renderer/Shapes.h"
@@ -49,7 +49,7 @@ namespace {
 	using lattice::math::Vec3;
 	using lattice::renderer::Camera;
 	using lattice::renderer::Light;
-	using lattice::renderer::MeshRenderer;
+	using lattice::renderer::MeshComponent;
 	using lattice::renderer::Renderer;
 	using lattice::renderer::ShadowSettings;
 	using lattice::renderer::kClipmapPages;
@@ -101,7 +101,7 @@ namespace {
 			camera->setAntiAliasing(lattice::renderer::AntiAliasing::None);
 			floor = &scene->createNode("floor");
 			floor->addComponent<Transform>();
-			floor->addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(200.0f, 200.0f)), renderer->createStandardMaterial());
+			floor->addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makePlane(200.0f, 200.0f)), renderer->createStandardMaterial());
 			sun = &addSun(Quat::fromEuler(kQuarterTurn, 0.0f, 0.0f));
 
 			const auto shader = lattice::rhi::loadShader(backend(), "CopyDepth", lattice::rhi::ShaderStage::Compute);
@@ -128,11 +128,11 @@ namespace {
 		}
 
 		// A cube, or a flat box.
-		MeshRenderer& addBox(const Vec3& position, const Vec3& size, const lattice::renderer::MeshData& data = lattice::renderer::makeCube())
+		MeshComponent& addBox(const Vec3& position, const Vec3& size, const lattice::renderer::MeshData& data = lattice::renderer::makeCube())
 		{
 			Node& node = scene->createNode("box");
 			node.addComponent<Transform>(position).setScale(size);
-			return node.addComponent<MeshRenderer>(renderer->createMesh(data), renderer->createStandardMaterial());
+			return node.addComponent<MeshComponent>(renderer->createMesh(data), renderer->createStandardMaterial());
 		}
 
 		// Every texel of every page given has the depth of what the light meets first there: one of the boxes, or the
@@ -533,7 +533,7 @@ TEST_P(GpuShadowPages, AnObjectBehindTheCameraIsDrawn)
 
 TEST_P(GpuShadowPages, AnObjectThatCastsNoneIsNotDrawn)
 {
-	MeshRenderer& object = addBox(Vec3(1.0f, 5.0f, 1.0f), Vec3(1.0f, 1.0f, 1.0f));
+	MeshComponent& object = addBox(Vec3(1.0f, 5.0f, 1.0f), Vec3(1.0f, 1.0f, 1.0f));
 	const std::vector<AABB> box{ AABB::fromCenterHalfExtents(Vec3(1.0f, 5.0f, 1.0f), Vec3(0.5f, 0.5f, 0.5f)) };
 	EXPECT_TRUE(object.castsShadows());
 	object.setCastsShadows(false);
@@ -542,12 +542,13 @@ TEST_P(GpuShadowPages, AnObjectThatCastsNoneIsNotDrawn)
 	object.setCastsShadows(true);
 	render(100);
 	expectDepths(box, box);
-	object.setMaterial({});	// the camera does not draw it either
+	object.setMaterial({});	// drawn with the checkerboard, which casts a shadow like any material
 	render(100);
-	expectDepths({}, box);
+	expectDepths(box, box);
+	object.setCastsShadows(false);
 	// No object at all: the pages given are empty. The other places keep what an older frame drew there, and which
 	// places are given depends on the order of the threads of the GPU.
-	floor->getComponent<MeshRenderer>()->setCastsShadows(false);
+	floor->getComponent<MeshComponent>()->setCastsShadows(false);
 	render(100);
 	ASSERT_FALSE(pages.empty());
 	for (const auto& [page, entry] : pages) {
@@ -588,7 +589,7 @@ TEST_P(GpuShadowPages, TooManyObjectsAreAnError)
 	for (int i = 0; i < 5000; ++i) {
 		Node& node = scene->createNode("flat");
 		node.addComponent<Transform>(Vec3(1.0f, 1.0f, 1.0f));
-		node.addComponent<MeshRenderer>(mesh, material);
+		node.addComponent<MeshComponent>(mesh, material);
 	}
 	render(700);
 	render(700);	// the CPU then knows
@@ -655,7 +656,7 @@ TEST_P(GpuKeptShadowPages, AnObjectThatMovesIsDrawnAgainWhereItWasAndIs)
 	// Pages of 1 m, from -1 to 3. The box goes from one page to another, with two pages between them.
 	const Vec3 from(-0.5f, 0.5f, -0.5f);
 	const Vec3 to(2.5f, 0.5f, 2.5f);
-	MeshRenderer& box = addBox(from, Vec3(0.8f, 0.8f, 0.8f));
+	MeshComponent& box = addBox(from, Vec3(0.8f, 0.8f, 0.8f));
 	const auto boxOf = [](const Vec3& position) { return AABB::fromCenterHalfExtents(position, Vec3(0.4f, 0.4f, 0.4f)); };
 	render(400);
 	box.node().transform()->setPosition(to);
@@ -685,7 +686,7 @@ TEST_P(GpuKeptShadowPages, WhatAppearsOrDisappearsIsDrawnAgain)
 		expectDepths(boxes, { tower });
 	};
 	render(400);
-	MeshRenderer& box = addBox(position, Vec3(1.0f, 1.0f, 1.0f));
+	MeshComponent& box = addBox(position, Vec3(1.0f, 1.0f, 1.0f));
 	expectSomeDrawn({ boxAt(position) });
 	box.setCastsShadows(false);
 	expectSomeDrawn({});
@@ -824,7 +825,7 @@ TEST_P(GpuKeptShadowPages, PagesWithMissingObjectsAreDrawnAgain)
 	for (int i = 0; i < 5000; ++i) {
 		Node& node = scene->createNode("flat");
 		node.addComponent<Transform>(Vec3(1.0f, 1.0f, 1.0f));
-		node.addComponent<MeshRenderer>(mesh, material);
+		node.addComponent<MeshComponent>(mesh, material);
 	}
 	render(700);
 	render(700);	// the CPU then knows

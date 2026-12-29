@@ -14,7 +14,7 @@
 #include "RHI/CommandList.h"
 #include "RHI/Readback.h"
 #include "Renderer/Camera.h"
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
 #include "Scene/Component.h"
@@ -32,7 +32,7 @@ namespace {
 	using lattice::math::Vec3;
 	using lattice::math::Vec4;
 	using lattice::renderer::Camera;
-	using lattice::renderer::MeshRenderer;
+	using lattice::renderer::MeshComponent;
 	using lattice::renderer::Renderer;
 	using lattice::rhi::ResourceState;
 	using lattice::scene::Node;
@@ -72,7 +72,7 @@ namespace {
 			const auto green = renderer().createStandardMaterial("Green");
 			renderer().material(green)->set("baseColor", Vec4(0.0f, 1.0f, 0.0f, 1.0f));
 			cube = &scene().createNode("cube");
-			cube->addComponent<MeshRenderer>(renderer().createMesh(lattice::renderer::makeCube(), "Cube"), green);
+			cube->addComponent<MeshComponent>(renderer().createMesh(lattice::renderer::makeCube(), "Cube"), green);
 			if (atStartup)
 				atStartup(*this);
 		}

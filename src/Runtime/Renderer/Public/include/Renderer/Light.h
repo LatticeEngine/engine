@@ -85,7 +85,7 @@ namespace lattice::renderer {
 
 		/// Whether the objects stop this light; true by default. Without it, the light goes through them, and costs
 		/// less. An object around a point light, such as the glass of a bulb, must not cast shadows itself: see
-		/// MeshRenderer::setCastsShadows.
+		/// MeshComponent::setCastsShadows.
 		///
 		/// About 85 point lights, or 512 spots, can have shadows in the same image: the weakest lose theirs, with a
 		/// warning in the log.

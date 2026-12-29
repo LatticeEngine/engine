@@ -24,7 +24,7 @@
 #include "RHI/Texture.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Light.h"
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
 #include "Renderer/Temporal.h"
@@ -45,8 +45,8 @@ namespace {
 	using lattice::renderer::AntiAliasing;
 	using lattice::renderer::Camera;
 	using lattice::renderer::MaterialHandle;
+	using lattice::renderer::MeshComponent;
 	using lattice::renderer::MeshHandle;
-	using lattice::renderer::MeshRenderer;
 	using lattice::renderer::Renderer;
 	using lattice::rhi::Format;
 	using lattice::rhi::ReadbackData;
@@ -154,7 +154,7 @@ namespace {
 				_cube = renderer->createMesh(lattice::renderer::makeCube(), "Cube");
 			Node& node = scene->createNode("lamp");
 			node.addComponent<Transform>(position).setScale(Vec3(side, side, side));
-			node.addComponent<MeshRenderer>(_cube, material);
+			node.addComponent<MeshComponent>(_cube, material);
 			return node;
 		}
 
@@ -343,7 +343,7 @@ TEST_P(GpuTemporal, AMaskedObjectThatMoves)
 {
 	Node& lamp = makeLamp(Vec3(0.0f, 0.0f, 0.0f));
 	const auto look = renderer->createStandardMaterial(lattice::renderer::MaterialDesc{ .name = "Mask", .masked = true });
-	lamp.getComponent<MeshRenderer>()->setMaterial(look);
+	lamp.getComponent<MeshComponent>()->setMaterial(look);
 	render();
 	lamp.transform()->setPosition(Vec3(0.3f, 0.15f, 0.0f));
 	render();
@@ -557,7 +557,7 @@ TEST_P(GpuTemporal, AMovingReflectionShowsNoGrid)
 	renderer->material(gold)->set("roughness", 0.4f);
 	Node& sphere = scene->createNode("sphere");
 	sphere.addComponent<Transform>(Vec3(0.0f, 0.0f, 0.0f));
-	sphere.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makeSphere(1.0f, 64, 32), "Sphere"), gold);
+	sphere.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makeSphere(1.0f, 64, 32), "Sphere"), gold);
 	Node& sun = scene->createNode("sun");
 	sun.addComponent<Transform>(Vec3(0.0f, 0.0f, 0.0f), Quat::fromEuler(0.3f, 0.3f, 0.0f));
 	sun.addComponent<lattice::renderer::Light>(lattice::renderer::LightType::Directional).setIntensity(3.0f);
@@ -662,7 +662,7 @@ TEST_P(GpuTemporal, ASmallerSceneReadsTheSameMipmaps)
 	renderer->material(material)->setTexture("baseColorMap", texture);
 	Node& node = scene->createNode("plane");
 	node.addComponent<Transform>(Vec3(0.0f, 0.0f, 0.0f), Quat::fromAxisAngle(Vec3::UNIT_X, -std::numbers::pi_v<float> / 2.0f));
-	node.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(4.0f, 4.0f), "Plane"), material);
+	node.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makePlane(4.0f, 4.0f), "Plane"), material);
 	constexpr float pi = std::numbers::pi_v<float>;
 	renderer->setAmbientLight({ Vec3(pi, pi, pi), Vec3(pi, pi, pi) });
 

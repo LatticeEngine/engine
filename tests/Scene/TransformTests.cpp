@@ -112,7 +112,7 @@ namespace {
 		std::uint32_t state;
 	};
 
-	// Requires a Transform, as a MeshRenderer would.
+	// Requires a Transform, as a MeshComponent would.
 	class NeedsTransform : public Component {
 	public:
 		using Requires = std::tuple<Transform>;

@@ -42,7 +42,7 @@ namespace lattice::asset {
 		/// It stays as long as a MotifRef or one of its instances does. Keep the MotifRef of a model that comes
 		/// and goes, such as a projectile, or it is read again each time.
 		///
-		/// Its materials are shared by its instances: changing one, found with MeshRenderer::material, changes
+		/// Its materials are shared by its instances: changing one, found with MeshComponent::material, changes
 		/// them all.
 		[[nodiscard]] MotifRef loadMotif(const std::filesystem::path& path);
 
@@ -70,13 +70,10 @@ namespace lattice::asset {
 		bool createMaterials(const MotifData& data, Motif& motif);
 		bool createMeshes(const MotifData& data, Motif& motif);
 		void destroy(const Motif& motif);
-		/// For the parts without a material. Made the first time.
-		renderer::MaterialHandle greyMaterial();
 
 		rhi::Device& _device;
 		renderer::Renderer& _renderer;
 		std::filesystem::path _folder;
-		renderer::MaterialHandle _grey;
 		/// By MotifTexture::hash.
 		std::unordered_map<std::uint64_t, SharedTexture> _textures;
 		/// By path. A motif is unused when this reference is the only one.

@@ -51,7 +51,6 @@ namespace lattice::asset {
 	{
 		for (const auto& [path, motif] : _motifs)
 			destroy(*motif);
-		_renderer.destroy(_grey);
 	}
 
 	MotifRef AssetManager::loadMotif(const std::filesystem::path& path)
@@ -163,14 +162,21 @@ namespace lattice::asset {
 	bool AssetManager::createMeshes(const MotifData& data, Motif& motif)
 	{
 		motif._meshes.reserve(data.meshes.size());
-		for (const MotifMesh& mesh : data.meshes) {
+		for (const MotifMesh& mesh : data.meshes) 
+		{
 			std::vector<Motif::Part>& parts = motif._meshes.emplace_back();
 			parts.reserve(mesh.parts.size());
-			for (const MotifPart& part : mesh.parts) {
+			for (const MotifPart& part : mesh.parts) 
+			{
 				const renderer::MeshHandle handle = _renderer.createMesh(part.triangles, std::format("{}/{}", motif.name(), mesh.name));
 				if (handle.isNull())
 					return false;
-				parts.push_back({ handle, part.material == kNoIndex ? greyMaterial() : motif._materials[part.material] });
+
+				renderer::MaterialHandle material;		// null: the Renderer draws the checkerboard
+				if (part.material != kNoIndex)
+					material = motif._materials[part.material];
+
+				parts.push_back({ handle, material });
 			}
 		}
 		return true;
@@ -191,15 +197,5 @@ namespace lattice::asset {
 			_device.destroy(found->second.handle);
 			_textures.erase(found);
 		}
-	}
-
-	renderer::MaterialHandle AssetManager::greyMaterial()
-	{
-		if (_grey.isNull()) {
-			_grey = _renderer.createStandardMaterial("No material");
-			if (renderer::Material* material = _renderer.material(_grey))
-				material->set("baseColor", math::Vec4(0.5f, 0.5f, 0.5f, 1.0f));
-		}
-		return _grey;
 	}
 }

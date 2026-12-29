@@ -39,7 +39,7 @@ namespace {
 	};
 	struct Both : Physics, Audio {};
 
-	// Uses the system in every callback, as MeshRenderer will; does nothing without it.
+	// Uses the system in every callback, as MeshComponent will; does nothing without it.
 	class Drawn : public Component {
 	public:
 		void onAttach() override { log("attach"); }

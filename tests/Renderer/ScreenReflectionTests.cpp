@@ -19,7 +19,7 @@
 #include "Renderer/Camera.h"
 #include "Renderer/Light.h"
 #include "Renderer/Material.h"
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
 #include "Renderer/Sky.h"
@@ -39,7 +39,7 @@ namespace {
 	using lattice::renderer::AntiAliasing;
 	using lattice::renderer::Camera;
 	using lattice::renderer::MaterialHandle;
-	using lattice::renderer::MeshRenderer;
+	using lattice::renderer::MeshComponent;
 	using lattice::renderer::Renderer;
 	using lattice::rhi::Format;
 	using lattice::rhi::ReadbackHandle;
@@ -107,7 +107,7 @@ namespace {
 			renderer->material(material)->set("emissive", color);
 			Node& node = scene->createNode("box");
 			node.addComponent<Transform>(position).setScale(scale);
-			node.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makeCube(), "Box"), material);
+			node.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makeCube(), "Box"), material);
 			return node;
 		}
 		Node& makeMirror(float roughness = 0.0f)
@@ -117,7 +117,7 @@ namespace {
 			renderer->material(mirrorMaterial)->set("roughness", roughness);
 			Node& node = scene->createNode("mirror");
 			node.addComponent<Transform>(Vec3(0.0f, kFloor, 0.0f));
-			node.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(100.0f, 100.0f), "Mirror"), mirrorMaterial);
+			node.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makePlane(100.0f, 100.0f), "Mirror"), mirrorMaterial);
 			return node;
 		}
 

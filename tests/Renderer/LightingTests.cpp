@@ -27,7 +27,7 @@
 #include "RHI/Texture.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Light.h"
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
 #include "Scene/Node.h"
@@ -48,8 +48,8 @@ namespace {
 	using lattice::renderer::Light;
 	using lattice::renderer::LightType;
 	using lattice::renderer::MaterialHandle;
+	using lattice::renderer::MeshComponent;
 	using lattice::renderer::MeshHandle;
-	using lattice::renderer::MeshRenderer;
 	using lattice::renderer::Renderer;
 	using lattice::rhi::Format;
 	using lattice::rhi::ReadbackData;
@@ -274,7 +274,7 @@ namespace {
 			setLook(material, look);
 			Node& node = scene->createNode("wall");
 			node.addComponent<Transform>(Vec3(0.0f, 0.0f, 0.0f), Quat::fromAxisAngle(Vec3::UNIT_X, lattice::math::toRadians(degrees - 90.0f)));
-			node.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(50.0f, 50.0f), "Wall"), material);
+			node.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makePlane(50.0f, 50.0f), "Wall"), material);
 			return material;
 		}
 
@@ -771,7 +771,7 @@ TEST_P(GpuLighting, EachObjectHasItsOwnLights)
 	for (const float side : { -1.0f, 1.0f }) {
 		Node& node = scene->createNode("cube");
 		node.addComponent<Transform>(Vec3(4.0f * side, 0.0f, 0.0f));
-		node.addComponent<MeshRenderer>(cube, white);
+		node.addComponent<MeshComponent>(cube, white);
 		for (int i = 0; i < 8; ++i) {
 			Light& light = makePoint(Vec3(4.0f * side, 0.0f, -2.0f), 100.0f);
 			light.setRange(20.0f);	// it reaches the other cube, with less light
@@ -818,7 +818,7 @@ TEST_P(GpuLighting, AFlatNormalMapChangesNothing)
 	const MaterialHandle material = renderer->createStandardMaterial();
 	setLook(material, { Vec3(0.8f, 0.4f, 0.1f), 0.3f, 0.3f });
 	Node& node = scene->createNode("sphere");
-	node.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makeSphere(1.0f), "Sphere"), material);
+	node.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makeSphere(1.0f), "Sphere"), material);
 	makeLight(Vec3(0.5f, -0.5f, 1.0f), 5.0f);
 	update();
 	render(64, 64);
@@ -891,7 +891,7 @@ TEST_P(GpuLighting, TheReliefFollowsAMirroredOrTiledImage)
 		{ Vec3(-9.0f, 9.0f, 0.0f), kWallNormal, { 4.0f, 0.0f } }, { Vec3(9.0f, 9.0f, 0.0f), kWallNormal, { 0.0f, 0.0f } },
 		{ Vec3(9.0f, -9.0f, 0.0f), kWallNormal, { 0.0f, 1.0f } }, { Vec3(-9.0f, -9.0f, 0.0f), kWallNormal, { 4.0f, 1.0f } } };
 	data.indices = { 0, 1, 2, 0, 2, 3 };
-	MeshRenderer& object = scene->createNode("wall").addComponent<MeshRenderer>(renderer->createMesh(data, "Mirrored"), material);
+	MeshComponent& object = scene->createNode("wall").addComponent<MeshComponent>(renderer->createMesh(data, "Mirrored"), material);
 	update();
 	render();
 	expectNormal(look, Vec3(-64.0f, 32.0f, -105.0f).normalisedCopy(), -light.direction(), 5.0f);
@@ -914,7 +914,7 @@ TEST_P(GpuLighting, AMirroredObjectShowsItsOutside)
 	setLook(material, { kWhite, 0.0f, 0.5f });
 	Node& node = scene->createNode("cube");
 	Transform& transform = node.addComponent<Transform>();
-	node.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makeCube(1.0f), "Cube"), material);
+	node.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makeCube(1.0f), "Cube"), material);
 	update();
 	render(32, 32);
 	const ReadbackData expected = image;
@@ -946,7 +946,7 @@ TEST_P(GpuLighting, TheReliefIsMirroredWithTheObject)
 		if (!hasTangents)
 			for (lattice::renderer::Vertex& vertex : data.vertices)
 				vertex.tangent = {};
-		node.getComponent<MeshRenderer>()->setMesh(renderer->createMesh(data, "Wall"));
+		node.getComponent<MeshComponent>()->setMesh(renderer->createMesh(data, "Wall"));
 		node.transform()->setScale(Vec3(1.0f, 1.0f, 1.0f));
 		node.transform()->setRotation(rotation);
 		update();
@@ -975,12 +975,12 @@ TEST_P(GpuLighting, OnlyATwoSidedMaterialIsSeenFromBehind)
 	for (const float mirror : { 1.0f, -1.0f }) {
 		SCOPED_TRACE(testing::Message() << "scale " << mirror);
 		node.transform()->setScale(Vec3(mirror, 1.0f, 1.0f));
-		node.getComponent<MeshRenderer>()->setMaterial(wall);
+		node.getComponent<MeshComponent>()->setMaterial(wall);
 		update();
 		render();
 		expectNear(middle(), kBlack);
 		// Lit on the side of the camera, whatever the side of the mesh.
-		node.getComponent<MeshRenderer>()->setMaterial(leaf);
+		node.getComponent<MeshComponent>()->setMaterial(leaf);
 		render();
 		expectNormal(look, kWallNormal, -light.direction(), 5.0f);
 	}
@@ -997,7 +997,7 @@ TEST_P(GpuLighting, ThroughTheHolesIsWhatIsBehind)
 	const auto mesh = renderer->createMesh(lattice::renderer::makePlane(4.0f, 4.0f));
 	Node& node = scene->createNode("fence");
 	node.addComponent<Transform>(Vec3(0.0f, 0.0f, 0.0f), Quat::fromAxisAngle(Vec3::UNIT_X, -kPi / 2.0f));
-	MeshRenderer& fence = node.addComponent<MeshRenderer>(mesh, MaterialHandle{});
+	MeshComponent& fence = node.addComponent<MeshComponent>(mesh, MaterialHandle{});
 	const TextureHandle image2 = twoAlphas(153, 77);	// 0.6 and 0.3
 	const auto makeFence = [&](const lattice::renderer::MaterialDesc& desc) {
 		const MaterialHandle material = renderer->createStandardMaterial(desc);
@@ -1050,7 +1050,7 @@ TEST_P(GpuLighting, WhatOnlyTheAlphaReadsNeedsAMask)
 	const auto mesh = renderer->createMesh(lattice::renderer::makePlane(4.0f, 4.0f));
 	Node& node = scene->createNode("fence");
 	node.addComponent<Transform>(Vec3(0.0f, 0.0f, 0.0f), Quat::fromAxisAngle(Vec3::UNIT_X, -kPi / 2.0f));
-	MeshRenderer& fence = node.addComponent<MeshRenderer>(mesh, MaterialHandle{});
+	MeshComponent& fence = node.addComponent<MeshComponent>(mesh, MaterialHandle{});
 
 	const MaterialHandle solid = renderer->createMaterial({ .surface = "Holes", .name = "Solid" });
 	renderer->material(solid)->set("light", kRed);
@@ -1095,8 +1095,8 @@ TEST_P(GpuLighting, FromBehindABumpIsAHollow)
 		if (!hasTangents)
 			for (lattice::renderer::Vertex& vertex : data.vertices)
 				vertex.tangent = {};
-		node.getComponent<MeshRenderer>()->setMesh(renderer->createMesh(data, "Leaf"));
-		node.getComponent<MeshRenderer>()->setMaterial(leaf);
+		node.getComponent<MeshComponent>()->setMesh(renderer->createMesh(data, "Leaf"));
+		node.getComponent<MeshComponent>()->setMaterial(leaf);
 		node.transform()->setRotation(rotation);
 		update();
 		render();
@@ -1119,7 +1119,7 @@ TEST_P(GpuLighting, TheReliefFollowsTheTangents)
 	const MaterialHandle material = renderer->createStandardMaterial();
 	setLook(material, look);
 	renderer->material(material)->setTexture("normalMap", flatImage(192, 160, 233));
-	MeshRenderer& object = scene->createNode("wall").addComponent<MeshRenderer>(MeshHandle{}, material);
+	MeshComponent& object = scene->createNode("wall").addComponent<MeshComponent>(MeshHandle{}, material);
 	for (const float side : { 1.0f, -1.0f }) {
 		// The one of the last two corners is not on the surface: only its part along it counts.
 		const Vec4 tangent(-1.0f, 0.0f, 0.0f, side);
@@ -1150,7 +1150,7 @@ TEST_P(GpuLighting, TheReliefIsTheSameWithAndWithoutTangents)
 	const MeshHandle without = renderer->createMesh(data, "Without");
 	Node& node = scene->createNode("cube");
 	Transform& transform = node.addComponent<Transform>(Vec3(0.0f, 0.0f, 5.0f));
-	MeshRenderer& object = node.addComponent<MeshRenderer>(with, material);
+	MeshComponent& object = node.addComponent<MeshComponent>(with, material);
 	int face = 0;
 	for (const Quat& rotation : { Quat::IDENTITY, Quat::fromAxisAngle(Vec3::UNIT_Y, kPi), Quat::fromAxisAngle(Vec3::UNIT_Y, kPi / 2.0f),
 			Quat::fromAxisAngle(Vec3::UNIT_Y, -kPi / 2.0f), Quat::fromAxisAngle(Vec3::UNIT_X, kPi / 2.0f), Quat::fromAxisAngle(Vec3::UNIT_X, -kPi / 2.0f) }) {
@@ -1315,10 +1315,10 @@ namespace {
 			const MaterialHandle material = renderer->createStandardMaterial("White");
 			Node& floor = scene->createNode("floor");
 			floor.addComponent<Transform>();
-			floor.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(100.0f, 100.0f)), material);
+			floor.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makePlane(100.0f, 100.0f)), material);
 			Node& node = scene->createNode("cube");
 			node.addComponent<Transform>(Vec3(0.5f, 0.5f, 0.5f));
-			cube = &node.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makeCube()), material);
+			cube = &node.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makeCube()), material);
 		}
 
 		// The same image without the shadows of any light in lights, then with them.
@@ -1405,7 +1405,7 @@ namespace {
 		}
 
 		Camera* camera = nullptr;
-		MeshRenderer* cube = nullptr;
+		MeshComponent* cube = nullptr;
 		ReadbackData without;
 	};
 }
@@ -1451,7 +1451,7 @@ TEST_P(GpuSurfaceShadows, NoStripesFarFromTheOrigin)
 	cube->node().setActive(false);
 	Node& floor = scene->createNode("far floor");
 	floor.addComponent<Transform>(distant);
-	floor.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(50.0f, 50.0f)), renderer->createStandardMaterial());
+	floor.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makePlane(50.0f, 50.0f)), renderer->createStandardMaterial());
 	camera->node().transform()->setPosition(distant + Vec3(0.0f, 2.0f, 0.0f));
 	for (const Vec3& direction : { Vec3(0.3f, -1.0f, 0.2f), Vec3(3.0f, -1.0f, 2.0f) }) {
 		Light& sun = makeLight(direction, 3.0f);
@@ -1516,12 +1516,12 @@ TEST_P(GpuSurfaceShadows, TheHolesLetTheLightThrough)
 		renderer->material(material)->setSampler("surfaceSampler", sharpSampler());
 		Node& node = scene->createNode("plate");
 		node.addComponent<Transform>(Vec3(0.5f, 1.0f, z));
-		return &node.addComponent<MeshRenderer>(mesh, material);
+		return &node.addComponent<MeshComponent>(mesh, material);
 	};
 	const TextureHandle leftIsSolid = twoAlphas(255, 0);
 	const TextureHandle rightIsSolid = twoAlphas(0, 255);
-	MeshRenderer* lowPlate = addPlate(-1.5f, true, leftIsSolid);	// under z = 0.5
-	MeshRenderer* highPlate = addPlate(2.5f, true, rightIsSolid);
+	MeshComponent* lowPlate = addPlate(-1.5f, true, leftIsSolid);	// under z = 0.5
+	MeshComponent* highPlate = addPlate(2.5f, true, rightIsSolid);
 
 	// Whether each quarter of the image is in the light: near left, near right, far left, far right.
 	const auto expectQuarters = [&](Light& light, std::array<bool, 4> lit) {
@@ -1593,7 +1593,7 @@ TEST_P(GpuSurfaceShadows, NoStripesNorSeamsUnderAPointLight)
 	cube->node().setActive(false);
 	Node& wall = scene->createNode("wall");	// a wall as well: another angle
 	wall.addComponent<Transform>(Vec3(0.0f, 0.0f, 3.0f)).setRotation(Quat::fromAxisAngle(Vec3::UNIT_X, -kPi / 2.0f));
-	wall.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(20.0f, 20.0f)), renderer->createStandardMaterial());
+	wall.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makePlane(20.0f, 20.0f)), renderer->createStandardMaterial());
 	for (const Vec3& position : { Vec3(0.0f, 1.0f, 0.0f), Vec3(0.3f, 0.1f, 1.2f), Vec3(-1.0f, 5.0f, 2.5f) }) {
 		Light& light = makePoint(position, 500.0f);
 		SCOPED_TRACE(position);
@@ -1613,7 +1613,7 @@ TEST_P(GpuSurfaceShadows, NoStripesUnderAPointLightFarFromTheOrigin)
 	cube->node().setActive(false);
 	Node& floor = scene->createNode("far floor");
 	floor.addComponent<Transform>(distant);
-	floor.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(50.0f, 50.0f)), renderer->createStandardMaterial());
+	floor.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makePlane(50.0f, 50.0f)), renderer->createStandardMaterial());
 	camera->node().transform()->setPosition(distant + Vec3(0.0f, 2.0f, 0.0f));
 	expectNoShadow(makePoint(distant + Vec3(0.5f, 1.0f, 0.2f), 500.0f));
 }
@@ -1799,7 +1799,7 @@ TEST_P(GpuSoftShadows, NoStripesOnARoundObject)
 	cube->node().setActive(false);
 	Node& ball = scene->createNode("ball");
 	ball.addComponent<Transform>(Vec3(0.0f, 1.0f, 0.0f));
-	ball.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makeSphere(0.5f, 64, 32)), renderer->createStandardMaterial());
+	ball.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makeSphere(0.5f, 64, 32)), renderer->createStandardMaterial());
 	camera->node().transform()->setPosition(Vec3(0.0f, 2.2f, 0.0f));
 	Light& sun = makeLight(Vec3(0.3f, -1.0f, 0.2f), 3.0f);
 	sun.setSourceAngle(lattice::math::toRadians(2.0f));

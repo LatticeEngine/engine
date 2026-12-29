@@ -40,7 +40,7 @@ namespace lattice::renderer {
 	class DepthPyramid;
 	class GeometryBuffers;
 	class ImagePyramid;
-	class MeshRenderer;
+	class MeshComponent;
 	class ShadowChanges;
 	class ShadowPages;
 	class ShadowPool;
@@ -103,8 +103,8 @@ namespace lattice::renderer {
 
 	/// What the last frame drew.
 	struct RenderStats {
-		std::uint32_t objects{ 0 };			///< enabled MeshRenderers, seen or not
-		std::uint32_t draws{ 0 };			///< objects drawn: the others are out of view, or miss a mesh or a material
+		std::uint32_t objects{ 0 };			///< enabled MeshComponents, seen or not
+		std::uint32_t draws{ 0 };			///< objects drawn: the others are out of view, or miss a mesh
 		std::uint32_t pipelineChanges{ 0 };	///< one per surface drawn: objects are sorted
 		std::uint32_t materialChanges{ 0 };	///< one per material drawn
 		std::uint32_t localLights{ 0 };		///< point and spot lights that can reach what is in view
@@ -117,7 +117,7 @@ namespace lattice::renderer {
 	};
 
 	/// Owns the meshes and the materials, shared by the objects of a scene and designated by handles,
-	/// and draws the MeshRenderers its Camera sees (ADR-0021).
+	/// and draws the MeshComponents its Camera sees (ADR-0021).
 	///
 	/// It is a system of the scene: Scene::addSystem gives it to the components, which make themselves
 	/// known. It must outlive the scene. Application does all of this.
@@ -267,7 +267,7 @@ namespace lattice::renderer {
 		// They add and remove themselves when they are enabled and disabled.
 		friend class Camera;
 		friend class Light;
-		friend class MeshRenderer;
+		friend class MeshComponent;
 		friend class Sky;
 		void add(Camera& camera);
 		void remove(Camera& camera);
@@ -275,14 +275,19 @@ namespace lattice::renderer {
 		void remove(Light& light);
 		void add(Sky& sky);
 		void remove(Sky& sky);
-		void add(MeshRenderer& object);
-		void remove(MeshRenderer& object);
+		void add(MeshComponent& object);
+		void remove(MeshComponent& object);
 		// Puts the box of the object where it is now, and where it was at the previous step if it is
 		// interpolated; out of the tree if it has no mesh.
-		void updateBox(MeshRenderer& object);
+		void updateBox(MeshComponent& object);
 		// Logs, once per object, that its mesh or its material was destroyed. A null handle is not an
 		// error.
-		void reportMissing(MeshRenderer& object);
+		void reportMissing(MeshComponent& object);
+		// The material object is drawn with: its own, or the checkerboard if it has none or if it was destroyed. Null
+		// if the checkerboard cannot be made either.
+		[[nodiscard]] MaterialHandle materialOf(const MeshComponent& object);
+		// Makes _checkerboard, once. false if it failed, which is logged the first time.
+		bool createCheckerboard();
 
 		// Gives the images of the scene their size, and the history the one of targets if temporal. false if one
 		// of them, or a pipeline, cannot be created: the reason is logged once, not at each frame.
@@ -353,7 +358,7 @@ namespace lattice::renderer {
 			bool isMasked;
 			std::uint32_t material;
 			float distance;		// from the camera to the centre of its box, squared
-			MeshRenderer* object;
+			MeshComponent* object;
 			std::uint32_t lights;	// its place in _objectLights
 		};
 
@@ -400,6 +405,9 @@ namespace lattice::renderer {
 		rhi::SamplerHandle _skySampler;		// linear and clamped
 		std::vector<std::unique_ptr<Surface>> _surfaces;	// a few: searched by name, each one masked or not. Before _materials, which point to them
 		rhi::Pool<MaterialTag, std::unique_ptr<Material>> _materials;	// unique_ptr: a Material never moves
+		rhi::TextureHandle _checkerTexture;
+		MaterialHandle _checkerboard;		// of what has no material; null until something needs it
+		bool _checkerboardFailed = false;	// not tried again
 
 		std::vector<Camera*> _cameras;		// enabled, in the order they were
 		std::vector<Light*> _lights;		// enabled, in the order they were
@@ -408,8 +416,8 @@ namespace lattice::renderer {
 		AmbientLight _ambientLight;
 		std::vector<const Sky*> _skies;		// enabled, in the order they were
 		bool _tooManySkiesLogged = false;
-		std::unordered_multimap<const scene::Node*, MeshRenderer*> _objects;	// enabled; found by node when one moves
-		geometry::DynamicBVH _tree;			// their boxes in the world; the user data is the MeshRenderer*
+		std::unordered_multimap<const scene::Node*, MeshComponent*> _objects;	// enabled; found by node when one moves
+		geometry::DynamicBVH _tree;			// their boxes in the world; the user data is the MeshComponent*
 		std::vector<Draw> _draws;			// kept to avoid an allocation per frame, like the next one
 		std::vector<ObjectConstants> _objectConstants;	// one per element of _draws, in the same order
 		std::vector<LocalLight> _localLights;	// of the frame, like the next one

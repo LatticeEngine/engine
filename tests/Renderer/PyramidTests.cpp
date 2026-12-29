@@ -25,7 +25,7 @@
 #include "Renderer/DepthPyramid.h"
 #include "Renderer/ImagePyramid.h"
 #include "Renderer/Material.h"
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
 #include "Scene/Node.h"
@@ -206,7 +206,7 @@ namespace {
 			renderer->material(material)->set("emissive", Vec3(4.0f, 2.0f, 1.0f));
 			lamp = &scene->createNode("lamp");
 			lamp->addComponent<Transform>(Vec3(0.0f, 0.0f, 3.0f));
-			lamp->addComponent<lattice::renderer::MeshRenderer>(renderer->createMesh(lattice::renderer::makeCube(), "Lamp"), material);
+			lamp->addComponent<lattice::renderer::MeshComponent>(renderer->createMesh(lattice::renderer::makeCube(), "Lamp"), material);
 		}
 		// Keeps the depth given to the window.
 		void render(const Size& size)

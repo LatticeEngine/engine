@@ -45,7 +45,7 @@ namespace lattice::asset {
 		///
 		/// The nodes belong to the scene like any others: they can be moved, renamed or destroyed one by one, and
 		/// changing one changes neither the motif nor the other instances. Each material of a mesh gives a
-		/// MeshRenderer. The instance keeps the motif alive.
+		/// MeshComponent. The instance keeps the motif alive.
 		scene::Node& instantiate(scene::Scene& scene) const;
 		/// The same below parent, relative to it.
 		scene::Node& instantiate(scene::Scene& scene, scene::Node& parent) const;
@@ -68,7 +68,7 @@ namespace lattice::asset {
 		std::vector<std::vector<Part>> _meshes;	///< the parts of each mesh; MotifNode::mesh points here
 	};
 
-	/// Keeps a motif alive while a node shows one of its meshes. Added by Motif::instantiate; a MeshRenderer
+	/// Keeps a motif alive while a node shows one of its meshes. Added by Motif::instantiate; a MeshComponent
 	/// added by hand with a mesh of a motif needs one too.
 	class MotifInstance final : public scene::Component {
 	public:

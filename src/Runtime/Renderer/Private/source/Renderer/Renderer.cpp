@@ -33,7 +33,7 @@
 #include "Renderer/FillBuffer.h"
 #include "Renderer/GeometryBuffers.h"
 #include "Renderer/ImagePyramid.h"
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Renderer/ShadowChanges.h"
 #include "Renderer/ShadowPages.h"
 #include "Renderer/ShadowPool.h"
@@ -221,6 +221,7 @@ namespace lattice::renderer {
 		_device.destroy(_noShadowTable);
 		_device.destroy(_noShadowMaps);
 		_device.destroy(_noSkyCube);
+		_device.destroy(_checkerTexture);
 		_device.destroy(_whiteTexture);	// the samplers belong to the device
 	}
 
@@ -308,6 +309,65 @@ namespace lattice::renderer {
 	{
 		const std::unique_ptr<Material>* found = _materials.get(handle);
 		return found != nullptr ? found->get() : nullptr;
+	}
+
+	bool Renderer::createCheckerboard()
+	{
+		if (!_checkerboard.isNull())
+			return true;
+
+		if (_checkerboardFailed)
+			return false;
+		_checkerboardFailed = true;	// until the end of this function
+
+		// Magenta where the row and the column add up to an even number, black elsewhere.
+		constexpr std::uint32_t kSize = 8;
+		std::array<std::uint8_t, kSize* kSize * 4> pixels{};	// red, green, blue, alpha
+		for (std::uint32_t row = 0; row < kSize; ++row)
+			for (std::uint32_t column = 0; column < kSize; ++column) 
+			{
+				const std::size_t first = (row * kSize + column) * 4;
+				const std::uint8_t light = (row + column) % 2 == 0 ? 255 : 0;
+				pixels[first + 0] = light;
+				pixels[first + 2] = light;
+				pixels[first + 3] = 255;
+			}
+
+		// The texture: as _whiteTexture in createSurfaceResources, but 8 x 8 and sRGB.
+		const rhi::TextureLevel level{ pixels.data() };
+		rhi::TextureDesc desc;
+		desc.usage = rhi::TextureUsage::Sampled;		// read by the shaders
+		desc.format = rhi::Format::RGBA8UnormSrgb;
+		desc.width = kSize;
+		desc.height = kSize;
+		desc.levels = { &level, 1 };					// the full image only, no smaller ones
+		desc.name = "Checkerboard";
+		_checkerTexture = _device.createTexture(desc);
+		if (_checkerTexture.isNull())
+			return false;
+
+		_checkerboard = createStandardMaterial("Checkerboard");
+		Material* checkerboard = material(_checkerboard);
+		if (checkerboard == nullptr)
+			return false;	// logged
+
+		// Sharp squares: the closest pixel, not a blend.
+		rhi::SamplerDesc sampler;
+		sampler.filter = rhi::Filter::Nearest;
+		checkerboard->setTexture("baseColorMap", _checkerTexture);
+		checkerboard->setSampler("surfaceSampler", _device.createSampler(sampler));
+
+		_checkerboardFailed = false;
+		return true;
+	}
+
+	MaterialHandle Renderer::materialOf(const MeshComponent& object)
+	{
+		if (material(object._material))
+			return object._material;
+		if (!createCheckerboard())
+			return {};
+		return _checkerboard;
 	}
 
 	const Surface* Renderer::surface(std::string_view name, bool isMasked)
@@ -503,13 +563,13 @@ namespace lattice::renderer {
 		std::erase(_skies, &sky);
 	}
 
-	void Renderer::add(MeshRenderer& object)
+	void Renderer::add(MeshComponent& object)
 	{
 		_objects.emplace(&object.node(), &object);
 		updateBox(object);
 	}
 
-	void Renderer::remove(MeshRenderer& object)
+	void Renderer::remove(MeshComponent& object)
 	{
 		if (object._proxy != geometry::DynamicBVH::NULL_PROXY) {
 			_tree.remove(object._proxy);
@@ -519,7 +579,7 @@ namespace lattice::renderer {
 		_objects.erase(std::find_if(first, last, [&](const auto& entry) { return entry.second == &object; }));
 	}
 
-	void Renderer::updateBox(MeshRenderer& object)
+	void Renderer::updateBox(MeshComponent& object)
 	{
 		const Mesh* drawn = mesh(object._mesh);
 		const scene::Transform* transform = object.node().transform();
@@ -553,14 +613,17 @@ namespace lattice::renderer {
 		}
 	}
 
-	void Renderer::reportMissing(MeshRenderer& object)
+	void Renderer::reportMissing(MeshComponent& object)
 	{
 		const bool noMesh = !object._mesh.isNull() && mesh(object._mesh) == nullptr;
 		const bool noMaterial = !object._material.isNull() && material(object._material) == nullptr;
 		if (object._missingLogged || (!noMesh && !noMaterial))
 			return;
 		object._missingLogged = true;
-		LATTICE_LOG_ERROR(Renderer, "The node \"{}\" is not drawn: its {} no longer exists", object.node().name(), noMesh ? "mesh" : "material");
+		if (noMesh)
+			LATTICE_LOG_ERROR(Renderer, "The node \"{}\" is not drawn: its mesh no longer exists", object.node().name());
+		else
+			LATTICE_LOG_ERROR(Renderer, "The node \"{}\" is drawn with a checkerboard: its material no longer exists", object.node().name());
 	}
 
 	// ---- The frame -----------------------------------------------------------------------------
@@ -583,18 +646,18 @@ namespace lattice::renderer {
 		_draws.clear();
 		_objectLights.clear();
 		_tree.query(frustum, [&](geometry::DynamicBVH::ProxyId proxy) {
-			MeshRenderer& object = *reinterpret_cast<MeshRenderer*>(static_cast<std::uintptr_t>(_tree.userData(proxy)));
-			const Material* used = material(object._material);
+			MeshComponent& object = *reinterpret_cast<MeshComponent*>(static_cast<std::uintptr_t>(_tree.userData(proxy)));
+			reportMissing(object);	// even if it is drawn, with the checkerboard
+			const MaterialHandle drawnWith = materialOf(object);
+			const Material* used = material(drawnWith);
 			const scene::Transform* transform = object.node().transform();
-			if (used == nullptr || mesh(object._mesh) == nullptr || transform == nullptr) {
-				reportMissing(object);
+			if (used == nullptr || mesh(object._mesh) == nullptr || transform == nullptr)
 				return true;
-			}
 			const math::Vec3 toObject = _tree.fatAABB(proxy).center() - eye;
 			object._draw = static_cast<std::uint32_t>(_draws.size());
 			const bool mirrored = isMirrored(transform->renderMatrix(alpha));
 			const rhi::PipelineHandle motion = used->isMasked() ? used->motionPipeline(mirrored) : _motionPipelines[static_cast<std::size_t>(used->cullMode(mirrored))];
-			_draws.push_back({ used->pipeline(mirrored), motion, used->isMasked(), object._material.index, toObject.squaredLength(), &object, object._draw });
+			_draws.push_back({ used->pipeline(mirrored), motion, used->isMasked(), drawnWith.index, toObject.squaredLength(), &object, object._draw });
 			_objectLights.emplace_back();
 			return true;
 		});
@@ -970,8 +1033,9 @@ namespace lattice::renderer {
 		for (const auto& [node, object] : _objects) {
 			const Mesh* used = mesh(object->_mesh);
 			const scene::Transform* transform = node->transform();
-			// Without a material, the camera does not draw it either.
-			const Material* look = material(object->_material);
+			// As the camera draws it: without a material, the checkerboard casts a shadow too.
+			const MaterialHandle drawnWith = materialOf(*object);
+			const Material* look = material(drawnWith);
 			if (!object->_castsShadows || used == nullptr || transform == nullptr || look == nullptr)
 				continue;
 
@@ -994,7 +1058,7 @@ namespace lattice::renderer {
 			caster.baseVertex = static_cast<std::int32_t>(used->firstVertex);
 			caster.block = static_cast<std::uint32_t>(block - _casterBlocks.begin());
 			if (mask != nullptr)
-				_shadowChanges->add(object, object->_mesh, caster, object->_material, mask->version());
+				_shadowChanges->add(object, object->_mesh, caster, drawnWith, mask->version());
 			else
 				_shadowChanges->add(object, object->_mesh, caster);
 		}
@@ -1434,7 +1498,7 @@ namespace lattice::renderer {
 		for (std::uint32_t i = 0; i < _localLights.size(); ++i) {
 			const LocalLight& light = _localLights[i];
 			_tree.query(light.reach, [&](geometry::DynamicBVH::ProxyId proxy) {
-				const MeshRenderer* object = reinterpret_cast<const MeshRenderer*>(static_cast<std::uintptr_t>(_tree.userData(proxy)));
+				const MeshComponent* object = reinterpret_cast<const MeshComponent*>(static_cast<std::uintptr_t>(_tree.userData(proxy)));
 				// Out of view, its _draw is the one of an older frame.
 				if (object->_draw < _draws.size() && _draws[object->_draw].object == object) {
 					const float received = strengthOn(light, _tree.fatAABB(proxy));
@@ -1470,12 +1534,12 @@ namespace lattice::renderer {
 
 		_objectConstants.clear();
 		for (const Draw& draw : _draws) {
-			MeshRenderer& drawn = *draw.object;
+			MeshComponent& drawn = *draw.object;
 			ObjectConstants object;
 			object.world = drawn.node().transform()->renderMatrix(alpha);
 			object.normalMatrix = normalMatrix(object.world);
 			object.side = isMirrored(object.world) ? -1.0f : 1.0f;
-			object.alphaCutoff = material(drawn._material)->alphaCutoff();	// collectDraws checked that it exists
+			object.alphaCutoff = material(materialOf(drawn))->alphaCutoff();	// collectDraws checked that it exists
 			// Not in the previous image: it counts as still.
 			object.previousWorld = isNext && drawn._drawnFrame + 1 == _frameNumber ? drawn._drawnWorld : object.world;
 			drawn._drawnWorld = object.world;
@@ -1508,8 +1572,9 @@ namespace lattice::renderer {
 				commandList.setPipeline(pipeline);
 			}
 			// Only the holes need the material: with the same precision as the colours, or they would not match.
-			if (draw.isMasked && draw.object->_material != boundMaterial) {
-				boundMaterial = draw.object->_material;
+			const MaterialHandle drawnWith = materialOf(*draw.object);
+			if (draw.isMasked && drawnWith != boundMaterial) {
+				boundMaterial = drawnWith;
 				material(boundMaterial)->bind(commandList, _device, mipBias);
 			}
 			commandList.setConstants(kObjectSlot, _objectConstants[i]);
@@ -1531,8 +1596,9 @@ namespace lattice::renderer {
 				commandList.setPipeline(pipeline);
 				++_stats.pipelineChanges;
 			}
-			if (draw.object->_material != boundMaterial) {
-				boundMaterial = draw.object->_material;
+			const MaterialHandle drawnWith = materialOf(*draw.object);
+			if (drawnWith != boundMaterial) {
+				boundMaterial = drawnWith;
 				material(boundMaterial)->bind(commandList, _device, mipBias);
 				++_stats.materialChanges;
 			}

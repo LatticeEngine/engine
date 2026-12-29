@@ -24,7 +24,7 @@
 #include "RHI/Texture.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Exposure.h"
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
 #include "Scene/Node.h"
@@ -47,7 +47,7 @@ namespace {
 	using lattice::renderer::HistogramConstants;
 	using lattice::renderer::MaterialHandle;
 	using lattice::renderer::measureExposure;
-	using lattice::renderer::MeshRenderer;
+	using lattice::renderer::MeshComponent;
 	using lattice::renderer::Renderer;
 	using lattice::rhi::Format;
 	using lattice::rhi::ReadbackData;
@@ -217,7 +217,7 @@ namespace {
 			setBrightness(material, ev);
 			Node& node = scene->createNode("panel");
 			node.addComponent<Transform>(Vec3(0.0f, 0.0f, z), Quat::fromAxisAngle(Vec3::UNIT_X, lattice::math::toRadians(-90.0f)));
-			node.addComponent<MeshRenderer>(renderer->createMesh(lattice::renderer::makePlane(size, size), "Panel"), material);
+			node.addComponent<MeshComponent>(renderer->createMesh(lattice::renderer::makePlane(size, size), "Panel"), material);
 			return material;
 		}
 		void setBrightness(MaterialHandle material, float ev)

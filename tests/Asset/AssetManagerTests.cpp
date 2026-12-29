@@ -28,7 +28,7 @@
 #include "RHI/Texture.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Light.h"
-#include "Renderer/MeshRenderer.h"
+#include "Renderer/MeshComponent.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
 #include "Scene/Node.h"
@@ -52,8 +52,8 @@ namespace {
 	using lattice::math::Vec3;
 	using lattice::math::Vec4;
 	using lattice::renderer::MaterialHandle;
+	using lattice::renderer::MeshComponent;
 	using lattice::renderer::MeshHandle;
-	using lattice::renderer::MeshRenderer;
 	using lattice::renderer::Renderer;
 	using lattice::scene::Node;
 	using lattice::scene::Scene;
@@ -211,15 +211,15 @@ TEST_P(GpuAssetManager, AnInstanceIsTheTreeOfTheMotif)
 	ASSERT_EQ(car.childCount(), 1u);
 	Node& body = car.child(0);
 	EXPECT_EQ(body.name(), "Body");
-	EXPECT_EQ(body.getComponents<MeshRenderer>().size(), 2u);	// one per material
+	EXPECT_EQ(body.getComponents<MeshComponent>().size(), 2u);	// one per material
 	Node& axle = body.child(0);
-	EXPECT_EQ(axle.getComponent<MeshRenderer>(), nullptr);
+	EXPECT_EQ(axle.getComponent<MeshComponent>(), nullptr);
 	EXPECT_EQ(axle.getComponent<MotifInstance>(), nullptr);
 	Node& left = wheelOf(car, "Left");
 	EXPECT_EQ(left.transform()->rotation(), Quat(0.0f, 1.0f, 0.0f, 0.0f));
-	const MeshHandle wheel = left.getComponent<MeshRenderer>()->mesh();
+	const MeshHandle wheel = left.getComponent<MeshComponent>()->mesh();
 	EXPECT_NE(renderer->mesh(wheel), nullptr);
-	EXPECT_EQ(wheel, wheelOf(car, "Right").getComponent<MeshRenderer>()->mesh());
+	EXPECT_EQ(wheel, wheelOf(car, "Right").getComponent<MeshComponent>()->mesh());
 
 	// Moving the car moves its wheels, through the scale of the axle.
 	car.transform()->setPosition(Vec3(10.0f, 0.0f, 0.0f));
@@ -236,7 +236,7 @@ TEST_P(GpuAssetManager, InstancesShareTheMeshesAndNothingElse)
 	Node& first = motif->instantiate(*scene);
 	Node& second = motif->instantiate(*scene, parking);
 	EXPECT_EQ(second.parent(), &parking);
-	EXPECT_EQ(wheelOf(first, "Left").getComponent<MeshRenderer>()->mesh(), wheelOf(second, "Left").getComponent<MeshRenderer>()->mesh());
+	EXPECT_EQ(wheelOf(first, "Left").getComponent<MeshComponent>()->mesh(), wheelOf(second, "Left").getComponent<MeshComponent>()->mesh());
 
 	Node& wheel = wheelOf(first, "Left");
 	wheel.transform()->setPosition(Vec3(5.0f, 5.0f, 5.0f));
@@ -288,7 +288,7 @@ TEST_P(GpuAssetManager, EachPartHasItsMaterial)
 	const MotifRef motif = assets->loadMotif("Car.motif");
 	ASSERT_NE(motif, nullptr);
 	Node& first = motif->instantiate(*scene);
-	const std::vector<MeshRenderer*> parts = first.findChild("Body")->getComponents<MeshRenderer>();
+	const std::vector<MeshComponent*> parts = first.findChild("Body")->getComponents<MeshComponent>();
 	ASSERT_EQ(parts.size(), 2u);
 	EXPECT_EQ(renderer->material(parts[0]->material())->name(), "Car/Paint");
 	EXPECT_EQ(renderer->material(parts[1]->material())->name(), "Car/Glass");
@@ -297,9 +297,10 @@ TEST_P(GpuAssetManager, EachPartHasItsMaterial)
 	EXPECT_TRUE(renderer->material(parts[1]->material())->isMasked());
 	EXPECT_EQ(renderer->material(parts[1]->material())->alphaCutoff(), 0.25f);
 	EXPECT_FALSE(renderer->material(parts[0]->material())->isMasked());
-	EXPECT_EQ(renderer->material(wheelOf(first, "Left").getComponent<MeshRenderer>()->material())->name(), "No material");
+	// None in the model, none here: the Renderer draws the checkerboard (ADR-0029, section 2).
+	EXPECT_TRUE(wheelOf(first, "Left").getComponent<MeshComponent>()->material().isNull());
 	// Shared by the instances.
-	EXPECT_EQ(motif->instantiate(*scene).findChild("Body")->getComponent<MeshRenderer>()->material(), parts[0]->material());
+	EXPECT_EQ(motif->instantiate(*scene).findChild("Body")->getComponent<MeshComponent>()->material(), parts[0]->material());
 }
 
 TEST_P(GpuAssetManager, AMaterialLooksLikeTheOneMadeByHand)
@@ -354,7 +355,7 @@ TEST_P(GpuAssetManager, AMaterialLooksLikeTheOneMadeByHand)
 		byHand.set("emissive", plain.emissive);
 		byHand.set("metallic", plain.metallic);
 		byHand.set("roughness", plain.roughness);
-		node.child(0).getComponent<MeshRenderer>()->setMaterial(handle);
+		node.child(0).getComponent<MeshComponent>()->setMaterial(handle);
 		const Vec3 withoutMap = drawMiddle();
 		byHand.setTexture(test.map, texture);
 		const Vec3 expected = drawMiddle();
@@ -383,7 +384,7 @@ TEST_P(GpuAssetManager, TheSameImageInTwoMotifsIsOneTexture)
 	ASSERT_NE(lamp, nullptr);
 	EXPECT_EQ(assets->textureCount(), 2u);
 
-	const MaterialHandle material = lamp->instantiate(*scene).child(0).getComponent<MeshRenderer>()->material();
+	const MaterialHandle material = lamp->instantiate(*scene).child(0).getComponent<MeshComponent>()->material();
 	scene->update(0.02f);
 	table.reset();
 	endFrame();
@@ -418,7 +419,7 @@ TEST_P(GpuAssetManager, AMotifStaysUntilItsLastInstanceIsGone)
 	ASSERT_NE(motif, nullptr);
 	Node& first = motif->instantiate(*scene);
 	Node& second = motif->instantiate(*scene);
-	const MeshHandle wheel = wheelOf(first, "Left").getComponent<MeshRenderer>()->mesh();
+	const MeshHandle wheel = wheelOf(first, "Left").getComponent<MeshComponent>()->mesh();
 	motif.reset();
 	scene->destroy(first);
 	endFrame();
@@ -430,7 +431,7 @@ TEST_P(GpuAssetManager, AMotifStaysUntilItsLastInstanceIsGone)
 	scene->destroy(second);
 	endFrame();
 	EXPECT_EQ(assets->motifCount(), 1u);
-	EXPECT_NE(renderer->mesh(kept.getComponent<MeshRenderer>()->mesh()), nullptr);
+	EXPECT_NE(renderer->mesh(kept.getComponent<MeshComponent>()->mesh()), nullptr);
 
 	scene->destroy(kept);
 	endFrame();
