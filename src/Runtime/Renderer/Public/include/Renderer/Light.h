@@ -48,8 +48,10 @@ namespace lattice::renderer {
 		/// @name Settings, which take effect at the next frame drawn
 		/// @{
 
-		/// Chosen at its creation.
+		/// Directional by default.
 		[[nodiscard]] LightType type() const noexcept { return _type; }
+		/// The intensity stays the same number, but is no longer in the same unit: set it too.
+		void setType(LightType type) noexcept { _type = type; }
 
 		/// For a directional light, in lux, on a surface that faces it: about 100 000 for the sun at noon,
 		/// 400 at sunset, 0.2 for the moon. 100 000 by default, which suits the default exposure of a
@@ -118,7 +120,7 @@ namespace lattice::renderer {
 		void onEnable() override;
 		/// The Renderer forgets it.
 		void onDisable() override;
-		/// All its settings, except its type.
+		/// All its settings.
 		void describe(scene::Fields& fields) override;
 
 		/// @}

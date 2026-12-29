@@ -702,6 +702,24 @@ TEST_P(GpuLighting, ASpotOnlyLightsItsCone)
 	EXPECT_GT(outside, 200);
 }
 
+TEST_P(GpuLighting, ALightCanChangeItsType)
+{
+	makeCamera();
+	makeWall({ kWhite, 0.0f, 1.0f });
+	Light& light = makeLight(LightType::Spot, Vec3(0.0f, 0.0f, -1.0f), Vec3(0.0f, 0.0f, -1.0f), 100.0f);	// turns its back to the wall
+	update();
+	render(17, 17);
+	EXPECT_EQ(middle().x, 0.0f);
+	light.setType(LightType::Point);	// all around
+	update();
+	render(17, 17);
+	EXPECT_GT(middle().x, 0.0f);
+	light.setType(LightType::Spot);
+	update();
+	render(17, 17);
+	EXPECT_EQ(middle().x, 0.0f);
+}
+
 TEST_P(GpuLighting, TheAnglesOfASpotDoNotChangeItsCentre)
 {
 	makeCamera();

@@ -178,3 +178,30 @@ TEST(SceneFields, ATransformIsMovedWithItsChildren)
 	EXPECT_TRUE(transform.isInterpolated());
 	EXPECT_EQ(describe(transform).all().size(), 4u);
 }
+
+TEST(SceneFields, AChoiceIsOneOfItsNames)
+{
+	enum class Season { Spring, Summer, Winter };
+	Season season = Season::Summer;
+	Fields fields;
+	const Field& field = fields.addChoice("season", season, { "Spring", "Summer", "Winter" }, [&season](Season value) { season = value; });
+	EXPECT_EQ(field.name(), "season");
+	EXPECT_EQ(field.value(), FieldValue(std::string("Summer")));
+	EXPECT_EQ(field.choices(), (std::vector<std::string>{ "Spring", "Summer", "Winter" }));
+
+	EXPECT_TRUE(field.write(std::string("Winter")));	// the last one
+	EXPECT_EQ(season, Season::Winter);
+	EXPECT_TRUE(field.write(std::string("Spring")));	// the first one
+	EXPECT_EQ(season, Season::Spring);
+	for (const char* wrong : { "Autumn", "spring", "Win", "" })
+		EXPECT_FALSE(field.write(std::string(wrong))) << wrong;
+	EXPECT_FALSE(field.write(2));		// a number is not a name
+	EXPECT_EQ(season, Season::Spring);
+}
+
+TEST(SceneFields, OnlyAChoiceHasChoices)
+{
+	Sample sample;
+	const Fields fields = describe(sample);
+	EXPECT_TRUE(fields.find("title")->choices().empty());
+}

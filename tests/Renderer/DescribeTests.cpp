@@ -25,7 +25,9 @@
 namespace {
 	using lattice::math::toRadians;
 	using lattice::math::Vec3;
+	using lattice::renderer::AntiAliasing;
 	using lattice::renderer::Camera;
+	using lattice::renderer::ExposureMode;
 	using lattice::renderer::Light;
 	using lattice::renderer::LightType;
 	using lattice::renderer::MeshComponent;
@@ -67,7 +69,7 @@ TEST(RendererDescribe, ALightGivesItsSettings)
 	for (const Field& field : fields.all())
 		names.push_back(field.name());
 	std::sort(names.begin(), names.end());
-	EXPECT_EQ(names, (std::vector<std::string>{ "castsShadows", "color", "innerAngle", "intensity", "outerAngle", "range", "sourceAngle", "sourceRadius" }));
+	EXPECT_EQ(names, (std::vector<std::string>{ "castsShadows", "color", "innerAngle", "intensity", "outerAngle", "range", "sourceAngle", "sourceRadius", "type" }));
 }
 
 TEST(RendererDescribe, ALightIsChanged)
@@ -123,6 +125,7 @@ TEST(RendererDescribe, ALightIsCopiedFieldByField)
 	Light wide(LightType::Spot);
 	wide.setAngles(toRadians(50.0f), toRadians(60.0f));
 	wide.setIntensity(3.0f);
+	wide.setType(LightType::Point);
 	Light narrow(LightType::Spot);
 	narrow.setAngles(toRadians(5.0f), toRadians(10.0f));
 	narrow.setColor(Vec3(1.0f, 0.0f, 0.0f));
@@ -132,6 +135,7 @@ TEST(RendererDescribe, ALightIsCopiedFieldByField)
 	EXPECT_EQ(copyOfWide.innerAngle(), wide.innerAngle());
 	EXPECT_EQ(copyOfWide.outerAngle(), wide.outerAngle());
 	EXPECT_EQ(copyOfWide.intensity(), 3.0f);
+	EXPECT_EQ(copyOfWide.type(), LightType::Point);
 	copy(narrow, copyOfWide);
 	EXPECT_EQ(copyOfWide.innerAngle(), narrow.innerAngle());
 	EXPECT_EQ(copyOfWide.outerAngle(), narrow.outerAngle());
@@ -153,7 +157,7 @@ TEST(RendererDescribe, ALightSaysHowToShowItsValues)
 TEST(RendererDescribe, ACameraIsChanged)
 {
 	Camera camera;
-	EXPECT_EQ(describe(camera).all().size(), 12u);
+	EXPECT_EQ(describe(camera).all().size(), 14u);
 	EXPECT_TRUE(write(camera, "fieldOfView", toRadians(45.0f)));
 	EXPECT_TRUE(write(camera, "nearPlane", 0.5f));
 	EXPECT_TRUE(write(camera, "farPlane", 200.0f));
@@ -208,6 +212,8 @@ TEST(RendererDescribe, ACameraIsCopiedFieldByField)
 	high.setExposureLimits(20.0f, 30.0f);
 	high.setExposureCompensation(2.0f);
 	high.setExposureSpeed(7.0f, 8.0f);
+	high.setExposureMode(ExposureMode::Automatic);
+	high.setAntiAliasing(AntiAliasing::None);
 	Camera low;
 	low.setClipPlanes(0.01f, 0.05f);
 	low.setExposureLimits(-9.0f, -5.0f);
@@ -278,4 +284,32 @@ TEST(RendererDescribe, EveryRegisteredTypeCanBeSaved)
 		for (std::size_t i = 0; i < before.all().size(); ++i)
 			EXPECT_EQ(after.all()[i].value(), before.all()[i].value()) << before.all()[i].name();
 	}
+}
+
+TEST(RendererDescribe, TheTypeOfALightIsAChoice)
+{
+	Light light(LightType::Point);
+	const Fields fields = describe(light);
+	const Field* type = fields.find("type");
+	ASSERT_NE(type, nullptr);
+	EXPECT_EQ(type->choices(), (std::vector<std::string>{ "Directional", "Point", "Spot" }));
+	EXPECT_EQ(type->value(), FieldValue(std::string("Point")));
+	EXPECT_TRUE(type->write(std::string("Spot")));
+	EXPECT_EQ(light.type(), LightType::Spot);
+	EXPECT_FALSE(type->write(std::string("Laser")));
+	EXPECT_EQ(light.type(), LightType::Spot);
+	EXPECT_EQ(light.intensity(), 800.0f);
+}
+
+TEST(RendererDescribe, ACameraHasTwoChoices)
+{
+	Camera camera;
+	EXPECT_TRUE(write(camera, "exposureMode", std::string("Automatic")));
+	EXPECT_EQ(camera.exposureMode(), ExposureMode::Automatic);
+	EXPECT_TRUE(write(camera, "exposureMode", std::string("Manual")));
+	EXPECT_EQ(camera.exposureMode(), ExposureMode::Manual);
+	EXPECT_TRUE(write(camera, "antiAliasing", std::string("None")));
+	EXPECT_EQ(camera.antiAliasing(), AntiAliasing::None);
+	EXPECT_TRUE(write(camera, "antiAliasing", std::string("Temporal")));
+	EXPECT_EQ(camera.antiAliasing(), AntiAliasing::Temporal);
 }

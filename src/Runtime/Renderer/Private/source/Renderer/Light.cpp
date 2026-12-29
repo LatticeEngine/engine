@@ -78,6 +78,7 @@ namespace lattice::renderer {
 	{
 		const float widest = math::toRadians(89.0f);	// the setters refuse 90 degrees
 
+		fields.addChoice("type", type(), { "Directional", "Point", "Spot" }, [this](LightType value) { setType(value); });
 		fields.add("intensity", intensity(), [this](float value) { setIntensity(value); }).min(0.0f);
 		fields.add("color", color(), [this](const math::Vec3& value) { setColor(value); }).asColor();
 		fields.add("range", range(), [this](float value) { setRange(value); }).min(0.01f);

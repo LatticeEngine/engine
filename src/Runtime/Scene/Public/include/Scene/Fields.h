@@ -3,6 +3,7 @@
 /// @file
 /// The values of a component that the editor and the scene files can read and write (ADR-0029, section 3).
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -13,6 +14,7 @@
 #include <variant>
 #include <vector>
 
+#include "LatticeAssert.h"
 #include "Math/Quaternion.h"
 #include "Math/Vector.h"
 
@@ -40,6 +42,9 @@ namespace lattice::scene {
 		/// In radians: shown in degrees.
 		Field& asAngle() noexcept { _isAngle = true; return *this; }
 
+		/// Only these texts are allowed: see Fields::addChoice, which calls it.
+		Field& among(std::vector<std::string> choices) noexcept { _choices = std::move(choices); return *this; }
+
 		/// @}
 
 		/// Its name in the editor and in the files.
@@ -50,9 +55,12 @@ namespace lattice::scene {
 		[[nodiscard]] float highest() const noexcept { return _max; }
 		[[nodiscard]] bool isColor() const noexcept { return _isColor; }
 		[[nodiscard]] bool isAngle() const noexcept { return _isAngle; }
+		/// The texts it can hold, in the order to show them; empty if it is not a choice.
+		[[nodiscard]] const std::vector<std::string>& choices() const noexcept { return _choices; }
 
 		/// Gives value, brought between the limits, to the setter of the component. A quaternion is normalised.
-		/// @return false if value holds another type, a number that is not finite, or a quaternion of length 0: nothing changes.
+		/// @return false if value holds another type, a number that is not finite, a quaternion of length 0, or a text
+		/// that is not one of the choices: nothing changes.
 		bool write(FieldValue value) const;
 
 	private:
@@ -63,6 +71,7 @@ namespace lattice::scene {
 		float _max = std::numeric_limits<float>::max();
 		bool _isColor = false;
 		bool _isAngle = false;
+		std::vector<std::string> _choices;
 	};
 
 	/// The fields of one component, in the order it gives them.
@@ -90,6 +99,35 @@ namespace lattice::scene {
 				set(*content);
 				return true;
 			});
+		}
+
+		/// Adds a value of an enum, as the text of one of its names: a file stays right if the enum changes its order.
+		/// @param value what it is now.
+		/// @param names one per value of E, in the same order. The values of E must be 0, 1, 2...
+		/// @param set a function that takes an E and gives it to the component.
+		template<typename E, typename Set>
+		Field& addChoice(std::string name, E value, std::vector<std::string> names, Set set)
+		{
+			static_assert(std::is_enum_v<E>, "Fields::addChoice: the value must be one of an enum");
+			const std::size_t current = static_cast<std::size_t>(value);
+			LATTICE_ASSERT(current < names.size(), Core, "Fields::addChoice: a value of the enum has no name");
+
+			Field::Setter setter = [names, set](const FieldValue& written)
+			{
+				const std::string* chosen = std::get_if<std::string>(&written);	// null if it is not a text
+				if (chosen == nullptr)
+					return false;
+
+				for (std::size_t i = 0; i < names.size(); ++i)
+					if (names[i] == *chosen)	// the text that was chosen
+					{
+						set(static_cast<E>(i));	// its place in the list is its number
+						return true;
+					}
+
+				return false;
+			};
+			return _fields.emplace_back(std::move(name), FieldValue(names[current]), std::move(setter)).among(std::move(names));
 		}
 
 		[[nodiscard]] const std::vector<Field>& all() const noexcept { return _fields; }
