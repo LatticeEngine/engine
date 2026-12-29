@@ -73,4 +73,14 @@ namespace lattice::rhi {
 		}
 		return true;
 	}
+
+	bool isValid(const ComputePipelineDesc& desc)
+	{
+		if (!desc.computeShader || desc.computeShader->stage != ShaderStage::Compute)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create compute pipeline \"{}\": it needs a compute shader", desc.name);
+			return false;
+		}
+		return true;
+	}
 }

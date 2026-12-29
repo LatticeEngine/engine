@@ -202,6 +202,8 @@ namespace {
 			if (start + 4 > data.pixels.size())
 				return { 1, 2, 3, 4 };
 			const auto byte = [&](std::size_t i) { return std::to_integer<std::uint8_t>(data.pixels[start + i]); };
+			if (data.format == Format::BGRA8UnormSrgb)
+				return { byte(2), byte(1), byte(0), byte(3) };
 			return { byte(0), byte(1), byte(2), byte(3) };
 		}
 
@@ -416,6 +418,8 @@ TEST_P(GpuTextureBinding, BindingsStayAcrossPipelines)
 
 TEST_P(GpuTextureBinding, TwoPipelinesOfOneRootSignatureReadTheirOwnSlots)
 {
+	if (backend() != lattice::rhi::Backend::D3D12)
+		GTEST_SKIP() << "only the root signatures of Direct3D 12 have null views: Vulkan forbids to read a slot that is not announced";
 	// t0 and s0, or t1 and s0 through a copy of the same code whose table has two places too: the
 	// tables have the same size, but not the same contents.
 	ShaderBytecode pixel = load("Sampling", ShaderStage::Pixel);

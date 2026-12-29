@@ -30,8 +30,6 @@
 namespace lattice::tests {
 	// Those the tests run on. A new backend is added here.
 	std::vector<rhi::Backend> testedBackends();
-	// The same, and those that are being written: only for the tests of what they have already.
-	std::vector<rhi::Backend> startedBackends();
 	std::string backendName(const testing::TestParamInfo<rhi::Backend>& info);
 
 	// The device of exactly this backend: unlike rhi::createDevice, never another one. nullptr if the
@@ -104,6 +102,9 @@ namespace lattice::tests {
 		void SetUp() override;
 		void TearDown() override;
 
+		// The window, then the swap chain: a swap chain of Vulkan always has the size of the window. Waits for the GPU.
+		void resize(std::uint32_t width, std::uint32_t height);
+
 		std::unique_ptr<platform::Window> window;
 		std::unique_ptr<rhi::SwapChain> swapChain;
 	private:
@@ -114,7 +115,3 @@ namespace lattice::tests {
 
 #define LATTICE_TEST_ON_EACH_BACKEND(Fixture) \
 	INSTANTIATE_TEST_SUITE_P(EachBackend, Fixture, testing::ValuesIn(lattice::tests::testedBackends()), lattice::tests::backendName)
-
-// While the Vulkan backend is not finished (ADR-0027, section 12).
-#define LATTICE_TEST_ON_STARTED_BACKENDS(Fixture) \
-	INSTANTIATE_TEST_SUITE_P(EachBackend, Fixture, testing::ValuesIn(lattice::tests::startedBackends()), lattice::tests::backendName)

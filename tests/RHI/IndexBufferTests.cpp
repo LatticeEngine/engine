@@ -343,4 +343,4 @@ TEST_P(GpuIndex, BeginForgetsTheIndexBuffer)
 	EXPECT_TRUE(logged("index buffer"));
 }
 
-LATTICE_TEST_ON_STARTED_BACKENDS(GpuIndex);
+LATTICE_TEST_ON_EACH_BACKEND(GpuIndex);

@@ -62,6 +62,9 @@ namespace {
 		return pixel;
 	}
 
+	// Which of the two the window has does not matter: ADR-0027, section 4.
+	bool isSrgb(Format format) { return format == Format::RGBA8UnormSrgb || format == Format::BGRA8UnormSrgb; }
+
 	class GpuReadback : public SwapChainTest {
 	protected:
 		// 300 pixels are 1200 bytes, not a multiple of 256: the rows are padded in the GPU's copy.
@@ -189,7 +192,7 @@ TEST_P(GpuReadback, RowsGoFromTopToBottomWithoutPadding)
 // ADR-0020, step 2: colours are linear for the engine, sRGB in the back buffer.
 TEST_P(GpuReadback, ALinearColourIsStoredAsSrgb)
 {
-	EXPECT_EQ(swapChain->format(), Format::RGBA8UnormSrgb);
+	EXPECT_TRUE(isSrgb(swapChain->format()));
 
 	const Vec4 linear{ 0.2f, 0.5f, 0.002f, 0.5f };
 	const ReadbackHandle readback = record(linear);
@@ -197,7 +200,7 @@ TEST_P(GpuReadback, ALinearColourIsStoredAsSrgb)
 	device->waitIdle();
 	const std::optional<ReadbackData> data = device->takeReadback(readback);
 	ASSERT_TRUE(data.has_value());
-	EXPECT_EQ(data->format, Format::RGBA8UnormSrgb);
+	EXPECT_EQ(data->format, swapChain->format());
 
 	const Vec4 srgb = lattice::math::linearToSrgb(linear);
 	const Pixel pixel = pixelAt(*data, 0, 0);
@@ -210,10 +213,9 @@ TEST_P(GpuReadback, ALinearColourIsStoredAsSrgb)
 
 TEST_P(GpuReadback, TheBackBufferStaysSrgbAfterAResize)
 {
-	device->waitIdle();
-	swapChain->resize(260, 120);
+	resize(260, 120);
 	ASSERT_EQ(swapChain->width(), 260u);
-	EXPECT_EQ(swapChain->format(), Format::RGBA8UnormSrgb);
+	EXPECT_TRUE(isSrgb(swapChain->format()));
 
 	const ReadbackHandle readback = record(Vec4{ 0.2f, 0.2f, 0.2f, 1.0f });
 	finishFrame();

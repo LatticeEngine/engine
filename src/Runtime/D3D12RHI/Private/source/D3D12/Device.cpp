@@ -717,17 +717,8 @@ namespace lattice::d3d12 {
 
 	rhi::TextureHandle Device::createTexture(const rhi::TextureDesc& desc)
 	{
-		if (desc.width == 0 || desc.height == 0 || desc.width > rhi::kMaxTextureSize || desc.height > rhi::kMaxTextureSize)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": its size is {}x{}, each side must be from 1 to {}", desc.name, desc.width, desc.height, rhi::kMaxTextureSize);
+		if (!rhi::isValid(desc))
 			return {};
-		}
-
-		if (desc.isCube && (desc.usage != rhi::TextureUsage::Storage || desc.width != desc.height))
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": a cube must be a storage texture with square faces, not {}x{}", desc.name, desc.width, desc.height);
-			return {};
-		}
 
 		switch (desc.usage)
 		{
@@ -736,46 +727,11 @@ namespace lattice::d3d12 {
 		case rhi::TextureUsage::RenderTarget:	return createRenderTarget(desc);
 		case rhi::TextureUsage::Storage:		return createStorageTexture(desc);
 		}
-		LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": unknown usage {}", desc.name, static_cast<int>(desc.usage));
-		return {};
+		return {};	// isValid() refused the others
 	}
 
 	rhi::TextureHandle Device::createSampledTexture(const rhi::TextureDesc& desc)
 	{
-		const std::uint32_t blockSize = rhi::blockSize(desc.format);	// 0: not compressed
-		if (blockSize == 0 && desc.format != rhi::Format::RGBA8Unorm && desc.format != rhi::Format::RGBA8UnormSrgb)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a sampled texture must be RGBA8Unorm, RGBA8UnormSrgb, BC5Unorm, BC7Unorm or BC7UnormSrgb", desc.name);
-			return {};
-		}
-
-		// Only the full image: a smaller level can end inside a block.
-		if (blockSize != 0 && (desc.width % 4 != 0 || desc.height % 4 != 0))
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": its size is {}x{}, each side must be a multiple of 4 for a compressed format", desc.name, desc.width, desc.height);
-			return {};
-		}
-
-		const std::uint32_t maxLevels = rhi::maxTextureLevels(desc.width, desc.height);
-		if (desc.levels.empty() || desc.levels.size() > maxLevels)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": it has {} levels, {}x{} pixels take from 1 to {}", desc.name, desc.levels.size(), desc.width, desc.height, maxLevels);
-			return {};
-		}
-
-		for (std::size_t level = 0; level < desc.levels.size(); ++level)
-		{
-			// A row of blocks if it is compressed: one that is only partly used is stored whole.
-			const std::uint32_t levelWidth = std::max(1u, desc.width >> level);
-			const std::uint32_t rowSize = blockSize != 0 ? (levelWidth + 3) / 4 * blockSize : levelWidth * rhi::bytesPerPixel(desc.format);
-			const rhi::TextureLevel& pixels = desc.levels[level];
-			if (pixels.data == nullptr || (pixels.rowPitch != 0 && pixels.rowPitch < rowSize))
-			{
-				LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": level {} has {}", desc.name, level, pixels.data == nullptr ? "no data" : "a rowPitch smaller than a row");
-				return {};
-			}
-		}
-
 		D3D12_HEAP_PROPERTIES heap{};
 		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
 
@@ -822,18 +778,6 @@ namespace lattice::d3d12 {
 
 	rhi::TextureHandle Device::createDepthTarget(const rhi::TextureDesc& desc)
 	{
-		if (desc.format != rhi::Format::D32Float)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a depth target must be D32Float", desc.name);
-			return {};
-		}
-
-		if (!desc.levels.empty())
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": a depth target takes no levels, it is drawn into", desc.name);
-			return {};
-		}
-
 		// The view is taken at the end, once nothing can fail; this only checks that there is one.
 		if (_freeDsvs.empty())
 		{
@@ -895,19 +839,6 @@ namespace lattice::d3d12 {
 
 	rhi::TextureHandle Device::createRenderTarget(const rhi::TextureDesc& desc)
 	{
-		if (desc.format != rhi::Format::RGBA16Float && desc.format != rhi::Format::RG16Float && desc.format != rhi::Format::RGBA8Unorm && desc.format != rhi::Format::RGBA8UnormSrgb
-			&& desc.format != rhi::Format::BGRA8UnormSrgb)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a render target must be RGBA16Float, RG16Float, RGBA8Unorm, RGBA8UnormSrgb or BGRA8UnormSrgb", desc.name);
-			return {};
-		}
-
-		if (!desc.levels.empty())
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": a render target takes no levels, it is drawn into", desc.name);
-			return {};
-		}
-
 		// The view is taken at the end, once nothing can fail; this only checks that there is one.
 		if (_freeRtvs.empty())
 		{
@@ -965,26 +896,6 @@ namespace lattice::d3d12 {
 
 	rhi::TextureHandle Device::createStorageTexture(const rhi::TextureDesc& desc)
 	{
-		// Not RGBA8UnormSrgb: D3D12 cannot write it from a compute shader.
-		if (desc.format != rhi::Format::RGBA8Unorm && desc.format != rhi::Format::RGBA16Float && desc.format != rhi::Format::R32Float && desc.format != rhi::Format::R32Uint)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a storage texture must be RGBA8Unorm, RGBA16Float, R32Float or R32Uint", desc.name);
-			return {};
-		}
-
-		if (!desc.levels.empty())
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": a storage texture takes no levels but a levelCount, compute shaders write it", desc.name);
-			return {};
-		}
-
-		const std::uint32_t maxLevels = rhi::maxTextureLevels(desc.width, desc.height);
-		if (desc.levelCount == 0 || desc.levelCount > maxLevels)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": its levelCount is {}, {}x{} pixels take from 1 to {}", desc.name, desc.levelCount, desc.width, desc.height, maxLevels);
-			return {};
-		}
-
 		D3D12_HEAP_PROPERTIES heap{};
 		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
 
@@ -1057,24 +968,8 @@ namespace lattice::d3d12 {
 
 	rhi::SamplerHandle Device::createSampler(const rhi::SamplerDesc& desc)
 	{
-		if (desc.maxAnisotropy < 1 || desc.maxAnisotropy > rhi::kMaxAnisotropy)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create a sampler: its maxAnisotropy is {}, it must be from 1 to {}", desc.maxAnisotropy, rhi::kMaxAnisotropy);
+		if (!rhi::isValid(desc))
 			return {};
-		}
-		if (desc.maxAnisotropy > 1 && (desc.filter != rhi::Filter::Linear || desc.mipFilter != rhi::Filter::Linear))
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create a sampler: maxAnisotropy above 1 needs both filters to be Linear");
-			return {};
-		}
-
-		// Written this way, what is not a number is refused too: never equal to itself, it would make a new
-		// sampler at each call.
-		if (!(desc.mipBias >= -rhi::kMaxMipBias && desc.mipBias <= rhi::kMaxMipBias))
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create a sampler: its mipBias is {}, it must be from {} to {}", desc.mipBias, -rhi::kMaxMipBias, rhi::kMaxMipBias);
-			return {};
-		}
 
 		// A few samplers at most: looking at each one is fast enough.
 		for (const rhi::SamplerHandle handle : _samplerHandles)
@@ -1257,11 +1152,8 @@ namespace lattice::d3d12 {
 
 	rhi::ComputePipelineHandle Device::createComputePipeline(const rhi::ComputePipelineDesc& desc)
 	{
-		if (!desc.computeShader || desc.computeShader->stage != rhi::ShaderStage::Compute)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create compute pipeline \"{}\": it needs a compute shader", desc.name);
+		if (!rhi::isValid(desc))
 			return {};
-		}
 
 		ComputePipeline pipeline;
 		const std::array shaders{ desc.computeShader };

@@ -39,4 +39,21 @@ namespace lattice::vulkan {
 	[[nodiscard]] std::optional<Pipeline> makePipeline(const Instance& instance, const LogicalDevice& device, const rhi::PipelineDesc& desc);
 	/// Destroys it at once: the GPU must be done with it.
 	void destroyPipeline(const Instance& instance, const LogicalDevice& device, const Pipeline& pipeline);
+
+	/// A compute shader, compiled once by the driver. No fixed settings: it draws nothing.
+	struct ComputePipeline {
+		VkPipeline pipeline{ VK_NULL_HANDLE };
+		PipelineLayout layout;
+		rhi::ShaderUses uses;		///< what a dispatch must give to its shader
+	};
+
+	/// The compute pipelines of a device, found by their handle.
+	using ComputePipelines = rhi::Pool<rhi::ComputePipelineTag, ComputePipeline>;
+
+	/// Creates a compute pipeline. Nothing if Vulkan refuses; the reason is in the log. destroyComputePipeline() must follow, in
+	/// the end.
+	/// @pre rhi::isValid(desc).
+	[[nodiscard]] std::optional<ComputePipeline> makeComputePipeline(const Instance& instance, const LogicalDevice& device, const rhi::ComputePipelineDesc& desc);
+	/// Destroys it at once: the GPU must be done with it.
+	void destroyComputePipeline(const Instance& instance, const LogicalDevice& device, const ComputePipeline& pipeline);
 }

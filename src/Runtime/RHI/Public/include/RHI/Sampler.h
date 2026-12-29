@@ -42,4 +42,8 @@ namespace lattice::rhi {
 		/// The same in every field.
 		[[nodiscard]] constexpr bool operator==(const SamplerDesc&) const noexcept = default;
 	};
+
+	/// Whether a sampler can be created from desc: the rules above, the same for all the backends. Logs what is wrong. For the
+	/// backends.
+	[[nodiscard]] bool isValid(const SamplerDesc& desc);
 }

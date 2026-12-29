@@ -7,9 +7,11 @@ lattice_add_module(RHI
         Private/source/RHI/BufferStates.cpp
         Private/source/RHI/CreateDevice.cpp
         Private/source/RHI/Pipeline.cpp
+        Private/source/RHI/Sampler.cpp
         Private/source/RHI/Shader.cpp
         Private/source/RHI/ShaderFile.cpp
         Private/source/RHI/ShaderUses.cpp
+        Private/source/RHI/Texture.cpp
     HEADERS
         Public/include/RHI/Backend.h
         Public/include/RHI/Buffer.h

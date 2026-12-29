@@ -1,5 +1,5 @@
 # Builds the engine and runs its tests on every push and pull request.
-# Windows only for now, with Direct3D 12 (ADR-0016) and Vulkan, which is on its way (ADR-0027). The runners have no GPU, but
+# Windows only for now, with Direct3D 12 (ADR-0016) and Vulkan (ADR-0027). The runners have no GPU, but
 # Windows gives them the Microsoft Basic Render Driver, which runs Direct3D 12 on the CPU: the
 # D3D12 tests really run, drawing included. Lavapipe does the same for Vulkan. The shaders are compiled twice: by the Windows SDK's dxc.exe
 # for D3D12 (ADR-0017), and by the one of the Vulkan SDK for Vulkan.

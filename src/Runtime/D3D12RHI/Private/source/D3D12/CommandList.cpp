@@ -1061,19 +1061,9 @@ namespace lattice::d3d12 {
 			LATTICE_LOG_ERROR(Renderer, "Read of a null or destroyed texture (slot {}, generation {})", handle.index, handle.generation);
 			return {};
 		}
-		if (texture->format != rhi::Format::RGBA8Unorm && texture->format != rhi::Format::RGBA8UnormSrgb && texture->format != rhi::Format::BGRA8UnormSrgb
-			&& texture->format != rhi::Format::RGBA16Float && texture->format != rhi::Format::RG16Float && texture->format != rhi::Format::R32Float && texture->format != rhi::Format::R32Uint)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Read of a texture whose format is not RGBA8, BGRA8UnormSrgb, RGBA16Float, RG16Float, R32Float or R32Uint (slot {})", handle.index);
-			return {};
-		}
-
 		const D3D12_RESOURCE_DESC textureDesc = texture->resource->GetDesc();
-		if (level >= textureDesc.MipLevels)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Read of level {} of a texture that has {} (slot {})", level, textureDesc.MipLevels, handle.index);
+		if (!rhi::canRead(handle, texture->format, level, textureDesc.MipLevels))
 			return {};
-		}
 
 		// A sampled texture is always in the state shaders need: it leaves it for the time of the copy.
 		// The state of a render target or of a storage texture changes: the caller puts it in CopySource.

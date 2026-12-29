@@ -93,10 +93,12 @@ add_executable(lattice_tests
     RHI/ShaderFileTests.cpp
     RHI/ShaderTests.cpp
     RHI/ShaderUsesTests.cpp
+    RHI/TextureDescTests.cpp
     RHI/StorageBufferTests.cpp
     RHI/StorageTextureTests.cpp
     RHI/TextureBindingTests.cpp
     Renderer/AtmosphereTests.cpp
+    Renderer/BackendImageTests.cpp
     Renderer/ExposureTests.cpp
     Renderer/LightingTests.cpp
     Renderer/MaterialTests.cpp
@@ -202,8 +204,10 @@ if(TARGET Lattice::VulkanRHI)
         VulkanRHI/PipelineLayoutTests.cpp
         VulkanRHI/PipelineTests.cpp
         VulkanRHI/QueueTests.cpp
+        VulkanRHI/SamplerTests.cpp
         VulkanRHI/SurfaceTests.cpp
         VulkanRHI/SwapChainTests.cpp
+        VulkanRHI/TextureTests.cpp
         VulkanRHI/UploaderTests.cpp
         VulkanRHI/WindowSwapChainTests.cpp
     )

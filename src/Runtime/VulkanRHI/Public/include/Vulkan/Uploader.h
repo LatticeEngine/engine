@@ -7,14 +7,16 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 #include <unordered_set>
 #include <vector>
 
 #include "Vulkan/Buffer.h"
 #include "Vulkan/CommandList.h"
+#include "Vulkan/Texture.h"
 
 namespace lattice::vulkan {
-	/// Fills the buffers that the program cannot write itself. The data goes into a staging buffer, which both see, then the
+	/// Fills the buffers and the textures that the program cannot write itself. The data goes into a staging buffer, which both see, then the
 	/// GPU copies it. The copies wait in a command list, the current batch, until the device sends it: close(), then retire().
 	/// The program never waits.
 	class Uploader {
@@ -31,6 +33,16 @@ namespace lattice::vulkan {
 		/// call; buffer must live until the copy is done. The copies are made in the order of the calls.
 		/// Returns false if it cannot; the reason is in the log, and nothing is recorded.
 		[[nodiscard]] bool upload(VkBuffer buffer, const void* data, std::uint64_t size, std::uint64_t offset = 0);
+
+		/// Records the copy of all the levels of an image that has just been created, then makes it ready for shaders. levels can be
+		/// reused right after the call; image must live until the copy is done.
+		/// Returns false if it cannot; the reason is in the log, and nothing is recorded.
+		/// @param size Of the first level, in pixels.
+		/// @pre levels is not empty, and rhi::isValid() accepted it.
+		[[nodiscard]] bool upload(VkImage image, rhi::Format format, VkExtent2D size, std::span<const rhi::TextureLevel> levels);
+		/// Records the first layout of an image, which has none when it is created: what it is ready for. image must live until this
+		/// is done. Returns false if it cannot; the reason is in the log.
+		[[nodiscard]] bool prepare(VkImage image, VkImageAspectFlags aspect, VkImageLayout layout);
 
 		/// Closes the current batch and gives its list, to send at once to the graphics queue. VK_NULL_HANDLE if there is
 		/// nothing to copy. retire() must follow.

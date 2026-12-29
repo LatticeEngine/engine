@@ -64,14 +64,6 @@ TEST_F(VulkanDevice, StartsAndStopsWithoutAValidationMessage)
 	EXPECT_TRUE(messages.empty()) << messages.front();
 }
 
-TEST_F(VulkanDevice, SaysWhatItDoesNotHaveYet)
-{
-	const lattice::rhi::TextureHandle texture = device->createTexture({});
-	EXPECT_EQ(texture, lattice::rhi::TextureHandle{});
-	ASSERT_EQ(messages.size(), 1u);
-	EXPECT_NE(messages.front().find("texture"), std::string::npos) << messages.front();
-}
-
 TEST_F(VulkanDevice, CountsItsFrames)
 {
 	EXPECT_EQ(device->currentFrame(), 1u);

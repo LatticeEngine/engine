@@ -52,6 +52,8 @@ namespace lattice::vulkan {
 				return "shaderDrawParameters";
 
 			// Draws whose arguments, and whose number, come from a buffer.
+			if (!features.features.multiDrawIndirect)
+				return "multiDrawIndirect";
 			if (!features.features.drawIndirectFirstInstance)
 				return "drawIndirectFirstInstance";
 			if (!features12.drawIndirectCount)

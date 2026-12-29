@@ -20,6 +20,7 @@
 #include "Vulkan/Pipeline.h"
 #include "Vulkan/Queue.h"
 #include "Vulkan/Readback.h"
+#include "Vulkan/Sampler.h"
 #include "Vulkan/Texture.h"
 #include "Vulkan/Uploader.h"
 
@@ -65,14 +66,26 @@ namespace lattice::vulkan {
 		/// What a handle stands for: nullptr once the pipeline is really destroyed.
 		[[nodiscard]] const Pipeline* pipeline(rhi::PipelineHandle handle) const { return _pipelines.get(handle); }
 
-		/// Keeps a copy that a command list has just recorded, and gives its handle. The device destroys it.
-		[[nodiscard]] rhi::ReadbackHandle addReadback(const Buffer& copy) { return _readbacks.add(Readback{ copy }); }
+		[[nodiscard]] rhi::ComputePipelineHandle createComputePipeline(const rhi::ComputePipelineDesc& desc) override;
+		void destroy(rhi::ComputePipelineHandle pipeline) override;
+		/// What a handle stands for: nullptr once the pipeline is really destroyed.
+		[[nodiscard]] const ComputePipeline* computePipeline(rhi::ComputePipelineHandle handle) const { return _computePipelines.get(handle); }
 
+		/// Keeps a copy that a command list has just recorded, and gives its handle. The device destroys it.
+		[[nodiscard]] rhi::ReadbackHandle addReadback(const Readback& copy) { return _readbacks.add(copy); }
+
+		[[nodiscard]] rhi::TextureHandle createTexture(const rhi::TextureDesc& desc) override;
+		void destroy(rhi::TextureHandle texture) override;
 		/// Gives a handle to an image, for the command lists. It stays the property of the caller, who must call
 		/// removeTexture() before destroying it.
 		[[nodiscard]] rhi::TextureHandle addTexture(const Texture& texture) { return _textures.add(texture); }
 		[[nodiscard]] const Texture* texture(rhi::TextureHandle handle) const { return _textures.get(handle); }
 		void removeTexture(rhi::TextureHandle texture) { _textures.remove(texture); }
+
+		/// The device keeps its samplers until its end: there are only a few.
+		[[nodiscard]] rhi::SamplerHandle createSampler(const rhi::SamplerDesc& desc) override;
+		[[nodiscard]] const rhi::SamplerDesc* samplerDesc(rhi::SamplerHandle sampler) const override;
+		[[nodiscard]] const Sampler* sampler(rhi::SamplerHandle handle) const { return _samplers.get(handle); }
 
 		/// The parts of the device, for what Vulkan code needs beyond the RHI.
 		[[nodiscard]] const Instance& instance() const noexcept { return *_instance; }
@@ -85,16 +98,6 @@ namespace lattice::vulkan {
 		/// Where the submitted lists leave the storage buffers. Debug builds only.
 		[[nodiscard]] const rhi::BufferStates& bufferStates() const noexcept { return _bufferStates; }
 
-		// What follows is not written yet: DeviceNotYet.cpp says so in the log. Each step of ADR-0027, section 12, takes
-		// some out of there.
-
-		[[nodiscard]] rhi::ComputePipelineHandle createComputePipeline(const rhi::ComputePipelineDesc& desc) override;
-		void destroy(rhi::ComputePipelineHandle pipeline) override;
-		[[nodiscard]] rhi::TextureHandle createTexture(const rhi::TextureDesc& desc) override;
-		void destroy(rhi::TextureHandle texture) override;
-		[[nodiscard]] rhi::SamplerHandle createSampler(const rhi::SamplerDesc& desc) override;
-		[[nodiscard]] const rhi::SamplerDesc* samplerDesc(rhi::SamplerHandle sampler) const override;
-
 	private:
 		// Empty: create() fills it.
 		Device() = default;
@@ -104,6 +107,7 @@ namespace lattice::vulkan {
 		void removeBuffer(rhi::BufferHandle handle);
 		void removeReadback(rhi::ReadbackHandle handle);
 		void removePipeline(rhi::PipelineHandle handle);
+		void removeComputePipeline(rhi::ComputePipelineHandle handle);
 		/// The name of an object of Vulkan, for the validation layer and RenderDoc. Nothing without the layer.
 		void setName(VkObjectType type, std::uint64_t object, std::string_view name) const;
 		/// Sends the copies that wait, if any: what is sent next can use what they fill.
@@ -130,9 +134,14 @@ namespace lattice::vulkan {
 		Buffers _buffers;
 		Readbacks _readbacks;
 		Pipelines _pipelines;
+		ComputePipelines _computePipelines;
+		Samplers _samplers;
+		std::vector<rhi::SamplerHandle> _samplerHandles;	// all of them, to find the one of a description
 		std::vector<Pending<rhi::BufferTag>> _pendingBuffers;
 		std::vector<Pending<rhi::ReadbackTag>> _pendingReadbacks;
 		std::vector<Pending<rhi::PipelineTag>> _pendingPipelines;
+		std::vector<Pending<rhi::ComputePipelineTag>> _pendingComputePipelines;
+		std::vector<Pending<rhi::TextureTag>> _pendingTextures;
 		rhi::BufferStates _bufferStates;	// of the storage buffers; Debug builds only
 
 		/// Where a frame ends: the GPU has finished it once both queues have reached these lists.

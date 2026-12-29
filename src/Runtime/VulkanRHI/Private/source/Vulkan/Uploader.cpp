@@ -3,6 +3,8 @@
 #include <cstring>
 #include <utility>
 
+#include "Vulkan/ImageBarrier.h"
+
 namespace lattice::vulkan {
 	namespace {
 		/// Makes what comes after wait for the copies already recorded, and see what they wrote.
@@ -50,6 +52,60 @@ namespace lattice::vulkan {
 		const VkBufferCopy region{ 0, offset, size };
 		functions.vkCmdCopyBuffer(commands, staging->buffer, buffer, 1, &region);
 		_current->staging.push_back(*staging);
+		return true;
+	}
+
+	bool Uploader::upload(VkImage image, rhi::Format format, VkExtent2D size, std::span<const rhi::TextureLevel> levels)
+	{
+		// One staging buffer for all the levels, one after the other.
+		const std::vector<LevelLayout> layouts = levelLayoutsOf(format, size, static_cast<std::uint32_t>(levels.size()));
+		const LevelLayout& last = layouts.back();
+		const std::uint64_t total = last.offset + std::uint64_t{ last.rowSize } * last.rowCount;
+		const std::optional<Buffer> staging = makeBuffer(_instance, _card, _device, _memory, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, MemoryUse::Upload);
+		if (!staging)
+			return false;
+		if (!open()) {
+			destroyBuffer(_instance, _device, _memory, *staging);
+			return false;
+		}
+
+		std::vector<VkBufferImageCopy> regions(levels.size());
+		for (std::size_t level = 0; level < levels.size(); ++level) {
+			// Row by row: those of the caller can have something between them.
+			const LevelLayout& layout = layouts[level];
+			const std::size_t sourcePitch = levels[level].rowPitch != 0 ? levels[level].rowPitch : layout.rowSize;
+			const std::byte* const source = static_cast<const std::byte*>(levels[level].data);
+			std::byte* const destination = static_cast<std::byte*>(staging->allocation.mapped) + layout.offset;
+			for (std::size_t row = 0; row < layout.rowCount; ++row)
+				std::memcpy(destination + row * layout.rowSize, source + row * sourcePitch, layout.rowSize);
+
+			// The size is in pixels, also for a compressed format. The rest stays 0: nothing between the rows, from the first pixel.
+			regions[level].bufferOffset = layout.offset;
+			regions[level].imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, static_cast<std::uint32_t>(level), 0, 1 };
+			regions[level].imageExtent = { layout.width, layout.height, 1 };
+		}
+
+		// UNDEFINED lets Vulkan throw away what the image holds: nothing yet. It must not wait, but the copy waits for the change.
+		const Functions& functions = _instance.functions();
+		const VkCommandBuffer commands = _current->list->handle();
+		const ImageUse created{ VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE };
+		const ImageUse copied{ VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT };
+		const ImageUse read{ VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT };
+		imageBarrier(functions, commands, image, VK_IMAGE_ASPECT_COLOR_BIT, created, copied);
+		functions.vkCmdCopyBufferToImage(commands, staging->buffer, image, copied.layout, static_cast<std::uint32_t>(regions.size()), regions.data());
+		imageBarrier(functions, commands, image, VK_IMAGE_ASPECT_COLOR_BIT, copied, read);
+		_current->staging.push_back(*staging);
+		return true;
+	}
+
+	bool Uploader::prepare(VkImage image, VkImageAspectFlags aspect, VkImageLayout layout)
+	{
+		if (!open())
+			return false;
+		// Nothing to wait for: nobody has used it. Everything after waits, whatever it does with the image.
+		imageBarrier(_instance.functions(), _current->list->handle(), image, aspect,
+			{ VK_IMAGE_LAYOUT_UNDEFINED, VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE },
+			{ layout, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT });
 		return true;
 	}
 

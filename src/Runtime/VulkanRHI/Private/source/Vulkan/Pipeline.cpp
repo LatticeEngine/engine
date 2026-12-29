@@ -205,4 +205,40 @@ namespace lattice::vulkan {
 		instance.functions().vkDestroyPipeline(device.handle(), pipeline.pipeline, nullptr);
 		destroyPipelineLayout(instance, device, pipeline.layout);
 	}
+
+	std::optional<ComputePipeline> makeComputePipeline(const Instance& instance, const LogicalDevice& device, const rhi::ComputePipelineDesc& desc)
+	{
+		const Functions& functions = instance.functions();
+		const std::array shaders{ desc.computeShader };
+		const std::optional<rhi::ShaderUses> uses = rhi::usesOf(shaders, desc.name);
+		if (!uses)
+			return std::nullopt;
+		ShaderModule shader(functions, device.handle());
+		if (!shader.create(*desc.computeShader, desc.name))
+			return std::nullopt;
+		const std::optional<PipelineLayout> layout = createPipelineLayout(instance, device, shaders);
+		if (!layout)
+			return std::nullopt;
+
+		ComputePipeline pipeline;
+		pipeline.layout = *layout;
+		pipeline.uses = *uses;
+		VkComputePipelineCreateInfo info{ VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
+		info.stage = shader.stage(VK_SHADER_STAGE_COMPUTE_BIT);
+		info.layout = layout->layout;
+		const VkResult result = functions.vkCreateComputePipelines(device.handle(), VK_NULL_HANDLE, 1, &info, nullptr, &pipeline.pipeline);
+		if (result != VK_SUCCESS)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create compute pipeline \"{}\" (VkResult {})", desc.name, static_cast<int>(result));
+			destroyPipelineLayout(instance, device, *layout);
+			return std::nullopt;
+		}
+		return pipeline;
+	}
+
+	void destroyComputePipeline(const Instance& instance, const LogicalDevice& device, const ComputePipeline& pipeline)
+	{
+		instance.functions().vkDestroyPipeline(device.handle(), pipeline.pipeline, nullptr);
+		destroyPipelineLayout(instance, device, pipeline.layout);
+	}
 }

@@ -409,6 +409,7 @@ TEST_P(GpuInstance, AWrongIndirectDrawIsSkipped)
 	frame([&] {
 		list->setRenderTarget(target);
 		list->setPipeline(columns);
+		list->setVertexBuffer(vertices);
 		list->setInstanceBuffer(instances);
 		list->drawIndexedIndirect(arguments, 0, 1);
 		expectError("no index buffer is set");

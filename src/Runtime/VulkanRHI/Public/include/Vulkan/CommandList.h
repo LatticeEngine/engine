@@ -45,15 +45,17 @@ namespace lattice::vulkan {
 		/// Stops recording. The list can then be sent, once.
 		void end() override;
 
-		/// Between Present and RenderTarget only, for now.
+		/// It logs an error, and does nothing, if texture was not created for these states.
 		void barrier(rhi::TextureHandle texture, rhi::ResourceState before, rhi::ResourceState after) override;
 		/// The texture must be in the state RenderTarget.
 		void clearRenderTarget(rhi::TextureHandle target, const math::Vec4& color) override;
+		/// The texture must be in the state DepthWrite.
+		void clearDepth(rhi::TextureHandle texture) override;
 
 		// Drawing. Vulkan wants it between two calls, vkCmdBeginRendering and vkCmdEndRendering, which the RHI does not have:
 		// the first draw or clear makes the first one, and what Vulkan refuses in between, as a barrier or a copy, the other.
 
-		/// No depth target yet (ADR-0027, section 12, step 8).
+		/// If the two do not have the same size, only the area that both have is drawn.
 		void setRenderTarget(rhi::TextureHandle target, rhi::TextureHandle depth) override;
 		/// Vulkan has y down: the rectangle is given upside down (ADR-0007).
 		void setViewport(const rhi::Viewport& viewport) override;
@@ -70,12 +72,26 @@ namespace lattice::vulkan {
 		void draw(std::uint32_t vertexCount, std::uint32_t firstVertex) override;
 		/// The numbers that the indices give are not checked: only the GPU has them.
 		void drawIndexed(std::uint32_t indexCount, std::uint32_t firstIndex, std::int32_t baseVertex, std::uint32_t instanceCount, std::uint32_t firstInstance) override;
+		void drawIndexedIndirect(rhi::BufferHandle arguments, std::uint32_t offset, std::uint32_t maxDraws, rhi::BufferHandle count, std::uint32_t countOffset) override;
+
+		// What the shaders read and write, for the draws and the dispatches. Only noted: the next of them gives it to its shaders.
+		void setTexture(std::uint32_t slot, rhi::TextureHandle texture) override;
+		void setBuffer(std::uint32_t slot, rhi::BufferHandle buffer) override;
+		void setSampler(std::uint32_t slot, rhi::SamplerHandle sampler) override;
+		void setStorageBuffer(std::uint32_t slot, rhi::BufferHandle buffer) override;
+		void setStorageTexture(std::uint32_t slot, rhi::TextureHandle texture, std::uint32_t level) override;
+
+		// Compute, on both queues. A dispatch cannot be inside a rendering: it ends the one that has begun.
+		void setComputePipeline(rhi::ComputePipelineHandle pipeline) override;
+		void dispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z) override;
+		void dispatchIndirect(rhi::BufferHandle arguments, std::uint32_t offset) override;
 
 		/// Vulkan has no state for a buffer: it is told what must have finished, and what must wait.
 		void barrier(rhi::BufferHandle buffer, rhi::ResourceState before, rhi::ResourceState after) override;
 		/// Through a buffer that both see, kept until the GPU is done with this recording.
 		void updateBuffer(rhi::BufferHandle buffer, std::uint32_t offset, const void* data, std::uint32_t size) override;
 		[[nodiscard]] rhi::ReadbackHandle readBuffer(rhi::BufferHandle buffer, std::uint32_t offset, std::uint32_t size) override;
+		[[nodiscard]] rhi::ReadbackHandle readTexture(rhi::TextureHandle texture, std::uint32_t level) override;
 
 		/// Changes the layout of a swap chain image, which says what it is ready for. The layouts we use: UNDEFINED (what
 		/// it holds is lost), COLOR_ATTACHMENT_OPTIMAL (we draw into it) and PRESENT_SRC_KHR (it can be shown).
@@ -96,20 +112,6 @@ namespace lattice::vulkan {
 		/// What it expects of the storage buffers. Debug builds only.
 		[[nodiscard]] const rhi::ListBufferStates& bufferStates() const noexcept { return _bufferStates; }
 
-		// What follows is not written yet: CommandListNotYet.cpp says so in the log. Each step of ADR-0027, section 12,
-		// takes some out of there.
-		void clearDepth(rhi::TextureHandle texture) override;
-		void setTexture(std::uint32_t slot, rhi::TextureHandle texture) override;
-		void setBuffer(std::uint32_t slot, rhi::BufferHandle buffer) override;
-		void setStorageBuffer(std::uint32_t slot, rhi::BufferHandle buffer) override;
-		void setSampler(std::uint32_t slot, rhi::SamplerHandle sampler) override;
-		void drawIndexedIndirect(rhi::BufferHandle arguments, std::uint32_t offset, std::uint32_t maxDraws, rhi::BufferHandle count, std::uint32_t countOffset) override;
-		void setStorageTexture(std::uint32_t slot, rhi::TextureHandle texture, std::uint32_t level) override;
-		void setComputePipeline(rhi::ComputePipelineHandle pipeline) override;
-		void dispatch(std::uint32_t x, std::uint32_t y, std::uint32_t z) override;
-		void dispatchIndirect(rhi::BufferHandle arguments, std::uint32_t offset) override;
-		[[nodiscard]] rhi::ReadbackHandle readTexture(rhi::TextureHandle texture, std::uint32_t level) override;
-
 	private:
 		// Empty: create() fills it. The destructor also runs when create() stops halfway.
 		CommandList() = default;
@@ -127,21 +129,73 @@ namespace lattice::vulkan {
 		bool canDraw() const;
 		/// Whether the instance buffer has what the pipeline reads. Logs an error if not.
 		bool hasInstances(std::uint32_t instanceCount, std::uint32_t firstInstance) const;
-		/// Whether everything that the shaders read was set. Logs an error if not.
-		bool canUse(const rhi::ShaderUses& uses) const;
-		/// Gives their constants to the shaders of the pipeline: another descriptor set if they are in another page or if the
-		/// pipeline changed, and else only other offsets. False, after an error in the log, if Vulkan has no memory left.
-		bool bindConstants();
-		/// The last thing before a draw: the shaders have their constants, we are in a rendering, and the instances are ready
+		/// The same for the pipeline of the dispatches.
+		bool canDispatch() const;
+
+		// Where the bytes of setConstants are.
+		struct Constants {
+			VkBuffer page{ VK_NULL_HANDLE };	// null: not set
+			std::uint32_t offset{ 0 };
+			std::uint32_t size{ 0 };			// that setConstants was given
+		};
+		/// A level of a storage texture, which a shader writes.
+		struct StorageTexture {
+			rhi::TextureHandle texture;
+			std::uint32_t level{ 0 };
+			bool operator==(const StorageTexture&) const = default;
+		};
+		/// What is in the slots of the shaders. A t slot has a texture or a buffer, a u slot too: the other one is null.
+		struct Resources {
+			std::array<Constants, rhi::kMaxConstantBufferSlots> constants;
+			std::array<rhi::TextureHandle, rhi::kMaxTextureSlots> textures;
+			std::array<rhi::BufferHandle, rhi::kMaxTextureSlots> buffers;
+			std::array<rhi::SamplerHandle, rhi::kMaxSamplerSlots> samplers;
+			std::array<rhi::BufferHandle, rhi::kMaxStorageSlots> storageBuffers;
+			std::array<StorageTexture, rhi::kMaxStorageSlots> storageTextures;
+		};
+		/// What the shaders of the draws, or those of the dispatches, see now. Vulkan keeps the two apart.
+		struct Binding {
+			VkPipelineBindPoint point{ VK_PIPELINE_BIND_POINT_GRAPHICS };
+			VkDescriptorSet set{ VK_NULL_HANDLE };
+			VkDescriptorSetLayout layout{ VK_NULL_HANDLE };	// of set
+			Resources resources;							// only the slots that they read
+		};
+		/// Whether everything that the shaders use was set, and suits them. Logs an error if not.
+		/// @param what What is skipped without it, for the log: "Draw" or "Dispatch".
+		bool canUse(const rhi::ShaderUses& uses, std::string_view what) const;
+		/// Gives their resources to the shaders of a pipeline: another descriptor set if one of them is elsewhere or if the
+		/// pipeline changed, and only other offsets if the constants moved in their page. canUse() must have accepted them. False,
+		/// after an error in the log, if Vulkan has no memory left.
+		bool bindResources(Binding& binding, const rhi::ShaderUses& uses, const PipelineLayout& layout);
+		/// Another descriptor set, with what these shaders use. False as above.
+		bool writeSet(Binding& binding, const rhi::ShaderUses& uses, const PipelineLayout& layout);
+		/// The storage buffers that the shaders use must be ready for it. Debug builds only.
+		void checkStates(const rhi::ShaderUses& uses, bool isCompute);
+		/// The last thing before a draw: the shaders have their resources, we are in a rendering, and the instances are ready
 		/// to be read. False if there is nothing to do but to skip the draw.
 		bool prepareDraw();
-		/// What follows draws into view. The image keeps what it holds, or is filled with *color.
-		void beginRendering(VkImageView view, VkExtent2D size, const math::Vec4* color);
+		/// The same before a dispatch, which cannot be in a rendering.
+		bool prepareDispatch();
+		/// Where the draws go. A view that is null: nothing is drawn there. Both are null: there is no target.
+		struct Targets {
+			VkImageView color{ VK_NULL_HANDLE };
+			VkImageView depth{ VK_NULL_HANDLE };
+			VkExtent2D size{};		// of the area drawn, in pixels: inside both images
+			bool operator==(const Targets& other) const noexcept
+			{
+				return color == other.color && depth == other.depth && size.width == other.size.width && size.height == other.size.height;
+			}
+		};
+		/// What follows draws into targets. The images keep what they hold, or are filled: with *color if it is not null, and with
+		/// the farthest depth if clearsDepth.
+		void beginRendering(const Targets& targets, const math::Vec4* color, bool clearsDepth);
 		/// Before what cannot be inside a rendering. Does nothing if there is none.
 		void endRendering();
 
 		/// The storage buffer of a copy. nullptr, after an error in the log, if there is something wrong.
-		const Buffer* storageBuffer(rhi::BufferHandle handle, std::uint32_t offset, std::uint32_t size, std::string_view verb) const;
+		const Buffer* storageBuffer(rhi::BufferHandle handle, std::uint32_t offset, std::uint64_t size, std::string_view verb) const;
+		/// The same for the numbers of an indirect draw or dispatch.
+		const Buffer* argumentBuffer(rhi::BufferHandle handle, std::uint32_t offset, std::uint64_t size, std::string_view verb) const;
 		/// A command that needs the buffer in this state is about to be recorded. Debug builds only.
 		void checkState(rhi::BufferHandle handle, rhi::StateSet accepted);
 		void destroyStaging(Recording& recording);
@@ -155,10 +209,11 @@ namespace lattice::vulkan {
 		Device* _owner{ nullptr };
 
 		// What is set for the next draws. begin() forgets it.
-		VkImageView _target{ VK_NULL_HANDLE };
-		VkExtent2D _targetSize{};
+		Targets _target;
 		rhi::Format _targetFormat{ rhi::Format::Unknown };
+		rhi::Format _depthFormat{ rhi::Format::Unknown };	// Unknown: no depth target
 		std::optional<Pipeline> _pipeline;
+		std::optional<ComputePipeline> _computePipeline;
 		// What the buffers hold: a stride of 0 when none is set.
 		struct Elements {
 			std::uint32_t stride{ 0 };	// bytes of one of them
@@ -167,19 +222,11 @@ namespace lattice::vulkan {
 		Elements _vertices;
 		Elements _indices;
 		Elements _instances;
-		// Where the bytes of setConstants are.
-		struct Constants {
-			VkBuffer page{ VK_NULL_HANDLE };	// null: not set
-			std::uint32_t offset{ 0 };
-			std::uint32_t size{ 0 };			// that setConstants was given
-		};
-		std::array<Constants, rhi::kMaxConstantBufferSlots> _constants;
-		// What the shaders see now: a layout, and for each slot a page and an offset. The rest of _boundConstants is null.
-		VkDescriptorSet _set{ VK_NULL_HANDLE };
-		VkDescriptorSetLayout _setLayout{ VK_NULL_HANDLE };
-		std::array<Constants, rhi::kMaxConstantBufferSlots> _boundConstants;
+		Resources _resources;				// what was set, for the draws and the dispatches
+		Binding _draws;
+		Binding _dispatches;
 		rhi::BufferHandle _instanceStorage;	// the instance buffer, if it is a storage buffer: it has a state
-		VkImageView _rendering{ VK_NULL_HANDLE };	// where the rendering that has begun draws; null: none has
+		Targets _rendering;					// where the rendering that has begun draws; null: none has
 
 		std::vector<rhi::ReadbackHandle> _readbacks;
 		rhi::ListBufferStates _bufferStates;

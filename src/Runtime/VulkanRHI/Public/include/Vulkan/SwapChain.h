@@ -19,6 +19,7 @@ namespace lattice::vulkan {
 		std::uint32_t imageCount{ 0 };	///< Vulkan can create more
 		VkSurfaceFormatKHR format{};		///< of the pixels, and how the screen reads their colours
 		VkExtent2D size{};				///< that of the window, in pixels; 0 x 0 if it is minimised: no swap chain then
+		VkImageUsageFlags usage{ VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT };	///< drawn into, and copied if the driver accepts
 	};
 
 	/// Reads what the window and the card allow, and chooses: one image more than the least, sRGB pixels as on D3D12

@@ -1,5 +1,7 @@
 #include "Support/DeviceTest.h"
 
+#include <Windows.h>
+
 #include <algorithm>
 #include <optional>
 #include <utility>
@@ -12,7 +14,10 @@
 #include "D3D12/Pipeline.h"
 #include "D3D12RHI/ReadBuffer.h"
 #ifdef LATTICE_HAS_VULKAN_RHI
+#include "Vulkan/Buffer.h"
+#include "Vulkan/CommandList.h"
 #include "Vulkan/Device.h"
+#include "Vulkan/Queue.h"
 #endif
 
 namespace lattice::tests {
@@ -66,6 +71,27 @@ namespace lattice::tests {
 			Microsoft::WRL::ComPtr<ID3D12InfoQueue> _queue;
 		};
 
+#ifdef LATTICE_HAS_VULKAN_RHI
+		// The bytes of buffer, copied by a list made for the occasion. Empty on failure.
+		std::vector<std::byte> readBuffer(vulkan::Device& device, const vulkan::Buffer& buffer)
+		{
+			const std::optional<vulkan::Buffer> copy = vulkan::makeBuffer(device.instance(), device.card(), device.logicalDevice(), device.memory(), buffer.size,
+				VK_BUFFER_USAGE_TRANSFER_DST_BIT, vulkan::MemoryUse::Readback);
+			const auto commands = vulkan::CommandList::create(device.instance(), device.logicalDevice(), device.card().families.graphics);
+			const auto queue = vulkan::Queue::create(device.instance(), device.logicalDevice(), device.logicalDevice().graphicsQueue());
+			if (!copy || commands == nullptr || queue == nullptr)
+				return {};
+			commands->begin();
+			const VkBufferCopy region{ 0, 0, buffer.size };
+			device.instance().functions().vkCmdCopyBuffer(commands->handle(), buffer.buffer, copy->buffer, 1, &region);
+			commands->end();
+			queue->wait(queue->execute(commands->handle()));
+			std::vector<std::byte> bytes(copy->allocation.mapped, copy->allocation.mapped + buffer.size);
+			vulkan::destroyBuffer(device.instance(), device.logicalDevice(), device.memory(), *copy);
+			return bytes;
+		}
+#endif
+
 		// device as the one of Direct3D 12; nullptr, and a failure, if it is of a backend this file does
 		// not know yet.
 		d3d12::Device* asD3D12(rhi::Device& device)
@@ -79,12 +105,7 @@ namespace lattice::tests {
 
 	std::vector<rhi::Backend> testedBackends()
 	{
-		return { rhi::Backend::D3D12 };
-	}
-
-	std::vector<rhi::Backend> startedBackends()
-	{
-		std::vector<rhi::Backend> backends = testedBackends();
+		std::vector<rhi::Backend> backends{ rhi::Backend::D3D12 };
 #ifdef LATTICE_HAS_VULKAN_RHI
 		backends.push_back(rhi::Backend::Vulkan);
 #endif
@@ -132,12 +153,20 @@ namespace lattice::tests {
 
 	bool exists(rhi::Device& device, rhi::BufferHandle buffer)
 	{
+#ifdef LATTICE_HAS_VULKAN_RHI
+		if (device.backend() == rhi::Backend::Vulkan)
+			return static_cast<vulkan::Device&>(device).buffer(buffer) != nullptr;
+#endif
 		d3d12::Device* native = asD3D12(device);
 		return native != nullptr && native->buffer(buffer) != nullptr;
 	}
 
 	bool exists(rhi::Device& device, rhi::PipelineHandle pipeline)
 	{
+#ifdef LATTICE_HAS_VULKAN_RHI
+		if (device.backend() == rhi::Backend::Vulkan)
+			return static_cast<vulkan::Device&>(device).pipeline(pipeline) != nullptr;
+#endif
 		d3d12::Device* native = asD3D12(device);
 		return native != nullptr && native->pipeline(pipeline) != nullptr;
 	}
@@ -148,6 +177,12 @@ namespace lattice::tests {
 			ADD_FAILURE() << "bytesOf a buffer that does not exist";
 			return {};
 		}
+#ifdef LATTICE_HAS_VULKAN_RHI
+		if (device.backend() == rhi::Backend::Vulkan) {
+			vulkan::Device& vulkan = static_cast<vulkan::Device&>(device);
+			return readBuffer(vulkan, *vulkan.buffer(buffer));
+		}
+#endif
 		d3d12::Device* native = asD3D12(device);
 		return readBuffer(native->nativeDevice(), *native->buffer(buffer)->resource.Get());
 	}
@@ -211,6 +246,17 @@ namespace lattice::tests {
 	{
 		std::optional<rhi::ShaderBytecode> shader = rhi::loadShader(backend(), name, stage);
 		return shader ? std::move(*shader) : rhi::ShaderBytecode{};
+	}
+
+	void SwapChainTest::resize(std::uint32_t width, std::uint32_t height)
+	{
+		device->waitIdle();
+		const HWND hwnd = static_cast<HWND>(window->nativeHandle().hwnd);
+		RECT rect{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
+		AdjustWindowRectExForDpi(&rect, static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_STYLE)), FALSE,
+			static_cast<DWORD>(GetWindowLongPtrW(hwnd, GWL_EXSTYLE)), GetDpiForWindow(hwnd));
+		SetWindowPos(hwnd, nullptr, 0, 0, rect.right - rect.left, rect.bottom - rect.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+		swapChain->resize(width, height);
 	}
 
 	void SwapChainTest::SetUp()

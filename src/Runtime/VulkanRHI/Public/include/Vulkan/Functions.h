@@ -64,6 +64,8 @@ namespace lattice::vulkan {
 		PFN_vkGetBufferMemoryRequirements vkGetBufferMemoryRequirements{ nullptr };
 		PFN_vkBindBufferMemory vkBindBufferMemory{ nullptr };
 		PFN_vkCmdCopyBuffer vkCmdCopyBuffer{ nullptr };
+		PFN_vkCmdCopyBufferToImage vkCmdCopyBufferToImage{ nullptr };
+		PFN_vkCmdCopyImageToBuffer vkCmdCopyImageToBuffer{ nullptr };
 		PFN_vkCreateDescriptorSetLayout vkCreateDescriptorSetLayout{ nullptr };
 		PFN_vkDestroyDescriptorSetLayout vkDestroyDescriptorSetLayout{ nullptr };
 		PFN_vkCreatePipelineLayout vkCreatePipelineLayout{ nullptr };
@@ -71,6 +73,7 @@ namespace lattice::vulkan {
 		PFN_vkCreateShaderModule vkCreateShaderModule{ nullptr };
 		PFN_vkDestroyShaderModule vkDestroyShaderModule{ nullptr };
 		PFN_vkCreateGraphicsPipelines vkCreateGraphicsPipelines{ nullptr };
+		PFN_vkCreateComputePipelines vkCreateComputePipelines{ nullptr };
 		PFN_vkDestroyPipeline vkDestroyPipeline{ nullptr };
 		PFN_vkCmdBindPipeline vkCmdBindPipeline{ nullptr };
 		PFN_vkCmdSetViewport vkCmdSetViewport{ nullptr };
@@ -79,12 +82,22 @@ namespace lattice::vulkan {
 		PFN_vkCmdBindVertexBuffers vkCmdBindVertexBuffers{ nullptr };
 		PFN_vkCmdBindIndexBuffer vkCmdBindIndexBuffer{ nullptr };
 		PFN_vkCmdDrawIndexed vkCmdDrawIndexed{ nullptr };
+		PFN_vkCmdDrawIndexedIndirect vkCmdDrawIndexedIndirect{ nullptr };
+		PFN_vkCmdDrawIndexedIndirectCount vkCmdDrawIndexedIndirectCount{ nullptr };
+		PFN_vkCmdDispatch vkCmdDispatch{ nullptr };
+		PFN_vkCmdDispatchIndirect vkCmdDispatchIndirect{ nullptr };
 		PFN_vkCreateDescriptorPool vkCreateDescriptorPool{ nullptr };
 		PFN_vkDestroyDescriptorPool vkDestroyDescriptorPool{ nullptr };
 		PFN_vkResetDescriptorPool vkResetDescriptorPool{ nullptr };
 		PFN_vkAllocateDescriptorSets vkAllocateDescriptorSets{ nullptr };
 		PFN_vkUpdateDescriptorSets vkUpdateDescriptorSets{ nullptr };
 		PFN_vkCmdBindDescriptorSets vkCmdBindDescriptorSets{ nullptr };
+		PFN_vkCreateImage vkCreateImage{ nullptr };
+		PFN_vkCreateSampler vkCreateSampler{ nullptr };
+		PFN_vkDestroySampler vkDestroySampler{ nullptr };
+		PFN_vkDestroyImage vkDestroyImage{ nullptr };
+		PFN_vkGetImageMemoryRequirements vkGetImageMemoryRequirements{ nullptr };
+		PFN_vkBindImageMemory vkBindImageMemory{ nullptr };
 
 		// The messages of the validation layer, and the names it shows: loadDebugFunctions. Null without it.
 		PFN_vkCreateDebugUtilsMessengerEXT vkCreateDebugUtilsMessengerEXT{ nullptr };

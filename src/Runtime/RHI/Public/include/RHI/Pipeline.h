@@ -75,4 +75,7 @@ namespace lattice::rhi {
 		const ShaderBytecode* computeShader{nullptr};	///< from loadShader(); must be a compute shader
 		std::string_view name;							///< shown by PIX and RenderDoc; optional
 	};
+
+	/// The same for a compute pipeline.
+	[[nodiscard]] bool isValid(const ComputePipelineDesc& desc);
 }

@@ -364,6 +364,7 @@ TEST_P(GpuDepth, AlwaysReplacesTheDepth)
 TEST_P(GpuDepth, APassCanOnlyWriteDepth)
 {
 	allowMessage("writes of an unbound Render Target View are discarded");	// the colour of the first pipeline
+	allowMessage("this write is unused");									// the same, said by Vulkan
 	PipelineDesc desc = depthDesc();
 	desc.renderTargetFormat = Format::Unknown;
 	const PipelineHandle withPixelShader = device->createPipeline(desc);

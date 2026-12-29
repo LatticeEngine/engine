@@ -23,7 +23,7 @@ Early bring-up. 🚧
 ## Building
 
 Requires CMake ≥ 3.20 and a C++20 compiler (tested with MSVC / Visual Studio 2022).
-The [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) is optional: without it, the shaders are not compiled for Vulkan.
+The [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) is optional: without it, the engine only has Direct3D 12.
 
 ```bash
 cmake -S . -B build
@@ -39,6 +39,12 @@ ctest --test-dir build -C Debug --output-on-failure
 | `LATTICE_BUILD_DOCUMENTATION` | `OFF` | Adds the `lattice_docs` target (requires [Doxygen](https://www.doxygen.nl) and [Graphviz](https://graphviz.org)) |
 
 Targets: `lattice_core` (engine library), `lattice_app` (sandbox), `lattice_tests`, `lattice_docs`.
+
+The sandbox uses Direct3D 12 by default. Start it with `-vulkan` to use Vulkan:
+
+```bash
+build/src/Sandbox/Debug/lattice_app.exe -vulkan
+```
 
 ## Credits
 

@@ -1,5 +1,7 @@
 #include "Vulkan/DescriptorPools.h"
 
+#include <iterator>
+
 #include "Logging/Logger.h"
 #include "RHI/ShaderFile.h"
 
@@ -44,13 +46,20 @@ namespace lattice::vulkan {
 
 	bool DescriptorPools::addPool()
 	{
-		// What all the sets of a pool can hold together. Most have a few constant buffers, but one with all of them must fit.
-		const VkDescriptorPoolSize constants{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kSetsPerPool * 4 };
-		static_assert(kSetsPerPool * 4 >= rhi::kMaxConstantBufferSlots);
+		// What all the sets of a pool can hold together. Most have a few of each, but one with all of them must fit.
+		constexpr VkDescriptorPoolSize sizes[] = {
+			{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, kSetsPerPool * 4 },
+			{ VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kSetsPerPool * 8 },
+			{ VK_DESCRIPTOR_TYPE_SAMPLER, kSetsPerPool * 4 },
+			{ VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSetsPerPool * 4 },	// those only read, too
+			{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kSetsPerPool * 2 },
+		};
+		static_assert(kSetsPerPool * 4 >= rhi::kMaxConstantBufferSlots && kSetsPerPool * 8 >= rhi::kMaxTextureSlots && kSetsPerPool * 4 >= rhi::kMaxSamplerSlots
+			&& kSetsPerPool * 4 >= rhi::kMaxTextureSlots + rhi::kMaxStorageSlots && kSetsPerPool * 2 >= rhi::kMaxStorageSlots);
 		VkDescriptorPoolCreateInfo info{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
 		info.maxSets = kSetsPerPool;
-		info.poolSizeCount = 1;
-		info.pPoolSizes = &constants;
+		info.poolSizeCount = static_cast<std::uint32_t>(std::size(sizes));
+		info.pPoolSizes = sizes;
 		VkDescriptorPool pool = VK_NULL_HANDLE;
 		const VkResult created = _instance.functions().vkCreateDescriptorPool(_device.handle(), &info, nullptr, &pool);
 		if (created != VK_SUCCESS) {

@@ -23,6 +23,18 @@ namespace lattice::vulkan {
 			}
 			return kCopies;
 		}
+
+		/// The layout of a texture that no copy fills, when the first command list finds it.
+		VkImageLayout firstLayoutOf(rhi::TextureUsage usage)
+		{
+			switch (usage) {
+			case rhi::TextureUsage::DepthTarget: return VK_IMAGE_LAYOUT_DEPTH_ATTACHMENT_OPTIMAL;
+			case rhi::TextureUsage::RenderTarget: return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+			case rhi::TextureUsage::Storage:	// a barrier to ShaderWrite comes before the first dispatch that writes it
+			case rhi::TextureUsage::Sampled: return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+			}
+			return VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+		}
 	}
 
 	std::unique_ptr<Device> Device::create()
@@ -68,7 +80,13 @@ namespace lattice::vulkan {
 		// Those nobody destroyed, before their memory goes.
 		_buffers.forEach([this](const Buffer& buffer) { destroyBuffer(*_instance, *_device, *_memory, buffer); });
 		_readbacks.forEach([this](const Readback& readback) { destroyBuffer(*_instance, *_device, *_memory, readback.buffer); });
+		_textures.forEach([this](const Texture& texture) {
+			if (texture.ownedByDevice)
+				destroyTexture(*_instance, *_device, *_memory, texture);
+		});
+		_samplers.forEach([this](const Sampler& sampler) { _instance->functions().vkDestroySampler(_device->handle(), sampler.sampler, nullptr); });
 		_pipelines.forEach([this](const Pipeline& pipeline) { destroyPipeline(*_instance, *_device, pipeline); });
+		_computePipelines.forEach([this](const ComputePipeline& pipeline) { destroyComputePipeline(*_instance, *_device, pipeline); });
 	}
 
 	rhi::Backend Device::backend() const noexcept
@@ -209,6 +227,22 @@ namespace lattice::vulkan {
 			removePipeline(pending.handle);
 			return true;
 		});
+		std::erase_if(_pendingComputePipelines, [&](const Pending<rhi::ComputePipelineTag>& pending) {
+			if (pending.frame > completed)
+				return false;
+			removeComputePipeline(pending.handle);
+			return true;
+		});
+		std::erase_if(_pendingTextures, [&](const Pending<rhi::TextureTag>& pending) {
+			if (pending.frame > completed)
+				return false;
+			// Destroyed twice, it is already gone.
+			if (const Texture* const released = _textures.get(pending.handle)) {
+				destroyTexture(*_instance, *_device, *_memory, *released);
+				_textures.remove(pending.handle);
+			}
+			return true;
+		});
 	}
 
 	void Device::removeBuffer(rhi::BufferHandle handle)
@@ -231,10 +265,11 @@ namespace lattice::vulkan {
 		if (readback->frame == 0 || completedFrame() < readback->frame)
 			return std::nullopt;
 
-		// The bytes of a buffer: one row.
+		const bool isBuffer = readback->format == rhi::Format::Unknown;	// its bytes, in one row
 		rhi::ReadbackData data;
-		data.width = readback->buffer.size;
-		data.height = 1;
+		data.format = readback->format;
+		data.width = isBuffer ? readback->buffer.size : readback->width;
+		data.height = isBuffer ? 1 : readback->height;
 		const std::byte* const bytes = readback->buffer.allocation.mapped;
 		data.pixels.assign(bytes, bytes + readback->buffer.size);
 
@@ -283,6 +318,98 @@ namespace lattice::vulkan {
 		if (const Pipeline* const pipeline = _pipelines.get(handle))
 			destroyPipeline(*_instance, *_device, *pipeline);
 		_pipelines.remove(handle);
+	}
+
+	void Device::removeComputePipeline(rhi::ComputePipelineHandle handle)
+	{
+		if (const ComputePipeline* const pipeline = _computePipelines.get(handle))
+			destroyComputePipeline(*_instance, *_device, *pipeline);
+		_computePipelines.remove(handle);
+	}
+
+	rhi::ComputePipelineHandle Device::createComputePipeline(const rhi::ComputePipelineDesc& desc)
+	{
+		if (!rhi::isValid(desc))
+			return {};
+		const std::optional<ComputePipeline> pipeline = makeComputePipeline(*_instance, *_device, desc);
+		if (!pipeline)
+			return {};
+		setName(VK_OBJECT_TYPE_PIPELINE, reinterpret_cast<std::uint64_t>(pipeline->pipeline), desc.name);
+		return _computePipelines.add(*pipeline);
+	}
+
+	void Device::destroy(rhi::ComputePipelineHandle pipeline)
+	{
+		// As for the pipelines that draw.
+		if (!pipeline.isNull())
+			_pendingComputePipelines.push_back({ pipeline, _frame });
+	}
+
+	rhi::TextureHandle Device::createTexture(const rhi::TextureDesc& desc)
+	{
+		if (!rhi::isValid(desc))
+			return {};
+		const std::optional<Texture> texture = makeTexture(*_instance, _card, *_device, *_memory, desc);
+		if (!texture) {
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\" of {}x{}", desc.name, desc.width, desc.height);
+			return {};
+		}
+		setName(VK_OBJECT_TYPE_IMAGE, reinterpret_cast<std::uint64_t>(texture->image), desc.name);
+
+		// Last: once recorded, the commands need the image to live until they are done. As on D3D12, the first list that uses it
+		// finds it ready: filled and read by shaders, drawn into, or read by shaders for a storage texture.
+		bool isReady = false;
+		if (desc.usage == rhi::TextureUsage::Sampled)
+			isReady = _uploader->upload(texture->image, desc.format, texture->size, desc.levels);
+		else
+			isReady = _uploader->prepare(texture->image, aspectOf(desc.format), firstLayoutOf(desc.usage));
+		if (!isReady) {
+			LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": its {} could not be recorded", desc.name,
+				desc.usage == rhi::TextureUsage::Sampled ? "pixels" : "first state");
+			destroyTexture(*_instance, *_device, *_memory, *texture);
+			return {};
+		}
+		return _textures.add(*texture);
+	}
+
+	void Device::destroy(rhi::TextureHandle handle)
+	{
+		if (handle.isNull())
+			return;
+		const Texture* const destroyed = _textures.get(handle);
+		if (destroyed == nullptr) {
+			LATTICE_LOG_ERROR(Renderer, "Destroy of a texture already released (slot {}, generation {})", handle.index, handle.generation);
+			return;
+		}
+		if (!destroyed->ownedByDevice) {
+			LATTICE_LOG_ERROR(Renderer, "Destroy of an image of the swap chain (slot {}): only the swap chain can release it", handle.index);
+			return;
+		}
+		// The GPU may still use it in this frame, or in one before.
+		_pendingTextures.push_back({ handle, _frame });
+	}
+
+	rhi::SamplerHandle Device::createSampler(const rhi::SamplerDesc& desc)
+	{
+		if (!rhi::isValid(desc))
+			return {};
+		// A few samplers at most: looking at each one is fast enough.
+		for (const rhi::SamplerHandle handle : _samplerHandles) {
+			if (_samplers.get(handle)->desc == desc)
+				return handle;
+		}
+		const std::optional<Sampler> sampler = makeSampler(*_instance, *_device, desc);
+		if (!sampler)
+			return {};
+		const rhi::SamplerHandle handle = _samplers.add(*sampler);
+		_samplerHandles.push_back(handle);
+		return handle;
+	}
+
+	const rhi::SamplerDesc* Device::samplerDesc(rhi::SamplerHandle handle) const
+	{
+		const Sampler* const found = _samplers.get(handle);
+		return found != nullptr ? &found->desc : nullptr;
 	}
 
 	void Device::setName(VkObjectType type, std::uint64_t object, std::string_view name) const

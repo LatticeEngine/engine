@@ -12,6 +12,7 @@
 
 #include "Math/Vector.h"
 #include "RHI/Format.h"
+#include "RHI/Handle.h"
 
 namespace lattice::rhi {
 	/// The largest width or height of a texture, in pixels: the limit of Direct3D 12.
@@ -63,4 +64,11 @@ namespace lattice::rhi {
 		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };
 		std::string_view name;				///< shown by PIX and RenderDoc (ADR-0016, section 7); optional
 	};
+
+	/// Whether a texture can be created from desc: the rules above, the same for all the backends. Logs what is wrong. For the
+	/// backends.
+	[[nodiscard]] bool isValid(const TextureDesc& desc);
+	/// Whether CommandList::readTexture can copy a level of a texture of this format, which has levelCount levels. Logs what is
+	/// wrong. For the backends.
+	[[nodiscard]] bool canRead(TextureHandle texture, Format format, std::uint32_t level, std::uint32_t levelCount);
 }

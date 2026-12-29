@@ -21,8 +21,7 @@
 #include "Vulkan/Device.h"
 #include "Vulkan/MemoryAllocator.h"
 
-// ADR-0027, section 12, step 7: the first draws. They go into an image made here with Vulkan, since createTexture and
-// readTexture come at step 8; the pixels are then read one by one.
+// ADR-0027, section 12, step 7: the first draws. They go into a texture, whose pixels are then read one by one.
 
 namespace {
 	using lattice::Logger;
@@ -47,7 +46,6 @@ namespace {
 	using lattice::vulkan::CommandList;
 	using lattice::vulkan::Device;
 	using lattice::vulkan::MemoryAllocator;
-	using lattice::vulkan::MemoryContent;
 	using lattice::vulkan::MemoryUse;
 
 	constexpr std::uint32_t kSize = 64;
@@ -142,50 +140,24 @@ namespace {
 				return;
 			device->waitIdle();
 			list.reset();
-			const VkDevice native = device->logicalDevice().handle();
-			device->removeTexture(target);
-			function<PFN_vkDestroyImageView>("vkDestroyImageView")(native, texture.view, nullptr);
-			function<PFN_vkDestroyImage>("vkDestroyImage")(native, texture.image, nullptr);
-			if (place)
-				memory->release(*place);
+			device->destroy(target);
 			memory.reset();
 			device.reset();
 			EXPECT_TRUE(messages.empty()) << messages.front();
 			Logger::getInstance().clearSinks();
 		}
 
-		template<typename T>
-		T function(const char* name) const
-		{
-			return reinterpret_cast<T>(device->instance().functions().vkGetInstanceProcAddr(device->instance().handle(), name));
-		}
-
 		void createTarget()
 		{
-			const VkDevice native = device->logicalDevice().handle();
-			VkImageCreateInfo info{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
-			info.imageType = VK_IMAGE_TYPE_2D;
-			info.format = VK_FORMAT_R8G8B8A8_SRGB;
-			info.extent = { kSize, kSize, 1 };
-			info.mipLevels = 1;
-			info.arrayLayers = 1;
-			info.samples = VK_SAMPLE_COUNT_1_BIT;
-			info.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-			ASSERT_EQ(function<PFN_vkCreateImage>("vkCreateImage")(native, &info, nullptr, &texture.image), VK_SUCCESS);
-			VkMemoryRequirements requirements{};
-			function<PFN_vkGetImageMemoryRequirements>("vkGetImageMemoryRequirements")(native, texture.image, &requirements);
-			place = memory->allocate(requirements, MemoryUse::Gpu, MemoryContent::Texture);
-			ASSERT_TRUE(place.has_value());
-			ASSERT_EQ(function<PFN_vkBindImageMemory>("vkBindImageMemory")(native, texture.image, place->memory, place->offset), VK_SUCCESS);
-			VkImageViewCreateInfo view{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
-			view.image = texture.image;
-			view.viewType = VK_IMAGE_VIEW_TYPE_2D;
-			view.format = info.format;
-			view.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-			ASSERT_EQ(function<PFN_vkCreateImageView>("vkCreateImageView")(native, &view, nullptr, &texture.view), VK_SUCCESS);
-			texture.size = { kSize, kSize };
-			texture.format = Format::RGBA8UnormSrgb;
-			target = device->addTexture(texture);
+			lattice::rhi::TextureDesc desc;
+			desc.usage = lattice::rhi::TextureUsage::RenderTarget;
+			desc.format = Format::RGBA8UnormSrgb;
+			desc.width = kSize;
+			desc.height = kSize;
+			desc.name = "Test target";
+			target = device->createTexture(desc);
+			ASSERT_NE(device->texture(target), nullptr);
+			texture = *device->texture(target);
 		}
 
 		PipelineHandle createPipeline(std::string_view vertexName, std::string_view pixelName, const std::function<void(PipelineDesc&)>& change = {})
@@ -259,62 +231,26 @@ namespace {
 		// The target, blue, with a viewport and a scissor of its size; whatever record() adds; and its pixels.
 		Image draw(const std::function<void()>& record)
 		{
-			const auto copy = lattice::vulkan::makeBuffer(device->instance(), device->card(), device->logicalDevice(), *memory, kSize * kSize * 4,
-				VK_BUFFER_USAGE_TRANSFER_DST_BIT, MemoryUse::Readback);
-			if (!copy) {
-				ADD_FAILURE() << "no buffer for the pixels";
-				return {};
-			}
-			CommandList& commands = static_cast<CommandList&>(*list);
 			device->beginFrame();
 			list->begin();
-			commands.barrier(texture.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
 			list->clearRenderTarget(target, kBlue);
 			list->setRenderTarget(target);
 			list->setViewport({ 0.0f, 0.0f, static_cast<float>(kSize), static_cast<float>(kSize) });
 			list->setScissor({ 0, 0, kSize, kSize });
 			record();
-			// Ends the rendering too: what follows goes straight to Vulkan.
-			commands.barrier(texture.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-
-			VkImageMemoryBarrier2 toCopy{ VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-			toCopy.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-			toCopy.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
-			toCopy.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-			toCopy.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
-			toCopy.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-			toCopy.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-			toCopy.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-			toCopy.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-			toCopy.image = texture.image;
-			toCopy.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-			VkMemoryBarrier2 toProgram{ VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 };
-			toProgram.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-			toProgram.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-			toProgram.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT;
-			toProgram.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
-			VkDependencyInfo before{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-			before.imageMemoryBarrierCount = 1;
-			before.pImageMemoryBarriers = &toCopy;
-			VkDependencyInfo after{ VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-			after.memoryBarrierCount = 1;
-			after.pMemoryBarriers = &toProgram;
-			VkBufferImageCopy region{};
-			region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-			region.imageExtent = { kSize, kSize, 1 };
-			const lattice::vulkan::Functions& functions = device->instance().functions();
-			functions.vkCmdPipelineBarrier2(commands.handle(), &before);
-			function<PFN_vkCmdCopyImageToBuffer>("vkCmdCopyImageToBuffer")(commands.handle(), texture.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, copy->buffer, 1, &region);
-			functions.vkCmdPipelineBarrier2(commands.handle(), &after);
+			list->barrier(target, ResourceState::RenderTarget, ResourceState::CopySource);
+			const lattice::rhi::ReadbackHandle readback = list->readTexture(target);
+			list->barrier(target, ResourceState::CopySource, ResourceState::RenderTarget);
 			list->end();
 			device->submit(*list);
 			device->endFrame();
 			device->waitIdle();
-
-			Image image;
-			image.bytes.assign(copy->allocation.mapped, copy->allocation.mapped + copy->size);
-			lattice::vulkan::destroyBuffer(device->instance(), device->logicalDevice(), *memory, *copy);
-			return image;
+			std::optional<lattice::rhi::ReadbackData> data = device->takeReadback(readback);
+			if (!data) {
+				ADD_FAILURE() << "no pixels";
+				return {};
+			}
+			return { std::move(data->pixels) };
 		}
 
 		// Records something that must be refused with this error, and draw nothing.
@@ -333,7 +269,6 @@ namespace {
 		std::unique_ptr<MemoryAllocator> memory;
 		std::unique_ptr<lattice::rhi::CommandList> list;
 		lattice::vulkan::Texture texture;
-		std::optional<lattice::vulkan::Allocation> place;
 		TextureHandle target;
 	};
 }
@@ -703,6 +638,115 @@ TEST_F(VulkanDraw, ConstantsThatAreMissingAreLoggedAndNothingIsDrawn)
 	withPipeline("slot b1 from a null pointer", [&] { list->setConstants(1, nullptr, 16); });
 }
 
+namespace {
+	int setCount = 0;
+	PFN_vkAllocateDescriptorSets allocateSets = nullptr;
+	VKAPI_ATTR VkResult VKAPI_CALL countSets(VkDevice native, const VkDescriptorSetAllocateInfo* info, VkDescriptorSet* set)
+	{
+		++setCount;
+		return allocateSets(native, info, set);
+	}
+}
+
+TEST_F(VulkanDraw, ANewSetOnlyWhenATextureOrASamplerChanges)
+{
+	const auto plain = [&](std::uint32_t color) {
+		const lattice::rhi::TextureLevel level{ &color };
+		lattice::rhi::TextureDesc desc;
+		desc.usage = lattice::rhi::TextureUsage::Sampled;
+		desc.format = Format::RGBA8Unorm;
+		desc.width = 1;
+		desc.height = 1;
+		desc.levels = { &level, 1 };
+		return device->createTexture(desc);
+	};
+	const TextureHandle red = plain(0xFF0000FF);
+	const TextureHandle green = plain(0xFF00FF00);
+	const lattice::rhi::SamplerHandle smooth = device->createSampler({});
+	const lattice::rhi::SamplerHandle sharp = device->createSampler({ lattice::rhi::Filter::Nearest });
+	const PipelineHandle pipeline = createPipeline("FullScreen", "Sampling");
+
+	lattice::vulkan::Functions& table = const_cast<lattice::vulkan::Functions&>(device->instance().functions());
+	allocateSets = table.vkAllocateDescriptorSets;
+	table.vkAllocateDescriptorSets = countSets;
+	setCount = 0;
+	const Image image = draw([&] {
+		list->setPipeline(pipeline);
+		list->setTexture(0, red);
+		list->setSampler(0, smooth);
+		list->draw(3);
+		list->setTexture(0, red);		// the same
+		list->setTexture(5, green);		// the shader does not read it
+		list->setPipeline(pipeline);
+		list->draw(3);
+		EXPECT_EQ(setCount, 1);
+		list->setSampler(0, sharp);
+		list->draw(3);
+		EXPECT_EQ(setCount, 2);
+		list->setTexture(0, green);
+		list->setScissor({ 0, 0, kSize / 2, kSize });
+		list->draw(3);
+		EXPECT_EQ(setCount, 3);
+	});
+	table.vkAllocateDescriptorSets = allocateSets;
+	EXPECT_EQ(image.at(10, 32), kGreenPixel);
+	EXPECT_EQ(image.at(50, 32), kRedPixel);		// the set of these draws did not change
+}
+
+TEST_F(VulkanDraw, ADepthTargetIsDrawnThenRead)
+{
+	const auto createDepth = [&](std::uint32_t width, std::uint32_t height) {
+		lattice::rhi::TextureDesc desc;
+		desc.usage = lattice::rhi::TextureUsage::DepthTarget;
+		desc.format = Format::D32Float;
+		desc.width = width;
+		desc.height = height;
+		desc.name = "Test depth";
+		return device->createTexture(desc);
+	};
+	const TextureHandle depth = createDepth(kSize, kSize);
+	const auto withDepth = [](PipelineDesc& desc) {
+		desc.vertexAttributes = kPositions;
+		desc.vertexStride = sizeof(Position);
+		desc.depthFormat = Format::D32Float;
+	};
+	const PipelineHandle positions = createPipeline("Test", "Test", withDepth);
+	const PipelineHandle copy = createPipeline("FullScreen", "Sampling");
+	const lattice::rhi::SamplerHandle sharp = device->createSampler({ lattice::rhi::Filter::Nearest, lattice::rhi::Filter::Nearest });
+	// The left half, as near as possible.
+	const BufferHandle half = createBuffer(BufferUsage::Vertex, std::vector<Position>{ { -1, 1, 1 }, { 0, 1, 1 }, { 0, -1, 1 }, { -1, 1, 1 }, { 0, -1, 1 }, { -1, -1, 1 } });
+
+	const Image image = draw([&] {
+		list->clearDepth(depth);
+		list->setRenderTarget(target, depth);
+		list->setPipeline(positions);
+		list->setVertexBuffer(half);
+		list->draw(6);
+		list->barrier(depth, ResourceState::DepthWrite, ResourceState::ShaderRead);
+		list->setRenderTarget(target);
+		list->setPipeline(copy);
+		list->setTexture(0, depth);
+		list->setSampler(0, sharp);
+		list->draw(3);
+		list->barrier(depth, ResourceState::ShaderRead, ResourceState::DepthWrite);
+	});
+	EXPECT_EQ(image.at(10, 32), kRedPixel);		// 1, in the red channel
+	EXPECT_EQ(image.at(50, 32), (Pixel{ 0, 0, 0 }));
+
+	// A smaller one: only the area that both have is drawn. The viewport must not go past it.
+	const TextureHandle small = createDepth(kSize / 2, kSize / 4);
+	const Image corner = draw([&] {
+		list->clearDepth(small);
+		list->setRenderTarget(target, small);
+		list->setScissor({ 0, 0, kSize / 2, kSize / 4 });
+		list->setPipeline(positions);
+		list->setVertexBuffer(half);
+		list->draw(6);
+	});
+	EXPECT_EQ(corner.at(10, 10), kMagentaPixel);
+	EXPECT_EQ(corner.at(10, 40), kBluePixel);
+}
+
 TEST_F(VulkanDraw, WhatIsMissingIsLoggedAndNothingIsDrawn)
 {
 	const PipelineHandle pipeline = createPipeline("FullScreen", "Test");
@@ -713,10 +757,10 @@ TEST_F(VulkanDraw, WhatIsMissingIsLoggedAndNothingIsDrawn)
 	expectRefused("no pipeline is set", [&] { list->draw(3); });
 	expectRefused("null or destroyed pipeline", [&] { list->setPipeline({}); });
 	expectRefused("Render target is a null or destroyed texture", [&] { list->setRenderTarget({}); });
-	expectRefused("no depth target yet", [&] { list->setRenderTarget(target, target); });
+	expectRefused("not a depth target", [&] { list->setRenderTarget(target, target); });
 	expectRefused("another renderTargetFormat", [&] { list->setPipeline(otherFormat); list->draw(3); });
 	expectRefused("no depth target is set", [&] { list->setPipeline(withDepth); list->draw(3); });
-	expectRefused("the shaders read", [&] { list->setPipeline(withResources); list->setConstants(0, std::array<float, 64>{}); list->draw(3); });
+	expectRefused("no setTexture set it", [&] { list->setPipeline(withResources); list->setConstants(0, std::array<float, 64>{}); list->draw(3); });
 	expectRefused("starts from vertex 1", [&] { list->setPipeline(pipeline); list->draw(3, 1); });
 
 	// begin() forgets the pipeline and the target of the list before.

@@ -26,6 +26,9 @@ namespace lattice::vulkan {
 			settings.imageCount = capabilities.maxImageCount;
 		}
 
+		// We draw into them, which every driver accepts, and readTexture copies them, which one could refuse.
+		settings.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+
 		std::uint32_t count = 0;
 		functions.vkGetPhysicalDeviceSurfaceFormatsKHR(card.handle, surface.handle(), &count, nullptr);	// how many
 		std::vector<VkSurfaceFormatKHR> formats(count);
@@ -65,7 +68,7 @@ namespace lattice::vulkan {
 		info.imageColorSpace = settings->format.colorSpace;
 		info.imageExtent = settings->size;
 		info.imageArrayLayers = 1;
-		info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;		// we draw into them
+		info.imageUsage = settings->usage;
 		info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;			// only the graphics queue does
 		info.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;	// no rotation: that is for phones
 		info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;	// what is behind the window does not show through

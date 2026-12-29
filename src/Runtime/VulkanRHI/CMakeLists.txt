@@ -3,13 +3,12 @@ lattice_add_module(VulkanRHI
     SOURCES
         Private/source/Vulkan/Buffer.cpp
         Private/source/Vulkan/CommandList.cpp
-        Private/source/Vulkan/CommandListNotYet.cpp
         Private/source/Vulkan/ConstantAllocator.cpp
         Private/source/Vulkan/DescriptorPools.cpp
         Private/source/Vulkan/Device.cpp
-        Private/source/Vulkan/DeviceNotYet.cpp
         Private/source/Vulkan/Frames.cpp
         Private/source/Vulkan/Functions.cpp
+        Private/source/Vulkan/ImageBarrier.cpp
         Private/source/Vulkan/Instance.cpp
         Private/source/Vulkan/LogicalDevice.cpp
         Private/source/Vulkan/MemoryAllocator.cpp
@@ -17,8 +16,10 @@ lattice_add_module(VulkanRHI
         Private/source/Vulkan/Pipeline.cpp
         Private/source/Vulkan/PipelineLayout.cpp
         Private/source/Vulkan/Queue.cpp
+        Private/source/Vulkan/Sampler.cpp
         Private/source/Vulkan/Surface.cpp
         Private/source/Vulkan/SwapChain.cpp
+        Private/source/Vulkan/Texture.cpp
         Private/source/Vulkan/Uploader.cpp
         Private/source/Vulkan/WindowSwapChain.cpp
     HEADERS

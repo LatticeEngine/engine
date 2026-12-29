@@ -122,7 +122,9 @@ namespace lattice::vulkan {
 			image.finished = createSemaphore(_device.instance().functions(), _device.logicalDevice().handle());
 			if (image.finished == VK_NULL_HANDLE)
 				return false;	// the next release() destroys what was made
-			image.texture = _device.addTexture({ _swapChain->images()[i], _swapChain->views()[i], _size, _format });
+			Texture texture{ _swapChain->images()[i], _swapChain->views()[i], _size, _format };
+			texture.canBeCopied = (_swapChain->settings().usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+			image.texture = _device.addTexture(texture);
 			_images.push_back(image);
 		}
 		return acquire();

@@ -447,4 +447,4 @@ TEST_P(GpuStorageBuffer, TheValidationLayerHasNothingToSay)
 	expectNoError();
 }
 
-LATTICE_TEST_ON_STARTED_BACKENDS(GpuStorageBuffer);
+LATTICE_TEST_ON_EACH_BACKEND(GpuStorageBuffer);

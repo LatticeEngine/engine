@@ -25,11 +25,12 @@ namespace lattice::vulkan {
 			queues.push_back(queue);
 		}
 
-		// What we use: Vulkan turns nothing on by itself. Those that missingFeature() checks for this card, and three
+		// What we use: Vulkan turns nothing on by itself. Those that missingFeature() checks for this card, and four
 		// that every Vulkan 1.3 has. pNext links the structures, from the last one to the first.
 		VkPhysicalDeviceVulkan13Features features13{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES };
 		features13.dynamicRendering = VK_TRUE;
 		features13.synchronization2 = VK_TRUE;
+		features13.shaderDemoteToHelperInvocation = VK_TRUE;	// discard, as D3D12 does it
 		VkPhysicalDeviceVulkan12Features features12{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
 		features12.pNext = &features13;
 		features12.timelineSemaphore = VK_TRUE;
@@ -45,6 +46,7 @@ namespace lattice::vulkan {
 		features.features.samplerAnisotropy = VK_TRUE;
 		features.features.textureCompressionBC = VK_TRUE;
 		features.features.shaderClipDistance = VK_TRUE;
+		features.features.multiDrawIndirect = VK_TRUE;
 		features.features.drawIndirectFirstInstance = VK_TRUE;
 		features.features.shaderStorageImageReadWithoutFormat = VK_TRUE;
 		features.features.shaderStorageImageWriteWithoutFormat = VK_TRUE;

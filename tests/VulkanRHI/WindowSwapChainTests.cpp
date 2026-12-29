@@ -326,7 +326,7 @@ TEST_F(VulkanWindow, WrongCommandsAreLoggedAndSkipped)
 	EXPECT_EQ(messages.size(), 1u);
 	list->clearRenderTarget(TextureHandle{}, kBlue);
 	EXPECT_EQ(messages.size(), 2u);
-	list->barrier(image, ResourceState::Present, ResourceState::ShaderRead);	// step 8
+	list->barrier(image, ResourceState::Present, ResourceState::ShaderRead);	// it is not made for that
 	EXPECT_EQ(messages.size(), 3u);
 	list->end();
 
