@@ -46,11 +46,6 @@ namespace lattice::d3d12 {
 			return state == rhi::ResourceState::ShaderRead ? result | D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER : result;
 		}
 
-		// What the barriers of a compute list can use: nothing of the draws, nor ShaderRead, which is also
-		// for the pixel shaders.
-		constexpr rhi::StateSet kComputeStates{ rhi::ResourceState::ComputeRead, rhi::ResourceState::ShaderWrite, rhi::ResourceState::IndirectArgument,
-			rhi::ResourceState::CopySource, rhi::ResourceState::CopyDest };
-
 		// A buffer of size bytes the GPU copies into and the CPU reads. Null on failure, after an error
 		// in the log.
 		Microsoft::WRL::ComPtr<ID3D12Resource> createReadbackBuffer(ID3D12Device& device, std::uint64_t size)
@@ -182,7 +177,7 @@ namespace lattice::d3d12 {
 			return;
 		}
 
-		if (!canUseStates(before, after))
+		if (!rhi::canUseStates(_queue, before, after))
 			return;
 
 		barrier(resource->resource.Get(), toD3D12(before), toD3D12(after));
@@ -202,7 +197,7 @@ namespace lattice::d3d12 {
 			return;
 		}
 
-		if (!canUseStates(before, after))
+		if (!rhi::canUseStates(_queue, before, after))
 			return;
 
 		if constexpr (rhi::kChecksStates)
@@ -277,21 +272,6 @@ namespace lattice::d3d12 {
 			return true;
 		LATTICE_LOG_ERROR(Renderer, "{} ignored: a command list of the compute queue cannot draw", call);
 		return false;
-	}
-
-	bool CommandList::canUseStates(rhi::ResourceState before, rhi::ResourceState after) const
-	{
-		if (_queue == rhi::QueueType::Graphics)
-			return true;
-		for (const rhi::ResourceState state : { before, after })
-		{
-			if (!kComputeStates.contains(state))
-			{
-				LATTICE_LOG_ERROR(Renderer, "Barrier ignored: a command list of the compute queue cannot use the {} state, only {}", rhi::toString(state), rhi::toString(kComputeStates));
-				return false;
-			}
-		}
-		return true;
 	}
 
 	void CommandList::clearRenderTarget(rhi::TextureHandle target, const math::Vec4& color)
@@ -1157,17 +1137,8 @@ namespace lattice::d3d12 {
 			LATTICE_LOG_ERROR(Renderer, "{} of a null or destroyed buffer (slot {}, generation {})", verb, handle.index, handle.generation);
 			return nullptr;
 		}
-		if (buffer->usage != rhi::BufferUsage::Storage)
-		{
-			LATTICE_LOG_ERROR(Renderer, "{} of a buffer that is not a storage buffer (slot {})", verb, handle.index);
+		if (!rhi::canCopyPart(handle, buffer->usage, buffer->size, offset, size, verb))
 			return nullptr;
-		}
-		// In 64 bits: the sum of two large 32-bit numbers would wrap around and pass the check.
-		if (size == 0 || offset + size > buffer->size)
-		{
-			LATTICE_LOG_ERROR(Renderer, "{} of {} bytes at byte {} of a buffer of {} bytes (slot {})", verb, size, offset, buffer->size, handle.index);
-			return nullptr;
-		}
 		return buffer;
 	}
 

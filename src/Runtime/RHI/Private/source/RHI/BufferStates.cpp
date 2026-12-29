@@ -38,6 +38,26 @@ namespace lattice::rhi {
 		return result;
 	}
 
+	bool canUseStates(QueueType queue, ResourceState before, ResourceState after)
+	{
+		// What the barriers of a compute list can use: nothing of the draws, nor ShaderRead, which is also
+		// for the pixel shaders.
+		constexpr StateSet kComputeStates{ ResourceState::ComputeRead, ResourceState::ShaderWrite, ResourceState::IndirectArgument,
+			ResourceState::CopySource, ResourceState::CopyDest };
+
+		if (queue == QueueType::Graphics)
+			return true;
+		for (const ResourceState state : { before, after })
+		{
+			if (!kComputeStates.contains(state))
+			{
+				LATTICE_LOG_ERROR(Renderer, "Barrier ignored: a command list of the compute queue cannot use the {} state, only {}", toString(state), toString(kComputeStates));
+				return false;
+			}
+		}
+		return true;
+	}
+
 	void ListBufferStates::begin(const BufferStates& buffers)
 	{
 		_buffers = &buffers;

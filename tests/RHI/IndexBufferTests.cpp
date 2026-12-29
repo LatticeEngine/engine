@@ -21,7 +21,7 @@
 #include "RHI/SwapChain.h"
 #include "Support/DeviceTest.h"
 
-// ADR-0019, step 2: index buffers and indexed draws with the D3D12 backend.
+// ADR-0019, step 2: index buffers and indexed draws.
 //
 //   list.setVertexBuffer(vertices)        4 corners
 //   list.setIndexBuffer(indices)          6 indices: 2 triangles
@@ -343,4 +343,4 @@ TEST_P(GpuIndex, BeginForgetsTheIndexBuffer)
 	EXPECT_TRUE(logged("index buffer"));
 }
 
-LATTICE_TEST_ON_EACH_BACKEND(GpuIndex);
+LATTICE_TEST_ON_STARTED_BACKENDS(GpuIndex);

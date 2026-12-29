@@ -92,6 +92,7 @@ add_executable(lattice_tests
     RHI/SampledTextureTests.cpp
     RHI/ShaderFileTests.cpp
     RHI/ShaderTests.cpp
+    RHI/ShaderUsesTests.cpp
     RHI/StorageBufferTests.cpp
     RHI/StorageTextureTests.cpp
     RHI/TextureBindingTests.cpp
@@ -100,7 +101,7 @@ add_executable(lattice_tests
     Renderer/LightingTests.cpp
     Renderer/MaterialTests.cpp
     Renderer/MeshTests.cpp
-    Renderer/RangeAllocatorTests.cpp
+    Memory/RangeAllocatorTests.cpp
     Renderer/SceneRenderingTests.cpp
     Renderer/ShadowMapsTests.cpp
     Renderer/ShadowPagesTests.cpp
@@ -149,6 +150,8 @@ target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Runti
 lattice_add_shaders(lattice_tests FILES
     Shaders/Test.vs.hlsl
     Shaders/Test.ps.hlsl
+    Shaders/Triangle.vs.hlsl
+    Shaders/Triangle.ps.hlsl
     Shaders/Constants.vs.hlsl
     Shaders/Constants.ps.hlsl
     Shaders/FullScreen.vs.hlsl
@@ -185,15 +188,23 @@ endif()
 # The Vulkan backend, only built with the Vulkan SDK (ADR-0027).
 if(TARGET Lattice::VulkanRHI)
     target_sources(lattice_tests PRIVATE
+        VulkanRHI/BufferTests.cpp
         VulkanRHI/CommandListTests.cpp
+        VulkanRHI/ConstantAllocatorTests.cpp
+        VulkanRHI/DescriptorPoolsTests.cpp
         VulkanRHI/DeviceTests.cpp
+        VulkanRHI/DrawTests.cpp
         VulkanRHI/FunctionsTests.cpp
         VulkanRHI/InstanceTests.cpp
         VulkanRHI/LogicalDeviceTests.cpp
+        VulkanRHI/MemoryAllocatorTests.cpp
         VulkanRHI/PhysicalDeviceTests.cpp
+        VulkanRHI/PipelineLayoutTests.cpp
+        VulkanRHI/PipelineTests.cpp
         VulkanRHI/QueueTests.cpp
         VulkanRHI/SurfaceTests.cpp
         VulkanRHI/SwapChainTests.cpp
+        VulkanRHI/UploaderTests.cpp
         VulkanRHI/WindowSwapChainTests.cpp
     )
     target_link_libraries(lattice_tests PRIVATE Lattice::VulkanRHI)

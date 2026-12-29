@@ -318,4 +318,4 @@ TEST_P(GpuConstants, ZeroBytesAreLogged)
 	EXPECT_EQ(errors.size(), 1u);
 }
 
-LATTICE_TEST_ON_EACH_BACKEND(GpuConstants);
+LATTICE_TEST_ON_STARTED_BACKENDS(GpuConstants);

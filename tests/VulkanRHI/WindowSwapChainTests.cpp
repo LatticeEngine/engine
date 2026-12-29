@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -12,6 +13,8 @@
 #include "Platform/Platform.h"
 #include "Platform/Window.h"
 #include "RHI/CommandList.h"
+#include "RHI/Pipeline.h"
+#include "RHI/Shader.h"
 #include "RHI/SwapChain.h"
 #include "Vulkan/Device.h"
 
@@ -102,11 +105,34 @@ namespace {
 			list->begin();
 			list->barrier(image, ResourceState::Present, ResourceState::RenderTarget);
 			list->clearRenderTarget(image, kBlue);
+			if (!pipeline.isNull()) {
+				list->setRenderTarget(image);
+				list->setViewport({ 0.0f, 0.0f, static_cast<float>(swapChain->width()), static_cast<float>(swapChain->height()) });
+				list->setScissor({ 0, 0, swapChain->width(), swapChain->height() });
+				list->setPipeline(pipeline);
+				list->draw(3);
+			}
 			list->barrier(image, ResourceState::RenderTarget, ResourceState::Present);
 			list->end();
 			device->submit(*list);
 			swapChain->present();
 			device->endFrame();
+		}
+
+		// drawFrame() then draws the triangle of tests/Shaders/Triangle.vs.hlsl.
+		void createTriangle()
+		{
+			using lattice::rhi::ShaderStage;
+			const auto vertexShader = lattice::rhi::loadShader(lattice::rhi::Backend::Vulkan, "Triangle", ShaderStage::Vertex);
+			const auto pixelShader = lattice::rhi::loadShader(lattice::rhi::Backend::Vulkan, "Triangle", ShaderStage::Pixel);
+			ASSERT_TRUE(vertexShader && pixelShader);
+			lattice::rhi::PipelineDesc desc;
+			desc.vertexShader = &*vertexShader;
+			desc.pixelShader = &*pixelShader;
+			desc.renderTargetFormat = swapChain->format();
+			desc.name = "Triangle";
+			pipeline = device->createPipeline(desc);
+			ASSERT_FALSE(pipeline.isNull());
 		}
 
 		// Destroys everything: the validation layer complains if something is still there.
@@ -127,6 +153,7 @@ namespace {
 		std::unique_ptr<Window> window;
 		std::unique_ptr<lattice::rhi::SwapChain> swapChain;
 		std::unique_ptr<lattice::rhi::CommandList> list;
+		lattice::rhi::PipelineHandle pipeline;	// null: only the clear
 	};
 
 	PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR realCapabilities = nullptr;
@@ -165,6 +192,24 @@ TEST_F(VulkanWindow, ShowsManyFramesWithoutAValidationMessage)
 		drawFrame();
 	}
 
+	destroyAll();
+	EXPECT_TRUE(messages.empty()) << messages.front();
+}
+
+TEST_F(VulkanWindow, ShowsATriangleFrameAfterFrameAndAfterAResize)
+{
+	createTriangle();
+	for (int frame = 0; frame < 10; ++frame)
+		drawFrame();
+	device->waitIdle();
+	changeWindow(400, 300);
+	swapChain->resize(window->width(), window->height());
+	for (int frame = 0; frame < 6; ++frame)
+		drawFrame();
+	device->destroy(pipeline);	// the frames in flight still draw with it
+	pipeline = {};
+	for (int frame = 0; frame < 4; ++frame)
+		drawFrame();
 	destroyAll();
 	EXPECT_TRUE(messages.empty()) << messages.front();
 }
@@ -291,6 +336,29 @@ TEST_F(VulkanWindow, WrongCommandsAreLoggedAndSkipped)
 	compute->barrier(image, ResourceState::Present, ResourceState::RenderTarget);
 	EXPECT_EQ(messages.size(), 5u);
 	compute->end();
+}
+
+// The triangle, to be looked at for 8 seconds. Disabled: it needs a real screen.
+TEST_F(VulkanWindow, DISABLED_ATriangleOnTheScreen)
+{
+	open(1280, 720, true);
+	createTriangle();
+	SetWindowPos(hwnd(), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+	const auto start = std::chrono::steady_clock::now();
+	while (std::chrono::steady_clock::now() < start + std::chrono::seconds(8)) {
+		(void)lattice::platform::pumpEvents();
+		drawFrame();
+	}
+
+	// Near the top of the triangle, which is red.
+	POINT point{ 640, 190 };
+	ClientToScreen(hwnd(), &point);
+	const HDC desktop = GetDC(nullptr);
+	const COLORREF pixel = GetPixel(desktop, point.x, point.y);
+	ReleaseDC(nullptr, desktop);
+	EXPECT_GT(GetRValue(pixel), 230);
+	EXPECT_LT(GetGValue(pixel), 90);
+	EXPECT_TRUE(messages.empty()) << messages.front();
 }
 
 // Opens a window on the screen for some seconds, changes its size, then reads the color of a pixel there. Disabled: it

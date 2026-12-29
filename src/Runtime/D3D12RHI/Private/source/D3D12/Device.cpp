@@ -32,16 +32,6 @@ namespace lattice::d3d12 {
 		}
 
 		// For the error messages.
-		const char* stageName(rhi::ShaderStage stage)
-		{
-			switch (stage)
-			{
-			case rhi::ShaderStage::Vertex:	return "vertex";
-			case rhi::ShaderStage::Pixel:	return "pixel";
-			case rhi::ShaderStage::Compute:	return "compute";
-			}
-			return "unknown";
-		}
 
 		// The D3D12 cull mode of an RHI one.
 		D3D12_CULL_MODE toD3D12(rhi::CullMode mode)
@@ -472,36 +462,10 @@ namespace lattice::d3d12 {
 
 	rhi::BufferHandle Device::createBuffer(const rhi::BufferDesc& desc)
 	{
-		if (desc.size == 0)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create buffer \"{}\": its size is 0", desc.name);
+		if (!rhi::isValid(desc))
 			return {};
-		}
-
-		if (desc.usage == rhi::BufferUsage::Index && desc.stride != 2 && desc.stride != 4)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create index buffer \"{}\": its stride is {} bytes, an index is 2 or 4", desc.name, desc.stride);
-			return {};
-		}
 
 		const bool isStorage = desc.usage == rhi::BufferUsage::Storage;
-		if (isStorage && (desc.stride == 0 || desc.stride % 4 != 0 || desc.stride > rhi::kMaxStorageStride))
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create storage buffer \"{}\": its stride is {} bytes, it must be a multiple of 4, from 4 to {}", desc.name, desc.stride, rhi::kMaxStorageStride);
-			return {};
-		}
-		if (isStorage && desc.size % desc.stride != 0)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create storage buffer \"{}\": {} bytes is not a whole number of elements of {} bytes", desc.name, desc.size, desc.stride);
-			return {};
-		}
-
-		if (desc.size > UINT32_MAX)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create buffer \"{}\": {} bytes, more than the 4 GB a buffer view can address", desc.name, desc.size);
-			return {};
-		}
-
 		D3D12_HEAP_PROPERTIES heap{};
 		heap.Type = D3D12_HEAP_TYPE_DEFAULT;
 
@@ -589,19 +553,10 @@ namespace lattice::d3d12 {
 			LATTICE_LOG_ERROR(Renderer, "Write into a null or destroyed buffer (slot {}, generation {})", handle.index, handle.generation);
 			return false;
 		}
-		if (target->usage == rhi::BufferUsage::Storage)
-		{
-			LATTICE_LOG_ERROR(Renderer, "writeBuffer into a storage buffer (slot {}): use CommandList::updateBuffer", handle.index);
+		if (!rhi::canWrite(handle, target->usage, target->size, offset, size))
 			return false;
-		}
 		if (size == 0)
 			return true;
-		// Without an addition, which could go past the largest number and come back to 0.
-		if (size > target->size || offset > target->size - size)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Write of {} bytes at {} in a buffer of {} bytes (slot {})", size, offset, target->size, handle.index);
-			return false;
-		}
 		if (!_uploader->upload(*target->resource.Get(), data, size, offset))
 		{
 			LATTICE_LOG_ERROR(Renderer, "Could not write {} bytes into a buffer (slot {})", size, handle.index);
@@ -660,95 +615,15 @@ namespace lattice::d3d12 {
 
 	bool Device::createBindings(std::span<const rhi::ShaderBytecode* const> shaders, std::string_view name, PipelineBindings& bindings)
 	{
-		// Which register a shader uses, by its letter: "t3".
-		const auto registerName = [](const rhi::ShaderBinding& binding) {
-			return rhi::registerLetter(binding.kind) + std::to_string(binding.slot);
-		};
-		// Notes the size a shader expects at a slot. False if a shader before it expects another one.
-		const auto setSize = [&](std::uint32_t& size, const rhi::ShaderBinding& binding) {
-			if (size != 0 && size != binding.size)
-			{
-				LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": slot {} is read as {} bytes by one shader and {} bytes by the other", name, registerName(binding), size, binding.size);
-				return false;
-			}
-			size = binding.size;
-			return true;
-		};
-
-		bool isCompute = false;
-		std::uint32_t constantsRead = 0;	// bit N for bN
-		std::uint32_t flatRead = 0;			// bit N for tN, read as a Texture2D
-		for (const rhi::ShaderBytecode* shader : shaders)
-		{
-			isCompute = shader->stage == rhi::ShaderStage::Compute;
-			for (const rhi::ShaderBinding& binding : shader->bindings)
-			{
-				if (binding.slot >= rhi::maxSlots(binding.kind))
-				{
-					LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": its {} shader reads slot {}, the last slot is {}{}", name, stageName(shader->stage), registerName(binding), rhi::registerLetter(binding.kind), rhi::maxSlots(binding.kind) - 1);
-					return false;
-				}
-
-				const std::uint32_t bit = 1u << binding.slot;
-				switch (binding.kind)
-				{
-				case rhi::ShaderBindingKind::ConstantBuffer:
-					if (!setSize(bindings.constantSizes[binding.slot], binding))
-						return false;
-					constantsRead |= bit;
-					break;
-				case rhi::ShaderBindingKind::Texture:
-					bindings.texturesRead |= bit;
-					flatRead |= bit;
-					break;
-				case rhi::ShaderBindingKind::TextureCube:
-					bindings.texturesRead |= bit;
-					bindings.cubesRead |= bit;
-					break;
-				case rhi::ShaderBindingKind::Buffer:
-					if (!setSize(bindings.bufferStrides[binding.slot], binding))
-						return false;
-					bindings.buffersRead |= bit;
-					break;
-				case rhi::ShaderBindingKind::Sampler:
-					bindings.samplersRead |= bit;
-					break;
-				case rhi::ShaderBindingKind::StorageBuffer:
-					bindings.storageStrides[binding.slot] = binding.size;
-					bindings.storageBuffersUsed |= bit;
-					break;
-				case rhi::ShaderBindingKind::StorageTexture:
-					bindings.storageTexturesUsed |= bit;
-					break;
-				case rhi::ShaderBindingKind::StorageTextureArray:
-					bindings.storageTexturesUsed |= bit;
-					bindings.cubesWritten |= bit;
-					break;
-				}
-			}
-		}
-
+		const std::optional<rhi::ShaderUses> uses = rhi::usesOf(shaders, name);
+		if (!uses)
+			return false;
+		static_cast<rhi::ShaderUses&>(bindings) = *uses;
+		const bool isCompute = !shaders.empty() && shaders.back()->stage == rhi::ShaderStage::Compute;
 		const std::uint32_t storageUsed = bindings.storageBuffersUsed | bindings.storageTexturesUsed;
-		if (storageUsed != 0 && !isCompute)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": it uses u{}, only a compute shader can write to a resource", name, std::countr_zero(storageUsed));
-			return false;
-		}
-		// loadShader checks it inside a shader, not between two.
-		if (const std::uint32_t both = bindings.texturesRead & bindings.buffersRead; both != 0)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": slot t{} is a texture for one shader and a buffer for the other", name, std::countr_zero(both));
-			return false;
-		}
-
-		if (const std::uint32_t both = flatRead & bindings.cubesRead; both != 0)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": slot t{} is a cube for one shader and a flat texture for the other", name, std::countr_zero(both));
-			return false;
-		}
 
 		// bit_width: the highest slot used + 1.
-		bindings.constantSlots = slotTier(std::bit_width(constantsRead));
+		bindings.constantSlots = slotTier(std::bit_width(bindings.constantsRead));
 		bindings.textureSlots = std::min(slotTier(std::bit_width(bindings.texturesRead | bindings.buffersRead)), rhi::kMaxTextureSlots);	// 24 is not a power of two
 		bindings.samplerSlots = slotTier(std::bit_width(bindings.samplersRead));
 		bindings.storageSlots = slotTier(std::bit_width(storageUsed));
@@ -758,39 +633,11 @@ namespace lattice::d3d12 {
 
 	rhi::PipelineHandle Device::createPipeline(const rhi::PipelineDesc& desc)
 	{
+		if (!rhi::isValid(desc))
+			return {};
+
 		const bool hasDepth = desc.depthFormat != rhi::Format::Unknown;
 		const bool hasColor = desc.renderTargetFormat != rhi::Format::Unknown;
-		if (!hasColor && !hasDepth)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": renderTargetFormat is Unknown (SwapChain::format() for the back buffer), and so is depthFormat: it draws into nothing", desc.name);
-			return {};
-		}
-
-		// Without a colour, the depth can be written without a pixel shader.
-		if (!desc.vertexShader || (hasColor && !desc.pixelShader))
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": it needs a vertex shader and a pixel shader", desc.name);
-			return {};
-		}
-
-		if ((desc.pixelShader && desc.pixelShader->stage != rhi::ShaderStage::Pixel) || desc.vertexShader->stage != rhi::ShaderStage::Vertex)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": a shader is not of its stage (vertexShader must be a vertex shader, pixelShader a pixel shader)", desc.name);
-			return {};
-		}
-
-		if (hasDepth && desc.depthFormat != rhi::Format::D32Float)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": depthFormat must be D32Float, or Unknown to draw without a depth target", desc.name);
-			return {};
-		}
-
-		if (hasDepth && desc.depthWrite && !desc.depthTest)
-		{
-			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": depthWrite needs depthTest, no depth is written when the test is off", desc.name);
-			return {};
-		}
-
 		Pipeline pipeline;
 		pipeline.renderTargetFormat = desc.renderTargetFormat;
 		pipeline.depthFormat = desc.depthFormat;
@@ -802,21 +649,8 @@ namespace lattice::d3d12 {
 		std::vector<D3D12_INPUT_ELEMENT_DESC> elements;
 		elements.reserve(desc.vertexAttributes.size());
 
-		std::uint32_t locations = 0;	// bit N: location N is taken
 		for (const rhi::VertexAttribute& attribute : desc.vertexAttributes)
 		{
-			if (attribute.location >= rhi::kMaxVertexAttributes)
-			{
-				LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": a vertex attribute has location {}, the last one is {}", desc.name, attribute.location, rhi::kMaxVertexAttributes - 1);
-				return {};
-			}
-			if ((locations >> attribute.location & 1) != 0)
-			{
-				LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": two vertex attributes have location {}", desc.name, attribute.location);
-				return {};
-			}
-			locations |= 1u << attribute.location;
-
 			// ATTRIBUTE2 in HLSL is a name and a number for D3D12.
 			D3D12_INPUT_ELEMENT_DESC element{};
 			element.SemanticName = "ATTRIBUTE";
@@ -826,11 +660,6 @@ namespace lattice::d3d12 {
 			element.InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA;
 			if (attribute.perInstance)
 			{
-				if (desc.instanceStride == 0)
-				{
-					LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": attribute {} is read once per instance, and instanceStride is 0", desc.name, attribute.location);
-					return {};
-				}
 				element.InputSlot = 1;				// the buffer of setInstanceBuffer
 				element.InputSlotClass = D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA;
 				element.InstanceDataStepRate = 1;	// another element for each instance

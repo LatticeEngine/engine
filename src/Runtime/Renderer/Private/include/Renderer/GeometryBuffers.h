@@ -11,7 +11,7 @@
 
 #include "RHI/Handle.h"
 #include "Renderer/Mesh.h"
-#include "Renderer/RangeAllocator.h"
+#include "Memory/RangeAllocator.h"
 
 namespace lattice::rhi {
 	class Device;
@@ -62,8 +62,8 @@ namespace lattice::renderer {
 		struct Block {
 			rhi::BufferHandle vertices;
 			rhi::BufferHandle indices;
-			RangeAllocator freeVertices;
-			RangeAllocator freeIndices;
+			memory::RangeAllocator freeVertices;
+			memory::RangeAllocator freeIndices;
 			std::vector<Pending> pending;	// the oldest first
 			std::uint32_t meshCount{ 0 };
 			bool isLarge{ false };			// made for one mesh, larger than the others

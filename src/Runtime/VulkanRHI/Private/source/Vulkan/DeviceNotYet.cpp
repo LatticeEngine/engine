@@ -15,46 +15,6 @@ namespace lattice::vulkan {
 		}
 	}
 
-	// Step 6.
-
-	rhi::BufferHandle Device::createBuffer(const rhi::BufferDesc&)
-	{
-		notYet("buffer");
-		return {};
-	}
-
-	bool Device::writeBuffer(rhi::BufferHandle, std::uint64_t, const void*, std::uint64_t)
-	{
-		notYet("buffer");
-		return false;
-	}
-
-	void Device::destroy(rhi::BufferHandle)
-	{
-	}
-
-	std::optional<rhi::ReadbackData> Device::takeReadback(rhi::ReadbackHandle)
-	{
-		notYet("readback");
-		return std::nullopt;
-	}
-
-	void Device::destroy(rhi::ReadbackHandle)
-	{
-	}
-
-	// Step 7.
-
-	rhi::PipelineHandle Device::createPipeline(const rhi::PipelineDesc&)
-	{
-		notYet("pipeline");
-		return {};
-	}
-
-	void Device::destroy(rhi::PipelineHandle)
-	{
-	}
-
 	// Step 8.
 
 	rhi::TextureHandle Device::createTexture(const rhi::TextureDesc&)

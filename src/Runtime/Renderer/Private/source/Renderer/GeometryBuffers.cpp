@@ -126,7 +126,7 @@ namespace lattice::renderer {
 		}
 
 		const bool isLarge = vertices > _blockSize.vertices || indices > _blockSize.indices;
-		_blocks.push_back(std::make_unique<Block>(Block{ vertexBuffer, indexBuffer, RangeAllocator(vertices), RangeAllocator(indices), {}, 0, isLarge }));
+		_blocks.push_back(std::make_unique<Block>(Block{ vertexBuffer, indexBuffer, memory::RangeAllocator(vertices), memory::RangeAllocator(indices), {}, 0, isLarge }));
 		return _blocks.back().get();
 	}
 

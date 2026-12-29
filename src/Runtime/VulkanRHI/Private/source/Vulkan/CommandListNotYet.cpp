@@ -14,54 +14,9 @@ namespace lattice::vulkan {
 		}
 	}
 
-	void CommandList::barrier(rhi::BufferHandle, rhi::ResourceState, rhi::ResourceState)
-	{
-		notYet("barrier");
-	}
-
 	void CommandList::clearDepth(rhi::TextureHandle)
 	{
 		notYet("clearDepth");
-	}
-
-	void CommandList::setRenderTarget(rhi::TextureHandle, rhi::TextureHandle)
-	{
-		notYet("setRenderTarget");
-	}
-
-	void CommandList::setViewport(const rhi::Viewport&)
-	{
-		notYet("setViewport");
-	}
-
-	void CommandList::setScissor(const rhi::Rect&)
-	{
-		notYet("setScissor");
-	}
-
-	void CommandList::setPipeline(rhi::PipelineHandle)
-	{
-		notYet("setPipeline");
-	}
-
-	void CommandList::setVertexBuffer(rhi::BufferHandle)
-	{
-		notYet("setVertexBuffer");
-	}
-
-	void CommandList::setIndexBuffer(rhi::BufferHandle)
-	{
-		notYet("setIndexBuffer");
-	}
-
-	void CommandList::setInstanceBuffer(rhi::BufferHandle)
-	{
-		notYet("setInstanceBuffer");
-	}
-
-	void CommandList::setConstants(std::uint32_t, const void*, std::uint32_t)
-	{
-		notYet("setConstants");
 	}
 
 	void CommandList::setTexture(std::uint32_t, rhi::TextureHandle)
@@ -82,16 +37,6 @@ namespace lattice::vulkan {
 	void CommandList::setSampler(std::uint32_t, rhi::SamplerHandle)
 	{
 		notYet("setSampler");
-	}
-
-	void CommandList::draw(std::uint32_t, std::uint32_t)
-	{
-		notYet("draw");
-	}
-
-	void CommandList::drawIndexed(std::uint32_t, std::uint32_t, std::int32_t, std::uint32_t, std::uint32_t)
-	{
-		notYet("drawIndexed");
 	}
 
 	void CommandList::drawIndexedIndirect(rhi::BufferHandle, std::uint32_t, std::uint32_t, rhi::BufferHandle, std::uint32_t)
@@ -122,17 +67,6 @@ namespace lattice::vulkan {
 	rhi::ReadbackHandle CommandList::readTexture(rhi::TextureHandle, std::uint32_t)
 	{
 		notYet("readTexture");
-		return {};
-	}
-
-	void CommandList::updateBuffer(rhi::BufferHandle, std::uint32_t, const void*, std::uint32_t)
-	{
-		notYet("updateBuffer");
-	}
-
-	rhi::ReadbackHandle CommandList::readBuffer(rhi::BufferHandle, std::uint32_t, std::uint32_t)
-	{
-		notYet("readBuffer");
 		return {};
 	}
 }

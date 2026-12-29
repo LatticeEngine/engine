@@ -214,4 +214,4 @@ TEST_P(GpuDraw, ADestroyedPipelineIsLogged)
 	EXPECT_EQ(errors.size(), 1u);
 }
 
-LATTICE_TEST_ON_EACH_BACKEND(GpuDraw);
+LATTICE_TEST_ON_STARTED_BACKENDS(GpuDraw);

@@ -4,19 +4,18 @@
 /// Pipeline and ComputePipeline: the pipelines as the D3D12 backend sees them, kept in the device's
 /// pools and found by their handles (ADR-0016, section 2; ADR-0022, section 1).
 
-#include <array>
 #include <cstdint>
 
 #include <d3d12.h>
 #include <wrl/client.h>
 
 #include "RHI/Format.h"
-#include "RHI/ShaderFile.h"
+#include "RHI/ShaderUses.h"
 
 namespace lattice::d3d12 {
 	/// What the shaders of a pipeline read and write, and the root signature that gives it to them. The
 	/// same for draws and for dispatches: the command list checks it before each one.
-	struct PipelineBindings {
+	struct PipelineBindings : rhi::ShaderUses {
 		/// What the shaders may use: constantSlots root CBVs, parameter i being register bi (ADR-0018,
 		/// section 3), then a table for the t registers, one for the samplers (ADR-0020, section 7) and
 		/// one for the u registers (ADR-0022, section 4), each one only if it is not empty. Shared with
@@ -33,28 +32,6 @@ namespace lattice::d3d12 {
 		std::uint32_t samplerSlots{0};
 		/// The size of the table of u registers: 0, 1, 2, 4 or 8. Always 0 for a graphics pipeline.
 		std::uint32_t storageSlots{0};
-
-		/// For each slot, the bytes the shaders read there; 0 for a slot they do not read. The
-		/// command list checks them before a draw.
-		std::array<std::uint32_t, rhi::kMaxConstantBufferSlots> constantSizes{};
-		/// The t registers read as textures: bit N for register tN.
-		std::uint32_t texturesRead{0};
-		/// The ones of texturesRead that are read as cubes.
-		std::uint32_t cubesRead{0};
-		/// The t registers read as buffers: never one of texturesRead.
-		std::uint32_t buffersRead{0};
-		/// For each t register of buffersRead, the bytes of one element in the shader.
-		std::array<std::uint32_t, rhi::kMaxTextureSlots> bufferStrides{};
-		/// The sampler slots the shaders read: bit N for register sN.
-		std::uint32_t samplersRead{0};
-		/// The u registers used as buffers: bit N for register uN.
-		std::uint32_t storageBuffersUsed{0};
-		/// The u registers used as textures: never one of storageBuffersUsed.
-		std::uint32_t storageTexturesUsed{0};
-		/// The ones of storageTexturesUsed that write the faces of a cube.
-		std::uint32_t cubesWritten{0};
-		/// For each u register of storageBuffersUsed, the bytes of one element in the shader.
-		std::array<std::uint32_t, rhi::kMaxStorageSlots> storageStrides{};
 
 		/// The root parameter of the table of t registers, if there is one: after the constants.
 		[[nodiscard]] std::uint32_t textureParameter() const noexcept { return constantSlots; }

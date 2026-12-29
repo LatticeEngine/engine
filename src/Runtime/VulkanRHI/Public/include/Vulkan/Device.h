@@ -6,14 +6,22 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
+#include "RHI/BufferStates.h"
 #include "RHI/Device.h"
 #include "RHI/SwapChain.h"
+#include "Vulkan/Buffer.h"
+#include "Vulkan/ConstantAllocator.h"
 #include "Vulkan/Instance.h"
 #include "Vulkan/LogicalDevice.h"
+#include "Vulkan/MemoryAllocator.h"
 #include "Vulkan/PhysicalDevice.h"
+#include "Vulkan/Pipeline.h"
 #include "Vulkan/Queue.h"
+#include "Vulkan/Readback.h"
 #include "Vulkan/Texture.h"
+#include "Vulkan/Uploader.h"
 
 namespace lattice::vulkan {
 	/// The rhi::Device of Vulkan: holds the instance, the graphics card and the connection with it.
@@ -43,9 +51,27 @@ namespace lattice::vulkan {
 		/// Must be destroyed before the device.
 		[[nodiscard]] std::unique_ptr<rhi::SwapChain> createSwapChain(platform::Window& window) override;
 
+		/// In the memory of the card.
+		[[nodiscard]] rhi::BufferHandle createBuffer(const rhi::BufferDesc& desc) override;
+		[[nodiscard]] bool writeBuffer(rhi::BufferHandle buffer, std::uint64_t offset, const void* data, std::uint64_t size) override;
+		void destroy(rhi::BufferHandle buffer) override;
+		/// What a handle stands for: nullptr once the buffer is really destroyed.
+		[[nodiscard]] const Buffer* buffer(rhi::BufferHandle handle) const { return _buffers.get(handle); }
+
+		[[nodiscard]] std::optional<rhi::ReadbackData> takeReadback(rhi::ReadbackHandle readback) override;
+		void destroy(rhi::ReadbackHandle readback) override;
+		[[nodiscard]] rhi::PipelineHandle createPipeline(const rhi::PipelineDesc& desc) override;
+		void destroy(rhi::PipelineHandle pipeline) override;
+		/// What a handle stands for: nullptr once the pipeline is really destroyed.
+		[[nodiscard]] const Pipeline* pipeline(rhi::PipelineHandle handle) const { return _pipelines.get(handle); }
+
+		/// Keeps a copy that a command list has just recorded, and gives its handle. The device destroys it.
+		[[nodiscard]] rhi::ReadbackHandle addReadback(const Buffer& copy) { return _readbacks.add(Readback{ copy }); }
+
 		/// Gives a handle to an image, for the command lists. It stays the property of the caller, who must call
 		/// removeTexture() before destroying it.
 		[[nodiscard]] rhi::TextureHandle addTexture(const Texture& texture) { return _textures.add(texture); }
+		[[nodiscard]] const Texture* texture(rhi::TextureHandle handle) const { return _textures.get(handle); }
 		void removeTexture(rhi::TextureHandle texture) { _textures.remove(texture); }
 
 		/// The parts of the device, for what Vulkan code needs beyond the RHI.
@@ -53,35 +79,61 @@ namespace lattice::vulkan {
 		[[nodiscard]] const LogicalDevice& logicalDevice() const noexcept { return *_device; }
 		[[nodiscard]] const PhysicalDevice& card() const noexcept { return _card; }
 		[[nodiscard]] Queue& queue(rhi::QueueType type) const noexcept;
+		[[nodiscard]] MemoryAllocator& memory() const noexcept { return *_memory; }
+		/// The memory of the constants of the current frame.
+		[[nodiscard]] ConstantAllocator& constants() const noexcept { return *_constants; }
+		/// Where the submitted lists leave the storage buffers. Debug builds only.
+		[[nodiscard]] const rhi::BufferStates& bufferStates() const noexcept { return _bufferStates; }
 
 		// What follows is not written yet: DeviceNotYet.cpp says so in the log. Each step of ADR-0027, section 12, takes
 		// some out of there.
 
-		[[nodiscard]] rhi::BufferHandle createBuffer(const rhi::BufferDesc& desc) override;
-		[[nodiscard]] bool writeBuffer(rhi::BufferHandle buffer, std::uint64_t offset, const void* data, std::uint64_t size) override;
-		void destroy(rhi::BufferHandle buffer) override;
-		[[nodiscard]] rhi::PipelineHandle createPipeline(const rhi::PipelineDesc& desc) override;
-		void destroy(rhi::PipelineHandle pipeline) override;
 		[[nodiscard]] rhi::ComputePipelineHandle createComputePipeline(const rhi::ComputePipelineDesc& desc) override;
 		void destroy(rhi::ComputePipelineHandle pipeline) override;
 		[[nodiscard]] rhi::TextureHandle createTexture(const rhi::TextureDesc& desc) override;
 		void destroy(rhi::TextureHandle texture) override;
 		[[nodiscard]] rhi::SamplerHandle createSampler(const rhi::SamplerDesc& desc) override;
 		[[nodiscard]] const rhi::SamplerDesc* samplerDesc(rhi::SamplerHandle sampler) const override;
-		[[nodiscard]] std::optional<rhi::ReadbackData> takeReadback(rhi::ReadbackHandle readback) override;
-		void destroy(rhi::ReadbackHandle readback) override;
 
 	private:
 		// Empty: create() fills it.
 		Device() = default;
 
+		/// Destroys what destroy() was given, once the GPU has finished with it.
+		void releaseCompleted();
+		void removeBuffer(rhi::BufferHandle handle);
+		void removeReadback(rhi::ReadbackHandle handle);
+		void removePipeline(rhi::PipelineHandle handle);
+		/// The name of an object of Vulkan, for the validation layer and RenderDoc. Nothing without the layer.
+		void setName(VkObjectType type, std::uint64_t object, std::string_view name) const;
+		/// Sends the copies that wait, if any: what is sent next can use what they fill.
+		void flushUploads();
+
+		/// A destroyed resource that the GPU may still use, until it has finished a frame (ADR-0016, section 3).
+		template<typename Tag>
+		struct Pending {
+			rhi::Handle<Tag> handle;
+			std::uint64_t frame;
+		};
+
 		// Destroyed from the last one to the first: the connection with the card goes before the instance.
 		std::unique_ptr<Instance> _instance;
 		PhysicalDevice _card;
 		std::unique_ptr<LogicalDevice> _device;
+		std::unique_ptr<MemoryAllocator> _memory;
 		std::unique_ptr<Queue> _graphics;
 		std::unique_ptr<Queue> _compute;
+		std::unique_ptr<Uploader> _uploader;
+		std::unique_ptr<ConstantAllocator> _constants;
+		std::uint64_t _lastUpload{ 0 };	// the last list of the uploader, on _graphics; 0: none
 		Textures _textures;
+		Buffers _buffers;
+		Readbacks _readbacks;
+		Pipelines _pipelines;
+		std::vector<Pending<rhi::BufferTag>> _pendingBuffers;
+		std::vector<Pending<rhi::ReadbackTag>> _pendingReadbacks;
+		std::vector<Pending<rhi::PipelineTag>> _pendingPipelines;
+		rhi::BufferStates _bufferStates;	// of the storage buffers; Debug builds only
 
 		/// Where a frame ends: the GPU has finished it once both queues have reached these lists.
 		struct FrameEnd {

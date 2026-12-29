@@ -54,7 +54,7 @@ namespace lattice::rhi {
 		const ShaderBytecode* vertexShader{nullptr};		///< from loadShader(); must be a vertex shader
 		const ShaderBytecode* pixelShader{nullptr};			///< from loadShader(); must be a pixel shader. Optional without a colour target: only the depth is then written
 		std::span<const VertexAttribute> vertexAttributes;	///< the fields of a vertex, one for each input of the vertex shader; their locations tell which
-		std::uint32_t vertexStride{0};						///< size of one vertex in bytes (Vulkan needs it in the pipeline)
+		std::uint32_t vertexStride{0};						///< size of one vertex in bytes (Vulkan needs it in the pipeline); must not be 0 if an attribute is not perInstance
 		std::uint32_t instanceStride{ 0 };					///< the same for one instance; must not be 0 if an attribute is perInstance, ignored if none is
 		PrimitiveTopology topology{PrimitiveTopology::TriangleList};
 		Format renderTargetFormat{Format::Unknown};			///< the format drawn into: SwapChain::format() for the back buffer. Unknown: no colour target, for a pass that only writes depth, and depthFormat is then needed (ADR-0023, section 8)
@@ -65,6 +65,10 @@ namespace lattice::rhi {
 		CullMode cullMode{ CullMode::Back };					///< the side of the triangles that is not drawn
 		std::string_view name;								///< shown by PIX and RenderDoc (ADR-0016, section 7); optional
 	};
+
+	/// Whether a pipeline can be created from desc: the rules above that need no look at what the shaders read, the same for
+	/// all the backends. Logs what is wrong. For the backends.
+	[[nodiscard]] bool isValid(const PipelineDesc& desc);
 
 	/// Everything needed to create a compute pipeline, with Device::createComputePipeline.
 	struct ComputePipelineDesc {

@@ -55,10 +55,41 @@ namespace lattice::vulkan {
 		PFN_vkQueueSubmit2 vkQueueSubmit2{ nullptr };
 		PFN_vkQueuePresentKHR vkQueuePresentKHR{ nullptr };
 		PFN_vkGetSemaphoreCounterValue vkGetSemaphoreCounterValue{ nullptr };
+		PFN_vkGetPhysicalDeviceMemoryProperties vkGetPhysicalDeviceMemoryProperties{ nullptr };
+		PFN_vkAllocateMemory vkAllocateMemory{ nullptr };
+		PFN_vkFreeMemory vkFreeMemory{ nullptr };
+		PFN_vkMapMemory vkMapMemory{ nullptr };
+		PFN_vkCreateBuffer vkCreateBuffer{ nullptr };
+		PFN_vkDestroyBuffer vkDestroyBuffer{ nullptr };
+		PFN_vkGetBufferMemoryRequirements vkGetBufferMemoryRequirements{ nullptr };
+		PFN_vkBindBufferMemory vkBindBufferMemory{ nullptr };
+		PFN_vkCmdCopyBuffer vkCmdCopyBuffer{ nullptr };
+		PFN_vkCreateDescriptorSetLayout vkCreateDescriptorSetLayout{ nullptr };
+		PFN_vkDestroyDescriptorSetLayout vkDestroyDescriptorSetLayout{ nullptr };
+		PFN_vkCreatePipelineLayout vkCreatePipelineLayout{ nullptr };
+		PFN_vkDestroyPipelineLayout vkDestroyPipelineLayout{ nullptr };
+		PFN_vkCreateShaderModule vkCreateShaderModule{ nullptr };
+		PFN_vkDestroyShaderModule vkDestroyShaderModule{ nullptr };
+		PFN_vkCreateGraphicsPipelines vkCreateGraphicsPipelines{ nullptr };
+		PFN_vkDestroyPipeline vkDestroyPipeline{ nullptr };
+		PFN_vkCmdBindPipeline vkCmdBindPipeline{ nullptr };
+		PFN_vkCmdSetViewport vkCmdSetViewport{ nullptr };
+		PFN_vkCmdSetScissor vkCmdSetScissor{ nullptr };
+		PFN_vkCmdDraw vkCmdDraw{ nullptr };
+		PFN_vkCmdBindVertexBuffers vkCmdBindVertexBuffers{ nullptr };
+		PFN_vkCmdBindIndexBuffer vkCmdBindIndexBuffer{ nullptr };
+		PFN_vkCmdDrawIndexed vkCmdDrawIndexed{ nullptr };
+		PFN_vkCreateDescriptorPool vkCreateDescriptorPool{ nullptr };
+		PFN_vkDestroyDescriptorPool vkDestroyDescriptorPool{ nullptr };
+		PFN_vkResetDescriptorPool vkResetDescriptorPool{ nullptr };
+		PFN_vkAllocateDescriptorSets vkAllocateDescriptorSets{ nullptr };
+		PFN_vkUpdateDescriptorSets vkUpdateDescriptorSets{ nullptr };
+		PFN_vkCmdBindDescriptorSets vkCmdBindDescriptorSets{ nullptr };
 
-		// The messages of the validation layer: loadDebugFunctions. Null without it.
+		// The messages of the validation layer, and the names it shows: loadDebugFunctions. Null without it.
 		PFN_vkCreateDebugUtilsMessengerEXT vkCreateDebugUtilsMessengerEXT{ nullptr };
 		PFN_vkDestroyDebugUtilsMessengerEXT vkDestroyDebugUtilsMessengerEXT{ nullptr };
+		PFN_vkSetDebugUtilsObjectNameEXT vkSetDebugUtilsObjectNameEXT{ nullptr };
 
 	};
 

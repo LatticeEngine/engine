@@ -11,6 +11,9 @@
 #include "D3D12/Device.h"
 #include "D3D12/Pipeline.h"
 #include "D3D12RHI/ReadBuffer.h"
+#ifdef LATTICE_HAS_VULKAN_RHI
+#include "Vulkan/Device.h"
+#endif
 
 namespace lattice::tests {
 	namespace {
@@ -79,6 +82,15 @@ namespace lattice::tests {
 		return { rhi::Backend::D3D12 };
 	}
 
+	std::vector<rhi::Backend> startedBackends()
+	{
+		std::vector<rhi::Backend> backends = testedBackends();
+#ifdef LATTICE_HAS_VULKAN_RHI
+		backends.push_back(rhi::Backend::Vulkan);
+#endif
+		return backends;
+	}
+
 	std::string backendName(const testing::TestParamInfo<rhi::Backend>& info)
 	{
 		switch (info.param) {
@@ -94,6 +106,10 @@ namespace lattice::tests {
 	{
 		if (backend == rhi::Backend::D3D12)
 			return d3d12::Device::create();
+#ifdef LATTICE_HAS_VULKAN_RHI
+		if (backend == rhi::Backend::Vulkan)
+			return vulkan::Device::create();
+#endif
 		return nullptr;
 	}
 
@@ -108,6 +124,8 @@ namespace lattice::tests {
 
 	std::unique_ptr<ValidationMessages> ValidationMessages::watch(rhi::Device& device)
 	{
+		if (device.backend() == rhi::Backend::Vulkan)
+			return nullptr;	// DeviceTest::TearDown() finds them in the log
 		d3d12::Device* native = asD3D12(device);
 		return native != nullptr ? std::make_unique<D3D12Messages>(*native) : nullptr;
 	}
@@ -178,6 +196,14 @@ namespace lattice::tests {
 		_messages.reset();
 		list.reset();
 		device.reset();
+
+		// Those of the end of the device too: what was not destroyed.
+		Logger::getInstance().flush();
+		for (const std::vector<std::string>* messages : { &errors, &warnings })
+			for (const std::string& message : *messages)
+				if (message.starts_with("Vulkan: ")
+					&& std::none_of(_allowedMessages.begin(), _allowedMessages.end(), [&](const std::string& text) { return message.find(text) != std::string::npos; }))
+					ADD_FAILURE() << message;
 		LogTest::TearDown();
 	}
 

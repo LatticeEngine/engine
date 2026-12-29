@@ -66,10 +66,10 @@ TEST_F(VulkanDevice, StartsAndStopsWithoutAValidationMessage)
 
 TEST_F(VulkanDevice, SaysWhatItDoesNotHaveYet)
 {
-	const lattice::rhi::PipelineHandle pipeline = device->createPipeline({});
-	EXPECT_EQ(pipeline, lattice::rhi::PipelineHandle{});
+	const lattice::rhi::TextureHandle texture = device->createTexture({});
+	EXPECT_EQ(texture, lattice::rhi::TextureHandle{});
 	ASSERT_EQ(messages.size(), 1u);
-	EXPECT_NE(messages.front().find("pipeline"), std::string::npos) << messages.front();
+	EXPECT_NE(messages.front().find("texture"), std::string::npos) << messages.front();
 }
 
 TEST_F(VulkanDevice, CountsItsFrames)

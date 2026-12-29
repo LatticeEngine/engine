@@ -114,8 +114,6 @@ namespace lattice::d3d12 {
 		// False, after an error in the log, on the compute queue, which cannot draw. call is the method that
 		// asks.
 		bool isGraphics(const char* call) const;
-		// The same for the states of a barrier (ADR-0027, section 2).
-		bool canUseStates(rhi::ResourceState before, rhi::ResourceState after) const;
 
 		// The checks common to updateBuffer(), readBuffer() and the indirect commands: a storage buffer, and
 		// a part that is inside it. verb starts the error: "Update", "Read". nullptr after an error in the log.

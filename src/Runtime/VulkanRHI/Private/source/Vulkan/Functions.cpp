@@ -79,12 +79,43 @@ namespace lattice::vulkan {
 			&& load(functions.vkGetInstanceProcAddr, instance, "vkAcquireNextImageKHR", functions.vkAcquireNextImageKHR)
 			&& load(functions.vkGetInstanceProcAddr, instance, "vkQueueSubmit2", functions.vkQueueSubmit2)
 			&& load(functions.vkGetInstanceProcAddr, instance, "vkQueuePresentKHR", functions.vkQueuePresentKHR)
-			&& load(functions.vkGetInstanceProcAddr, instance, "vkGetSemaphoreCounterValue", functions.vkGetSemaphoreCounterValue);
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkGetSemaphoreCounterValue", functions.vkGetSemaphoreCounterValue)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkGetPhysicalDeviceMemoryProperties", functions.vkGetPhysicalDeviceMemoryProperties)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkAllocateMemory", functions.vkAllocateMemory)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkFreeMemory", functions.vkFreeMemory)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkMapMemory", functions.vkMapMemory)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCreateBuffer", functions.vkCreateBuffer)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkDestroyBuffer", functions.vkDestroyBuffer)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkGetBufferMemoryRequirements", functions.vkGetBufferMemoryRequirements)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkBindBufferMemory", functions.vkBindBufferMemory)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCmdCopyBuffer", functions.vkCmdCopyBuffer)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCreateDescriptorSetLayout", functions.vkCreateDescriptorSetLayout)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkDestroyDescriptorSetLayout", functions.vkDestroyDescriptorSetLayout)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCreatePipelineLayout", functions.vkCreatePipelineLayout)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkDestroyPipelineLayout", functions.vkDestroyPipelineLayout)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCreateShaderModule", functions.vkCreateShaderModule)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkDestroyShaderModule", functions.vkDestroyShaderModule)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCreateGraphicsPipelines", functions.vkCreateGraphicsPipelines)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkDestroyPipeline", functions.vkDestroyPipeline)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCmdBindPipeline", functions.vkCmdBindPipeline)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCmdSetViewport", functions.vkCmdSetViewport)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCmdSetScissor", functions.vkCmdSetScissor)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCmdDraw", functions.vkCmdDraw)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCmdBindVertexBuffers", functions.vkCmdBindVertexBuffers)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCmdBindIndexBuffer", functions.vkCmdBindIndexBuffer)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCmdDrawIndexed", functions.vkCmdDrawIndexed)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCreateDescriptorPool", functions.vkCreateDescriptorPool)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkDestroyDescriptorPool", functions.vkDestroyDescriptorPool)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkResetDescriptorPool", functions.vkResetDescriptorPool)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkAllocateDescriptorSets", functions.vkAllocateDescriptorSets)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkUpdateDescriptorSets", functions.vkUpdateDescriptorSets)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkCmdBindDescriptorSets", functions.vkCmdBindDescriptorSets);
 	}
 
 	bool loadDebugFunctions(Functions& functions, VkInstance instance)
 	{
 		return load(functions.vkGetInstanceProcAddr, instance, "vkCreateDebugUtilsMessengerEXT", functions.vkCreateDebugUtilsMessengerEXT)
-			&& load(functions.vkGetInstanceProcAddr, instance, "vkDestroyDebugUtilsMessengerEXT", functions.vkDestroyDebugUtilsMessengerEXT);
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkDestroyDebugUtilsMessengerEXT", functions.vkDestroyDebugUtilsMessengerEXT)
+			&& load(functions.vkGetInstanceProcAddr, instance, "vkSetDebugUtilsObjectNameEXT", functions.vkSetDebugUtilsObjectNameEXT);
 	}
 }

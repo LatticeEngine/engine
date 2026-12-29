@@ -30,6 +30,8 @@
 namespace lattice::tests {
 	// Those the tests run on. A new backend is added here.
 	std::vector<rhi::Backend> testedBackends();
+	// The same, and those that are being written: only for the tests of what they have already.
+	std::vector<rhi::Backend> startedBackends();
 	std::string backendName(const testing::TestParamInfo<rhi::Backend>& info);
 
 	// The device of exactly this backend: unlike rhi::createDevice, never another one. nullptr if the
@@ -39,7 +41,7 @@ namespace lattice::tests {
 	bool canRun(rhi::Backend backend);
 
 	// The warnings and errors of the layer that checks how the engine uses the API: the debug layer of
-	// Direct3D 12. Without it, as in Release, there are never any.
+	// Direct3D 12. Without it, as in Release, there are never any. Those of Vulkan are in the log.
 	class ValidationMessages {
 	public:
 		virtual ~ValidationMessages() = default;
@@ -112,3 +114,7 @@ namespace lattice::tests {
 
 #define LATTICE_TEST_ON_EACH_BACKEND(Fixture) \
 	INSTANTIATE_TEST_SUITE_P(EachBackend, Fixture, testing::ValuesIn(lattice::tests::testedBackends()), lattice::tests::backendName)
+
+// While the Vulkan backend is not finished (ADR-0027, section 12).
+#define LATTICE_TEST_ON_STARTED_BACKENDS(Fixture) \
+	INSTANTIATE_TEST_SUITE_P(EachBackend, Fixture, testing::ValuesIn(lattice::tests::startedBackends()), lattice::tests::backendName)

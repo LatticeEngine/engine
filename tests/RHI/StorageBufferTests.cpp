@@ -12,6 +12,7 @@
 
 #include "Logging/Logger.h"
 #include "RHI/Buffer.h"
+#include "RHI/BufferStates.h"
 #include "RHI/CommandList.h"
 #include "RHI/Device.h"
 #include "RHI/Format.h"
@@ -285,9 +286,136 @@ TEST_P(GpuStorageBuffer, ABarrierNeedsAStorageBuffer)
 		expectError("Barrier on a null or destroyed buffer");
 		list->barrier(vertices, ResourceState::CopyDest, ResourceState::ShaderRead);
 		expectError("Barrier on a buffer that is not a storage buffer");
+	});
+}
+
+TEST_P(GpuStorageBuffer, IsNotAVertexBuffer)
+{
+	frame([&] {
 		list->setVertexBuffer(create(numbers(4, 0)));
 		expectError("not a vertex buffer");
 	});
+}
+
+TEST_P(GpuStorageBuffer, AReadIsTakenOnceAndOnlyWhenItIsDone)
+{
+	const Numbers values = numbers(16, 7);
+	const BufferHandle buffer = create(values);
+	device->beginFrame();
+	list->begin();
+	list->barrier(buffer, ResourceState::ShaderRead, ResourceState::CopySource);
+	const ReadbackHandle readback = list->readBuffer(buffer, 0, 64);
+	list->end();
+	device->waitIdle();
+	EXPECT_FALSE(device->takeReadback(readback).has_value());	// its list is not submitted
+	device->submit(*list);
+	device->endFrame();
+	expectNoError();	// too early is not an error
+
+	EXPECT_EQ(take(readback), values);
+	EXPECT_FALSE(device->takeReadback(readback).has_value());
+	expectError("already taken readback");
+	EXPECT_FALSE(device->takeReadback({}).has_value());
+	expectError("already taken readback");
+	device->destroy(readback);	// ignored
+	device->destroy(ReadbackHandle{});
+	expectNoError();
+}
+
+TEST_P(GpuStorageBuffer, ADestroyedReadIsNotGiven)
+{
+	const BufferHandle buffer = create(numbers(16, 0));
+	ReadbackHandle readback;
+	frame([&] {
+		list->barrier(buffer, ResourceState::ShaderRead, ResourceState::CopySource);
+		readback = list->readBuffer(buffer, 0, 64);
+		device->destroy(readback);	// before the list is submitted
+		device->destroy(readback);	// twice: ignored
+	});
+	expectNoError();
+	EXPECT_FALSE(device->takeReadback(readback).has_value());
+	expectError("destroyed");
+	device->waitIdle();
+	expectNoError();
+}
+
+TEST_P(GpuStorageBuffer, EachFrameHasItsBytes)
+{
+	// Without waiting: the frames overlap, and must not write over the bytes of one another.
+	constexpr std::uint32_t kFrames = 12;
+	const BufferHandle buffer = create(numbers(1024, 0));
+	std::vector<ReadbackHandle> readbacks;
+	std::uint32_t taken = 0;
+	const auto takeThoseReady = [&] {
+		while (taken < readbacks.size()) {
+			const std::optional<ReadbackData> data = device->takeReadback(readbacks[taken]);
+			if (!data)
+				return;
+			Numbers found(1024);
+			ASSERT_EQ(data->pixels.size(), bytesOf(found));
+			std::memcpy(found.data(), data->pixels.data(), bytesOf(found));
+			EXPECT_EQ(found, numbers(1024, taken * 1000)) << "frame " << taken;
+			++taken;
+		}
+	};
+	for (std::uint32_t i = 0; i < kFrames; ++i) {
+		frame([&] {
+			const Numbers values = numbers(1024, i * 1000);
+			list->barrier(buffer, i == 0 ? ResourceState::ShaderRead : ResourceState::CopySource, ResourceState::CopyDest);
+			list->updateBuffer(buffer, 0, values.data(), bytesOf(values));
+			list->barrier(buffer, ResourceState::CopyDest, ResourceState::CopySource);
+			readbacks.push_back(list->readBuffer(buffer, 0, bytesOf(values)));
+		});
+		takeThoseReady();
+	}
+	// beginFrame() waits for the frame kFramesInFlight before: they come by themselves.
+	EXPECT_GE(taken, kFrames - lattice::rhi::kFramesInFlight - 1);
+	device->waitIdle();
+	takeThoseReady();
+	EXPECT_EQ(taken, kFrames);
+	expectNoError();
+}
+
+TEST_P(GpuStorageBuffer, AListOfTheComputeQueueCopiesToo)
+{
+	const Numbers values = numbers(64, 10);
+	const BufferHandle buffer = create(numbers(64, 0));
+	const std::unique_ptr<lattice::rhi::CommandList> computes = device->createCommandList(lattice::rhi::QueueType::Compute);
+	ASSERT_NE(computes, nullptr);
+
+	device->beginFrame();
+	list->begin();
+	list->barrier(buffer, ResourceState::ShaderRead, ResourceState::CopyDest);	// only a graphics list knows ShaderRead
+	list->end();
+	const lattice::rhi::SyncPoint ready = device->submit(*list);
+	computes->begin();
+	computes->barrier(buffer, ResourceState::CopyDest, ResourceState::ShaderRead);
+	expectError("a command list of the compute queue cannot use the ShaderRead state");
+	computes->updateBuffer(buffer, 0, values.data(), bytesOf(values));
+	computes->barrier(buffer, ResourceState::CopyDest, ResourceState::CopySource);
+	const ReadbackHandle readback = computes->readBuffer(buffer, 0, bytesOf(values));
+	computes->end();
+	device->submit(*computes, { ready });
+	device->endFrame();
+	EXPECT_EQ(take(readback), values);
+	expectNoError();
+}
+
+TEST_P(GpuStorageBuffer, AMissingBarrierIsAnErrorInDebug)
+{
+	if constexpr (!lattice::rhi::kChecksStates)
+		GTEST_SKIP() << "only Debug builds check the states";
+	const BufferHandle buffer = create(numbers(4, 0));
+	const Numbers update = numbers(4, 9);
+	allowMessage("RESOURCE_STATE_COPY_SOURCE");	// the debug layer of D3D12 sees the second one too
+	frame([&] { list->updateBuffer(buffer, 0, update.data(), 16); });
+	expectError("Wrong or missing barrier on buffer \"Test numbers\"");
+	frame([&] {
+		list->barrier(buffer, ResourceState::ShaderRead, ResourceState::CopyDest);
+		list->updateBuffer(buffer, 0, update.data(), 16);
+		device->destroy(list->readBuffer(buffer, 0, 16));
+	});
+	expectError("Missing barrier on buffer \"Test numbers\"");
 }
 
 TEST_P(GpuStorageBuffer, TheValidationLayerHasNothingToSay)
@@ -319,4 +447,4 @@ TEST_P(GpuStorageBuffer, TheValidationLayerHasNothingToSay)
 	expectNoError();
 }
 
-LATTICE_TEST_ON_EACH_BACKEND(GpuStorageBuffer);
+LATTICE_TEST_ON_STARTED_BACKENDS(GpuStorageBuffer);

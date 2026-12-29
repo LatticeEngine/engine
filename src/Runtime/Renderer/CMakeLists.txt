@@ -13,7 +13,6 @@ lattice_add_module(Renderer
         Private/source/Renderer/Material.cpp
         Private/source/Renderer/Mesh.cpp
         Private/source/Renderer/MeshRenderer.cpp
-        Private/source/Renderer/RangeAllocator.cpp
         Private/source/Renderer/Renderer.cpp
         Private/source/Renderer/ShadowChanges.cpp
         Private/source/Renderer/ShadowMaps.cpp
@@ -32,7 +31,6 @@ lattice_add_module(Renderer
         Private/include/Renderer/FillBuffer.h
         Private/include/Renderer/GeometryBuffers.h
         Private/include/Renderer/ImagePyramid.h
-        Private/include/Renderer/RangeAllocator.h
         Private/include/Renderer/ShadowChanges.h
         Private/include/Renderer/ShadowMaps.h
         Private/include/Renderer/ShadowPages.h

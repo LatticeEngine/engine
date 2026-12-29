@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "RHI/CommandList.h"
+#include "RHI/Device.h"
 #include "RHI/Handle.h"
 
 namespace lattice::rhi {
@@ -47,6 +48,10 @@ namespace lattice::rhi {
 
 	/// "ShaderRead or ComputeRead".
 	[[nodiscard]] std::string toString(StateSet states);
+
+	/// Whether a command list of this queue can make a barrier between these states. Logs an error if it cannot. For the
+	/// backends.
+	[[nodiscard]] bool canUseStates(QueueType queue, ResourceState before, ResourceState after);
 
 	class BufferStates;
 
