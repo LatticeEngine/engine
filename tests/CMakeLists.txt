@@ -103,6 +103,7 @@ add_executable(lattice_tests
     RHI/TextureBindingTests.cpp
     Renderer/AtmosphereTests.cpp
     Renderer/BackendImageTests.cpp
+    Renderer/DescribeTests.cpp
     Renderer/ExposureTests.cpp
     Renderer/LightingTests.cpp
     Renderer/MaterialTests.cpp
@@ -119,6 +120,8 @@ add_executable(lattice_tests
     Renderer/SkyTests.cpp
     Renderer/TemporalTests.cpp
     Scene/ComponentTests.cpp
+    Scene/ComponentTypesTests.cpp
+    Scene/FieldsTests.cpp
     Scene/InterpolationTests.cpp
     Scene/SceneTests.cpp
     Scene/SystemTests.cpp

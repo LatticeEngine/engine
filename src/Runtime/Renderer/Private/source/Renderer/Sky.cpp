@@ -4,6 +4,7 @@
 
 #include "LatticeAssert.h"
 #include "Renderer/Renderer.h"
+#include "Scene/Fields.h"
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 
@@ -35,5 +36,11 @@ namespace lattice::renderer {
 		if (_renderer != nullptr)
 			_renderer->remove(*this);
 		_renderer = nullptr;
+	}
+
+	void Sky::describe(scene::Fields& fields)
+	{
+		fields.add("haze", haze(), [this](float value) { setHaze(value); }).min(0.0f);
+		fields.add("groundColor", groundColor(), [this](const math::Vec3& value) { setGroundColor(value); }).asColor().max(1.0f);
 	}
 }

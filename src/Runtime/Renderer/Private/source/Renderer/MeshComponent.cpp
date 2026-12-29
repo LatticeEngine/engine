@@ -1,6 +1,7 @@
 #include "Renderer/MeshComponent.h"
 
 #include "Renderer/Renderer.h"
+#include "Scene/Fields.h"
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 
@@ -33,5 +34,10 @@ namespace lattice::renderer {
 		if (_renderer != nullptr)
 			_renderer->remove(*this);
 		_renderer = nullptr;
+	}
+
+	void MeshComponent::describe(scene::Fields& fields)
+	{
+		fields.add("castsShadows", castsShadows(), [this](bool value) { setCastsShadows(value); });
 	}
 }

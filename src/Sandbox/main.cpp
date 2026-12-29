@@ -16,6 +16,7 @@
 #include "Engine/Application.h"
 #include "Engine/ImageTexture.h"
 #include "Image/Image.h"
+#include "Logging/Logger.h"
 #include "Math/Color.h"
 #include "Math/MathsGeneral.h"
 #include "Math/Quaternion.h"
@@ -29,10 +30,12 @@
 #include "Renderer/Camera.h"
 #include "Renderer/Light.h"
 #include "Renderer/MeshComponent.h"
+#include "Renderer/RegisterComponents.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
 #include "Renderer/Sky.h"
 #include "Scene/Component.h"
+#include "Scene/ComponentTypes.h"
 #include "Scene/Node.h"
 #include "Scene/Transform.h"
 
@@ -269,6 +272,7 @@ namespace
 	protected:
 		void onStartup() override
 		{
+			logComponentTypes();
 			const lattice::rhi::TextureHandle crateImage = loadTexture("Crate.png", lattice::image::ColorSpace::Srgb);
 			const lattice::rhi::TextureHandle tileNormals = loadTexture("TileNormals.png", lattice::image::ColorSpace::Linear);
 			if (crateImage.isNull() || tileNormals.isNull())
@@ -322,6 +326,16 @@ namespace
 		}
 
 	private:
+		// What the editor will be able to add to a node, with the fields of each.
+		void logComponentTypes()
+		{
+			lattice::scene::ComponentTypes types;
+			lattice::scene::registerComponents(types);
+			lattice::renderer::registerComponents(types);
+			for (const lattice::scene::ComponentType& type : types.all())
+				LATTICE_LOG_INFO(Core, "{}", lattice::scene::summary(type));
+		}
+
 		void makeCamera()
 		{
 			Node& node = scene().createNode("camera");

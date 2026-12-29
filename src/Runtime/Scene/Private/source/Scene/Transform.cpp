@@ -1,6 +1,7 @@
 #include "Scene/Transform.h"
 
 #include "LatticeAssert.h"
+#include "Scene/Fields.h"
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 
@@ -199,5 +200,13 @@ namespace lattice::scene {
 		if (self._transform == this)
 			self._transform = nullptr;
 		markChildrenDirty();
+	}
+
+	void Transform::describe(Fields& fields)
+	{
+		fields.add("position", position(), [this](const Vec3& value) { setPosition(value); });
+		fields.add("rotation", rotation(), [this](const Quat& value) { setRotation(value); });
+		fields.add("scale", scale(), [this](const Vec3& value) { setScale(value); });
+		fields.add("interpolated", isInterpolated(), [this](bool value) { setInterpolated(value); });
 	}
 }

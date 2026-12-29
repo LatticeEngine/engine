@@ -61,6 +61,8 @@ namespace lattice::renderer {
 		void onEnable() override;
 		/// The Renderer forgets it.
 		void onDisable() override;
+		/// Whether it casts shadows. Not its mesh and its material yet: they need a name that a file can keep.
+		void describe(scene::Fields& fields) override;
 
 		/// @}
 

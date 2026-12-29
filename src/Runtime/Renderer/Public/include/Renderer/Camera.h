@@ -134,6 +134,8 @@ namespace lattice::renderer {
 		void onEnable() override;
 		/// The Renderer forgets it.
 		void onDisable() override;
+		/// All its settings, except the exposure mode and the anti-aliasing.
+		void describe(scene::Fields& fields) override;
 
 		/// @}
 

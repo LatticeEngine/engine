@@ -13,6 +13,7 @@ lattice_add_module(Renderer
         Private/source/Renderer/Material.cpp
         Private/source/Renderer/Mesh.cpp
         Private/source/Renderer/MeshComponent.cpp
+        Private/source/Renderer/RegisterComponents.cpp
         Private/source/Renderer/Renderer.cpp
         Private/source/Renderer/ShadowChanges.cpp
         Private/source/Renderer/ShadowMaps.cpp
@@ -45,6 +46,7 @@ lattice_add_module(Renderer
         Public/include/Renderer/Material.h
         Public/include/Renderer/Mesh.h
         Public/include/Renderer/MeshComponent.h
+        Public/include/Renderer/RegisterComponents.h
         Public/include/Renderer/Renderer.h
         Public/include/Renderer/Shapes.h
         Public/include/Renderer/Sky.h

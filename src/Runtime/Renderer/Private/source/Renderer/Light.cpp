@@ -1,10 +1,12 @@
 #include "Renderer/Light.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numbers>
 
 #include "LatticeAssert.h"
 #include "Renderer/Renderer.h"
+#include "Scene/Fields.h"
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 
@@ -70,5 +72,21 @@ namespace lattice::renderer {
 		if (_renderer != nullptr)
 			_renderer->remove(*this);
 		_renderer = nullptr;
+	}
+
+	void Light::describe(scene::Fields& fields)
+	{
+		const float widest = math::toRadians(89.0f);	// the setters refuse 90 degrees
+
+		fields.add("intensity", intensity(), [this](float value) { setIntensity(value); }).min(0.0f);
+		fields.add("color", color(), [this](const math::Vec3& value) { setColor(value); }).asColor();
+		fields.add("range", range(), [this](float value) { setRange(value); }).min(0.01f);
+		// The outer angle first: the inner one stops at it, and would be cut by the one the light had before.
+		fields.add("outerAngle", outerAngle(), [this](float value) { setAngles(std::min(innerAngle(), value), value); })
+			.min(math::toRadians(1.0f)).max(widest).asAngle();
+		fields.add("innerAngle", innerAngle(), [this](float value) { setAngles(std::min(value, outerAngle()), outerAngle()); }).min(0.0f).asAngle();
+		fields.add("castsShadows", castsShadows(), [this](bool value) { setCastsShadows(value); });
+		fields.add("sourceRadius", sourceRadius(), [this](float value) { setSourceRadius(value); }).min(0.0f);
+		fields.add("sourceAngle", sourceAngle(), [this](float value) { setSourceAngle(value); }).min(0.0f).max(widest).asAngle();
 	}
 }

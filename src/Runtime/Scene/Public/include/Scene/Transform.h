@@ -102,6 +102,8 @@ namespace lattice::scene {
 		void onAttach() override;
 		/// Unregisters itself; the children's chain now stops at this node.
 		void onDestroy() override;
+		/// Its local values, and whether it is interpolated.
+		void describe(Fields& fields) override;
 
 		/// @}
 

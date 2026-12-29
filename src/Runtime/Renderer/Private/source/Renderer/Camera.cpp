@@ -7,10 +7,19 @@
 #include "LatticeAssert.h"
 #include "Renderer/Exposure.h"
 #include "Renderer/Renderer.h"
+#include "Scene/Fields.h"
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 
 namespace lattice::renderer {
+	namespace {
+		/// The near plane, or a place just before the far one if it is not in front of it.
+		float nearBefore(float nearDistance, float farDistance)
+		{
+			return nearDistance < farDistance ? nearDistance : 0.99f * farDistance;
+		}
+	}
+
 	void Camera::setFieldOfView(float radians) noexcept
 	{
 		LATTICE_ASSERT(radians > 0.0f && radians < std::numbers::pi_v<float>, Renderer, "Camera: the field of view must be in (0, pi) radians");
@@ -137,5 +146,25 @@ namespace lattice::renderer {
 		if (_renderer != nullptr)
 			_renderer->remove(*this);
 		_renderer = nullptr;
+	}
+
+	void Camera::describe(scene::Fields& fields)
+	{
+		fields.add("fieldOfView", fieldOfView(), [this](float value) { setFieldOfView(value); })
+			.min(math::toRadians(1.0f)).max(math::toRadians(179.0f)).asAngle();
+		// In the pairs below, the highest value is first: the lowest one stops at it.
+		fields.add("farPlane", farPlane(), [this](float value) { setClipPlanes(nearBefore(nearPlane(), value), value); }).min(0.01f);
+		fields.add("nearPlane", nearPlane(), [this](float value) { setClipPlanes(nearBefore(value, farPlane()), farPlane()); }).min(0.001f);
+
+		fields.add("exposure", exposure(), [this](float value) { setExposure(value); });
+		fields.add("maxExposure", _maxExposure, [this](float value) { setExposureLimits(std::min(_minExposure, value), value); });
+		fields.add("minExposure", _minExposure, [this](float value) { setExposureLimits(std::min(value, _maxExposure), _maxExposure); });
+		fields.add("exposureCompensation", _compensation, [this](float value) { setExposureCompensation(value); });
+		fields.add("exposureSpeedToBright", _speedToBright, [this](float value) { setExposureSpeed(value, _speedToDark); }).min(0.01f);
+		fields.add("exposureSpeedToDark", _speedToDark, [this](float value) { setExposureSpeed(_speedToBright, value); }).min(0.01f);
+
+		fields.add("renderScale", renderScale(), [this](float value) { setRenderScale(value); }).min(0.5f).max(1.0f);
+		fields.add("sharpness", sharpness(), [this](float value) { setSharpness(value); }).min(0.0f).max(1.0f);
+		fields.add("priority", priority(), [this](int value) { setPriority(value); });
 	}
 }

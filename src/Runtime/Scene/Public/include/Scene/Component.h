@@ -6,6 +6,7 @@
 #include <vector>
 
 namespace lattice::scene {
+	class Fields;
 	class Node;
 
 	/// Base class of every component (ADR-0012, section 6). Derive from it and override only the
@@ -52,6 +53,17 @@ namespace lattice::scene {
 		virtual void onDisable() {}
 		/// About to be deleted, alone or with its node.
 		virtual void onDestroy() {}
+
+		/// @}
+
+		/// @name Description
+		/// @{
+
+		/// Adds to fields the values that the editor shows and that a scene file keeps (ADR-0029, section 3): include
+		/// "Scene/Fields.h". A component that adds none can be neither edited nor saved.
+		///
+		/// If the setter of a value depends on a second value, add the second one first: a file writes them in this order.
+		virtual void describe([[maybe_unused]] Fields& fields) {}
 
 		/// @}
 

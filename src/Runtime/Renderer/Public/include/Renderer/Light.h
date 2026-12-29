@@ -118,6 +118,8 @@ namespace lattice::renderer {
 		void onEnable() override;
 		/// The Renderer forgets it.
 		void onDisable() override;
+		/// All its settings, except its type.
+		void describe(scene::Fields& fields) override;
 
 		/// @}
 
