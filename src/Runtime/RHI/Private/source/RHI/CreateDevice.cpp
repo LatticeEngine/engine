@@ -8,6 +8,9 @@
 #ifdef LATTICE_RHI_D3D12
 #include "D3D12/Device.h"
 #endif
+#ifdef LATTICE_RHI_VULKAN
+#include "Vulkan/Device.h"
+#endif
 
 namespace lattice::rhi {
 	namespace {
@@ -38,14 +41,19 @@ namespace lattice::rhi {
 		std::unique_ptr<Device> tryCreate(Backend backend, [[maybe_unused]] platform::Window& window)
 		{
 			switch (backend) {
+				// The window is for the swap chain: neither D3D12 nor Vulkan needs it to create the device.
 #ifdef LATTICE_RHI_D3D12
 			case Backend::D3D12:
-				// The window is for the swap chain (step 3): the D3D12 device itself does not need it.
 				return d3d12::Device::create();
 #else
 			case Backend::D3D12:
 #endif
+#ifdef LATTICE_RHI_VULKAN
 			case Backend::Vulkan:
+				return vulkan::Device::create();
+#else
+			case Backend::Vulkan:
+#endif
 			case Backend::OpenGL:
 				// Backends without a module yet, or not built on this OS (ADR-0016, section 4).
 				LATTICE_LOG_ERROR(Renderer, "The {} backend was not built", backendName(backend));

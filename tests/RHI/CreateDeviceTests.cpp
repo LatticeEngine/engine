@@ -15,8 +15,8 @@
 // ADR-0016, section 4: createDevice(backend, window), Backend::Auto, fallback to the default
 // backend (D3D12 on Windows), an error in the log when a backend cannot be used.
 //
-// Step 2: the D3D12 backend is built, Vulkan and OpenGL are not yet. On Windows, Auto and D3D12
-// give a D3D12 device; Vulkan and OpenGL fail and fall back to D3D12.
+// On Windows, Auto and D3D12 give a D3D12 device. Vulkan gives a Vulkan one if the engine was built with
+// the Vulkan SDK (ADR-0027). OpenGL has no backend yet: it fails and falls back to D3D12.
 //
 // These tests need a GPU that runs Direct3D 12. On a machine without one (CI), the tests that
 // expect a device are skipped.
@@ -173,14 +173,32 @@ TEST_F(RHICreateDevice, ADeviceCanBeCreatedAgainAfterTheFirstIsDestroyed)
 	EXPECT_EQ(second->backend(), Backend::D3D12);
 }
 
+// ---- Vulkan, only when asked for ----------------------------------------------------------------
+
+#ifdef LATTICE_HAS_VULKAN_RHI
+TEST_F(RHICreateDevice, VulkanGivesAVulkanDevice)
+{
+	const std::unique_ptr<Device> device = createDevice(Backend::Vulkan, *window);
+	if (device == nullptr || device->backend() != Backend::Vulkan) {
+		// The user asked for something else: the log says why.
+		EXPECT_TRUE(anyRendererErrorMentions("The Vulkan backend failed"));
+		GTEST_SKIP() << "no GPU running Vulkan on this machine";
+	}
+	EXPECT_TRUE(rendererErrors().empty()) << rendererErrors().front();
+	EXPECT_TRUE(anyRendererMessageMentions(device->adapterName()));
+}
+#endif
+
 // ---- Backends not built yet fall back to D3D12 --------------------------------------------------
 
-TEST_F(RHICreateDevice, VulkanFallsBackToD3D12OnWindows)
+#ifndef LATTICE_HAS_VULKAN_RHI
+TEST_F(RHICreateDevice, VulkanFallsBackToD3D12WithoutItsSDK)
 {
 	const std::unique_ptr<Device> device = createDevice(Backend::Vulkan, *window);
 	LATTICE_REQUIRE_DEVICE(device);
 	EXPECT_EQ(device->backend(), Backend::D3D12);
 }
+#endif
 
 TEST_F(RHICreateDevice, OpenGLFallsBackToD3D12OnWindows)
 {
@@ -192,8 +210,8 @@ TEST_F(RHICreateDevice, OpenGLFallsBackToD3D12OnWindows)
 TEST_F(RHICreateDevice, TheFailedBackendIsLoggedAsAnError)
 {
 	// Even when the fallback works, the user asked for something else: that is an error.
-	(void)createDevice(Backend::Vulkan, *window);
-	EXPECT_TRUE(anyRendererErrorMentions("Vulkan"));
+	(void)createDevice(Backend::OpenGL, *window);
+	EXPECT_TRUE(anyRendererErrorMentions("OpenGL"));
 }
 
 TEST_F(RHICreateDevice, TheDefaultBackendIsNotTriedTwice)

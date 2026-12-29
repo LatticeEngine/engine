@@ -37,3 +37,8 @@ if(WIN32)
     target_link_libraries(lattice_rhi PRIVATE Lattice::D3D12RHI)
     target_compile_definitions(lattice_rhi PRIVATE LATTICE_RHI_D3D12)
 endif()
+# The same condition as in Runtime/CMakeLists.txt: without the Vulkan SDK, there is no VulkanRHI module.
+if(WIN32 AND LATTICE_VULKAN_INCLUDE_DIR)
+    target_link_libraries(lattice_rhi PRIVATE Lattice::VulkanRHI)
+    target_compile_definitions(lattice_rhi PRIVATE LATTICE_RHI_VULKAN)
+endif()

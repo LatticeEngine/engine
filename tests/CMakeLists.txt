@@ -182,6 +182,25 @@ if(LATTICE_DXC_SPIRV)
     target_compile_definitions(lattice_tests PRIVATE LATTICE_HAS_VULKAN_SHADERS)
 endif()
 
+# The Vulkan backend, only built with the Vulkan SDK (ADR-0027).
+if(TARGET Lattice::VulkanRHI)
+    target_sources(lattice_tests PRIVATE
+        VulkanRHI/CommandListTests.cpp
+        VulkanRHI/DeviceTests.cpp
+        VulkanRHI/FunctionsTests.cpp
+        VulkanRHI/InstanceTests.cpp
+        VulkanRHI/LogicalDeviceTests.cpp
+        VulkanRHI/PhysicalDeviceTests.cpp
+        VulkanRHI/QueueTests.cpp
+        VulkanRHI/SurfaceTests.cpp
+        VulkanRHI/SwapChainTests.cpp
+        VulkanRHI/WindowSwapChainTests.cpp
+    )
+    target_link_libraries(lattice_tests PRIVATE Lattice::VulkanRHI)
+    # CreateDeviceTests.cpp then expects a Vulkan device.
+    target_compile_definitions(lattice_tests PRIVATE LATTICE_HAS_VULKAN_RHI)
+endif()
+
 # The surfaces of the material tests, and the ones of the engine (ADR-0021).
 lattice_add_surfaces(lattice_tests FILES
     Surfaces/Holes.surface.hlsl

@@ -1,7 +1,7 @@
 # Builds the engine and runs its tests on every push and pull request.
-# Windows only for now: the only backend is Direct3D 12 (ADR-0016), Vulkan is on its way (ADR-0027). The runners have no GPU, but
+# Windows only for now, with Direct3D 12 (ADR-0016) and Vulkan, which is on its way (ADR-0027). The runners have no GPU, but
 # Windows gives them the Microsoft Basic Render Driver, which runs Direct3D 12 on the CPU: the
-# D3D12 tests really run, drawing included. The shaders are compiled twice: by the Windows SDK's dxc.exe
+# D3D12 tests really run, drawing included. Lavapipe does the same for Vulkan. The shaders are compiled twice: by the Windows SDK's dxc.exe
 # for D3D12 (ADR-0017), and by the one of the Vulkan SDK for Vulkan.
 name: CI
 
@@ -28,6 +28,10 @@ jobs:
       # https://vulkan.lunarg.com/sdk/sha/<version>/windows/vulkansdk-windows-X64-<version>.exe.json
       VULKAN_SDK_VERSION: 1.4.370.0
       VULKAN_SDK_SHA256: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
+      # Lavapipe, from the builds of Mesa for Windows. The SHA-256 is on the page of the release:
+      # https://github.com/pal1000/mesa-dist-win/releases
+      MESA_VERSION: 26.3.3
+      MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
     strategy:
       fail-fast: false # a Debug failure still shows whether Release passes
       matrix:
@@ -57,6 +61,31 @@ jobs:
           # For the next steps: CMake looks there.
           "VULKAN_SDK=$sdk" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
 
+      # Declared in the registry, as the driver of a graphics card: the runner is an administrator, and Vulkan then ignores
+      # the environment variable VK_DRIVER_FILES.
+      - name: Install lavapipe
+        run: |
+          $archive = "$env:RUNNER_TEMP\mesa.7z"
+          $folder = "$env:RUNNER_TEMP\mesa"
+          curl.exe --fail --silent --show-error --location --retry 3 --output $archive "https://github.com/pal1000/mesa-dist-win/releases/download/$env:MESA_VERSION/mesa3d-$env:MESA_VERSION-release-msvc.7z"
+          if ($LASTEXITCODE -ne 0) { throw "Could not download Mesa" }
+
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash
+          if ($hash -ne $env:MESA_SHA256) { throw "The SHA-256 of Mesa is $hash, expected $env:MESA_SHA256" }
+
+          7z x $archive "-o$folder" "x64\vulkan_lvp.dll" "x64\lvp_icd.x86_64.json" -y
+          if ($LASTEXITCODE -ne 0) { throw "Could not open the archive of Mesa" }
+          $driver = "$folder\x64\lvp_icd.x86_64.json"
+          if (-not (Test-Path $driver)) { throw "Lavapipe is not in the archive of Mesa" }
+
+          # 0: the driver is on.
+          $key = "HKLM:\SOFTWARE\Khronos\Vulkan\Drivers"
+          if (-not (Test-Path $key)) { New-Item $key -Force | Out-Null }
+          New-ItemProperty $key -Name $driver -Value 0 -PropertyType DWord -Force | Out-Null
+
+          # It finds the drivers. The installer of the Vulkan SDK puts it there.
+          if (-not (Test-Path "$env:SystemRoot\System32\vulkan-1.dll")) { throw "vulkan-1.dll is not installed" }
+
       # Visual Studio generator, as on the development machine. Warnings are errors here: a
       # warning that slips in is seen at once. So is a Vulkan SDK that CMake does not find: without
       # LATTICE_REQUIRE_VULKAN, it would only leave Vulkan out.
@@ -65,6 +94,14 @@ jobs:
 
       - name: Build
         run: cmake --build build --config ${{ matrix.config }} --parallel
+
+      # Without a driver, the Vulkan tests are skipped and the CI would stay green for nothing.
+      - name: Check that Vulkan starts
+        run: |
+          $output = & "build\tests\${{ matrix.config }}\lattice_tests.exe" --gtest_filter=RHICreateDevice.VulkanGivesAVulkanDevice
+          $code = $LASTEXITCODE
+          $output
+          if ($code -ne 0 -or -not ($output -match "PASSED.* 1 test") -or ($output -match "SKIPPED")) { throw "Vulkan does not start on this machine" }
 
       - name: Test
         run: ctest --test-dir build --build-config ${{ matrix.config }} --output-on-failure --timeout 300

@@ -86,13 +86,16 @@ endif()
 # the Vulkan SDK, because the first dxc of the PATH is often the other one.
 find_program(LATTICE_DXC_SPIRV NAMES dxc HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin" NO_DEFAULT_PATH
              DOC "Path to the dxc of the Vulkan SDK, which writes SPIR-V")
-if(LATTICE_DXC_SPIRV)
+# Its headers, for the VulkanRHI module. Nothing is linked: vulkan-1.dll comes with the driver.
+find_path(LATTICE_VULKAN_INCLUDE_DIR NAMES vulkan/vulkan.h HINTS "$ENV{VULKAN_SDK}/Include" "$ENV{VULKAN_SDK}/include"
+          NO_DEFAULT_PATH DOC "Folder of vulkan/vulkan.h, in the Vulkan SDK")
+if(LATTICE_DXC_SPIRV AND LATTICE_VULKAN_INCLUDE_DIR)
     message(STATUS "Lattice: SPIR-V compiler ${LATTICE_DXC_SPIRV}")
 elseif(LATTICE_REQUIRE_VULKAN)
-    message(FATAL_ERROR "Lattice: the dxc of the Vulkan SDK was not found. Install the SDK and open a new terminal, or "
-                        "set LATTICE_DXC_SPIRV to its path.")
+    message(FATAL_ERROR "Lattice: the dxc or the headers of the Vulkan SDK were not found. Install the SDK and open a "
+                        "new terminal, or set LATTICE_DXC_SPIRV and LATTICE_VULKAN_INCLUDE_DIR.")
 else()
-    message(STATUS "Lattice: Vulkan SDK not found, no shaders for Vulkan")
+    message(STATUS "Lattice: Vulkan SDK not found, Vulkan is left out")
 endif()
 
 # The folder of <target>'s executable, as the build lays it out: <binary dir>/<Config>/ with Visual
