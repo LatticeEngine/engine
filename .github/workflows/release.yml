@@ -1,0 +1,59 @@
+# Makes a release from a tag vX.Y.Z (ADR-0028): the whole CI, then a draft with the package that the CI has tested.
+# A person reads the draft on GitHub, and publishes it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  # First, because it takes a few seconds and the CI many minutes.
+  check:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the engine
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # all the commits, to know whether this one is in main
+
+      - name: The tag is the version of CMakeLists.txt
+        run: |
+          version=$(sed -nE 's/^ *VERSION ([0-9]+\.[0-9]+\.[0-9]+) *\r?$/\1/p' CMakeLists.txt | head -n 1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, and the version of CMakeLists.txt is $version"
+            exit 1
+          fi
+
+      - name: The commit is in main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME is not in main: merge it first"
+            exit 1
+          fi
+
+  ci:
+    name: CI
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Draft the release
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to create the release: the only job that can
+    steps:
+      - name: Take the package of the CI
+        uses: actions/download-artifact@v4
+        with:
+          name: package
+
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" Lattice-*.zip --draft --verify-tag --generate-notes --title "Lattice $GITHUB_REF_NAME"

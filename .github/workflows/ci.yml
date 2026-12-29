@@ -10,6 +10,7 @@ on:
     branches: [dev, main]
   pull_request:
   workflow_dispatch: # allows running it by hand from the Actions tab
+  workflow_call: # release.yml runs it on a tag, then publishes the package (ADR-0028)
 
 permissions:
   contents: read
@@ -105,3 +106,20 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --build-config ${{ matrix.config }} --output-on-failure --timeout 300
+
+      # The sandbox as people download it (ADR-0028), started from its zip on both APIs.
+      - name: Make the package
+        if: matrix.config == 'Release'
+        run: cpack --config build/CPackConfig.cmake -C Release -B build/package
+
+      - name: Check that the package starts
+        if: matrix.config == 'Release'
+        run: ./tests/Package/CheckPackage.ps1 -Package (Get-Item build/package/Lattice-*.zip).FullName
+
+      - name: Keep the package
+        if: matrix.config == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: package
+          path: build/package/Lattice-*.zip
+          if-no-files-found: error

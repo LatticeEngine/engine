@@ -46,6 +46,12 @@ if(LATTICE_BUILD_TESTS)
     add_subdirectory(tests)
 endif()
 
+# The package of the sandbox (ADR-0028), once it is built in Release:
+#   cpack --config build/CPackConfig.cmake -C Release -B build/package
+set(CPACK_GENERATOR ZIP)
+set(CPACK_PACKAGE_FILE_NAME "Lattice-${PROJECT_VERSION}-windows-x64")
+include(CPack)
+
 if(LATTICE_BUILD_DOCUMENTATION)
     # "dot" is the Graphviz program that draws the diagrams.
     find_package(Doxygen REQUIRED COMPONENTS dot)

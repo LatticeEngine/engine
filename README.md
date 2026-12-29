@@ -46,6 +46,18 @@ The sandbox uses Direct3D 12 by default. Start it with `-vulkan` to use Vulkan:
 build/src/Sandbox/Debug/lattice_app.exe -vulkan
 ```
 
+## Releasing
+
+A tag makes a release (ADR-0028). Change the version in `CMakeLists.txt`, merge into `main`, then:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The CI builds and tests the tag, then leaves a **draft** with the zip of the sandbox in the
+[releases](https://github.com/LatticeEngine/engine/releases): read it, then publish it.
+
 ## Credits
 
 Lattice is built with the work of these people. Thank you!
