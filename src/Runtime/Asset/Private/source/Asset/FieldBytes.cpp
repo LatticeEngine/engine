@@ -156,4 +156,21 @@ namespace lattice::asset {
 			return std::nullopt;
 		return value;
 	}
+
+	void writeField(io::ByteWriter& out, const FieldData& field)
+	{
+		out.writeName(field.name);
+		writeValue(out, field.value);
+	}
+
+	std::optional<FieldData> readField(io::ByteReader& in)
+	{
+		std::string name = in.readName();
+		std::optional<scene::FieldValue> value = readValue(in);
+
+		if (!value)
+			return std::nullopt;
+
+		return FieldData({ name, *value });
+	}
 }

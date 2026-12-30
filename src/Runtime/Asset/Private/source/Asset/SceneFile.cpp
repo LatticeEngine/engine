@@ -10,12 +10,6 @@
 
 namespace lattice::asset {
 	namespace {
-		void writeField(io::ByteWriter& out, const FieldData& field)
-		{
-			out.writeName(field.name);
-			writeValue(out, field.value);
-		}
-
 		void writeComponent(io::ByteWriter& out, const ComponentData& component)
 		{
 			out.writeName(component.type);
@@ -34,17 +28,6 @@ namespace lattice::asset {
 
 			for (const auto& component : node.components)
 				writeComponent(out, component);
-		}
-
-		std::optional<FieldData> readField(io::ByteReader& in)
-		{
-			std::string name = in.readName();
-			std::optional<scene::FieldValue> value = readValue(in);
-
-			if (!value)
-				return std::nullopt;
-			
-			return FieldData({ name, *value });
 		}
 
 		// false if the file is cut.

@@ -13,9 +13,9 @@
 #include <vector>
 
 #include "Asset/AssetManager.h"
+#include "Asset/ImageTexture.h"
 #include "Asset/Motif.h"
 #include "Engine/Application.h"
-#include "Engine/ImageTexture.h"
 #include "Image/Image.h"
 #include "LiveComponent.h"
 #include "Logging/Logger.h"
@@ -495,7 +495,7 @@ namespace
 			if (!image)
 				return {};
 			lattice::image::generateMips(*image);
-			const lattice::rhi::TextureHandle texture = lattice::engine::createTexture(device(), *image, file);
+			const lattice::rhi::TextureHandle texture = lattice::asset::createTexture(device(), *image, file);
 			_textures.push_back(texture);
 			return texture;
 		}

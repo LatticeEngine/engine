@@ -16,6 +16,8 @@ add_executable(lattice_tests
     Asset/FieldBytesTests.cpp
     Asset/MotifFileTests.cpp
     Asset/SceneConversionTests.cpp
+    Asset/ImageTextureTests.cpp
+    Asset/MaterialFileTests.cpp
     Asset/SceneFileTests.cpp
     AssetTool/FbxReaderTests.cpp
     AssetTool/GltfReaderTests.cpp
@@ -43,7 +45,6 @@ add_executable(lattice_tests
     Engine/ApplicationDepthTests.cpp
     Engine/ApplicationSceneTests.cpp
     Engine/ApplicationTests.cpp
-    Engine/ImageTextureTests.cpp
     Geometry/AABBTests.cpp
     Geometry/CapsuleTests.cpp
     Geometry/ClosestPointTests.cpp

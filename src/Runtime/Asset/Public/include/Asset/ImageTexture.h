@@ -10,7 +10,7 @@
 #include "RHI/Device.h"
 #include "RHI/Handle.h"
 
-namespace lattice::engine {
+namespace lattice::asset {
 	/// Creates a texture with every level image has: call image::generateMips first to get mipmaps.
 	/// The pixels are copied, image can go right after the call. An Srgb image gives a texture that
 	/// shaders read as linear colours, a Linear one is read as it is.

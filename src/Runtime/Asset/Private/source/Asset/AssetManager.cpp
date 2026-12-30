@@ -1,17 +1,23 @@
 #include "Asset/AssetManager.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <format>
 #include <fstream>
 #include <optional>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
+#include "Asset/ImageTexture.h"
+#include "Asset/MaterialFile.h"
 #include "Asset/MotifFile.h"
+#include "Image/Image.h"
 #include "Logging/Logger.h"
 #include "RHI/Device.h"
 #include "RHI/Texture.h"
@@ -55,6 +61,35 @@ namespace lattice::asset {
 				result = std::format("{}.{}", name, i);
 			return result;
 		}
+
+		/// Whether no number of value is infinite or not a number. False if a material cannot have such a value.
+		bool isUsable(const scene::FieldValue& value)
+		{
+			if (const float* number = std::get_if<float>(&value))
+				return std::isfinite(*number);
+			if (const math::Vec2* vector = std::get_if<math::Vec2>(&value))
+				return std::isfinite(vector->x) && std::isfinite(vector->y);
+			if (const math::Vec3* vector = std::get_if<math::Vec3>(&value))
+				return std::isfinite(vector->x) && std::isfinite(vector->y) && std::isfinite(vector->z);
+			if (const math::Vec4* vector = std::get_if<math::Vec4>(&value))
+				return std::isfinite(vector->x) && std::isfinite(vector->y) && std::isfinite(vector->z) && std::isfinite(vector->w);
+			return false;
+		}
+
+		/// Gives one value of a file to material. If it cannot, it stays as it was, and the log says why.
+		void setValue(renderer::Material& material, const FieldData& field)
+		{
+			if (!isUsable(field.value))
+			{
+				LATTICE_LOG_ERROR(Asset, "Material {}: the value {} is not a finite float, Vec2, Vec3 or Vec4", material.name(), field.name);
+				return;
+			}
+			std::visit([&](const auto& value) {
+				using Type = std::decay_t<decltype(value)>;
+				if constexpr (std::is_same_v<Type, float> || std::is_same_v<Type, math::Vec2> || std::is_same_v<Type, math::Vec3> || std::is_same_v<Type, math::Vec4>)
+					material.set(field.name, value);	// it says if the surface has no such value
+			}, field.value);
+		}
 	}
 
 	AssetManager::AssetManager(rhi::Device& device, renderer::Renderer& renderer, std::filesystem::path folder)
@@ -68,6 +103,11 @@ namespace lattice::asset {
 	{
 		for (const auto& [path, motif] : _motifs)
 			destroy(*motif);
+		// Before the images they read.
+		for (const auto& [path, loaded] : _materials)
+			_renderer.destroy(loaded->material);
+		for (const auto& [path, texture] : _images)
+			_device.destroy(*texture);
 	}
 
 	MotifRef AssetManager::loadMotif(const std::filesystem::path& path)
@@ -120,10 +160,18 @@ namespace lattice::asset {
 		if (name.empty())
 			return missing;
 
+		if (name.ends_with(".lmaterial"))	// a file of its own
+		{
+			const renderer::MaterialAsset loaded = loadMaterial(toPath(name));
+			if (loaded.material.isNull())
+				return missing;		// loadMaterial says why in the log
+			return loaded;
+		}
+
 		const std::size_t colon = name.find(':');
 		if (colon == std::string_view::npos)	// there is no colon
 		{
-			LATTICE_LOG_ERROR(Asset, "\"{}\" is not the name of a material: it must be as Car.lmotif:Paint", name);
+			LATTICE_LOG_ERROR(Asset, "\"{}\" is not the name of a material: it must be as Car.lmotif:Paint or Wood.lmaterial", name);
 			return missing;
 		}
 		const std::string_view file = name.substr(0, colon);	// before the colon
@@ -142,12 +190,99 @@ namespace lattice::asset {
 		return found;
 	}
 
+	renderer::MaterialAsset AssetManager::loadMaterial(const std::filesystem::path& path)
+	{
+		// "Woods/../Wood.lmaterial" is "Wood.lmaterial".
+		const std::filesystem::path normal = path.lexically_normal();
+		const std::string key = toText(normal);
+
+		auto found = _materials.find(key);
+		if (found == _materials.end())
+		{
+			std::shared_ptr<const LoadedMaterial> loaded = readMaterial(normal);
+			if (loaded == nullptr)
+				return {};
+			found = _materials.emplace(key, std::move(loaded)).first;	// for the next ones
+		}
+		return { key, found->second->material, found->second };
+	}
+
+	std::shared_ptr<const AssetManager::LoadedMaterial> AssetManager::readMaterial(const std::filesystem::path& path)
+	{
+		const std::optional<MaterialData> data = loadMaterialFile(_folder / path);
+		if (!data)
+			return nullptr;		// logged
+
+		const std::string name = toText(path);
+		const renderer::MaterialDesc desc{ .surface = data->surface, .name = name, .twoSided = data->twoSided, .masked = data->masked };
+
+		auto loaded = std::make_shared<LoadedMaterial>();
+		if (data->surface == "Standard")
+			loaded->material = _renderer.createStandardMaterial(desc);	// with its usual values
+		else
+			loaded->material = _renderer.createMaterial(desc);
+
+		renderer::Material* material = _renderer.material(loaded->material);
+		if (material == nullptr)
+			return nullptr;		// the Renderer says why in the log
+
+		material->setAlphaCutoff(data->alphaCutoff);
+		for (const FieldData& value : data->values)
+			setValue(*material, value);
+
+		for (const MaterialImage& image : data->images)
+		{
+			ImageRef texture = loadImage(toPath(image.path), image.isColor);
+			if (texture == nullptr)
+				continue;		// drawn without it
+			material->setTexture(image.name, *texture);
+			loaded->images.push_back(std::move(texture));	// keeps it loaded
+		}
+		return loaded;
+	}
+
+	AssetManager::ImageRef AssetManager::loadImage(const std::filesystem::path& path, bool isColor)
+	{
+		// The same file gives two textures if it is read in both ways.
+		const std::filesystem::path normal = path.lexically_normal();
+		const std::string key = toText(normal) + (isColor ? " (colour)" : " (data)");
+		if (const auto found = _images.find(key); found != _images.end())
+			return found->second;
+
+		const image::ColorSpace colorSpace = isColor ? image::ColorSpace::Srgb : image::ColorSpace::Linear;
+		std::optional<image::Image> image = image::loadImage(_folder / normal, colorSpace);
+		if (!image)
+			return nullptr;		// logged
+
+		image::generateMips(*image);
+		const rhi::TextureHandle texture = createTexture(_device, *image, key);
+		if (texture.isNull())
+			return nullptr;		// logged
+
+		const ImageRef loaded = std::make_shared<const rhi::TextureHandle>(texture);
+		_images.emplace(key, loaded);	// for the next ones
+		return loaded;
+	}
+
 	void AssetManager::collectUnused()
 	{
 		std::erase_if(_motifs, [this](const auto& entry) {
 			if (entry.second.use_count() > 1)
 				return false;
 			destroy(*entry.second);
+			return true;
+		});
+		// Before the images: a material that goes away releases its own.
+		std::erase_if(_materials, [this](const auto& entry) {
+			if (entry.second.use_count() > 1)
+				return false;
+			_renderer.destroy(entry.second->material);
+			return true;
+		});
+		std::erase_if(_images, [this](const auto& entry) {
+			if (entry.second.use_count() > 1)
+				return false;
+			_device.destroy(*entry.second);
 			return true;
 		});
 	}

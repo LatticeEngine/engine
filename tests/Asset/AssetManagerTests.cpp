@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,6 +18,7 @@
 #include <vector>
 
 #include "Asset/AssetManager.h"
+#include "Asset/MaterialFile.h"
 #include "Asset/Motif.h"
 #include "Asset/MotifFile.h"
 #include "Asset/SceneConversion.h"
@@ -40,6 +42,7 @@
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
 #include "Support/DeviceTest.h"
+#include "../Image/ImageFiles.h"
 
 // ADR-0026, sections 1 and 8: motifs loaded from files, and copied into a scene.
 
@@ -112,6 +115,18 @@ namespace {
 			const std::vector<std::byte> bytes = lattice::asset::encodeMotifFile(motif);
 			std::ofstream file(folder / name, std::ios::binary);
 			file.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+		}
+
+		void writeMaterial(const char* name, const lattice::asset::MaterialData& material) const
+		{
+			ASSERT_TRUE(lattice::asset::saveMaterialFile(folder / name, material));
+		}
+
+		// An image of one pixel: red 255, green 128, blue 0.
+		void writeImage(const char* name) const
+		{
+			std::ofstream file(folder / name, std::ios::binary);
+			file.write(reinterpret_cast<const char*>(lattice::tests::kPng16.data()), static_cast<std::streamsize>(lattice::tests::kPng16.size()));
 		}
 
 		// One error, that says what; then it is forgotten.
@@ -579,6 +594,167 @@ TEST_P(GpuAssetManager, ASavedInstanceComesBack)
 	EXPECT_NE(body[0]->mesh(), body[1]->mesh());
 	ASSERT_NE(wheelOf(*car, "Right").getComponent<MeshComponent>(), nullptr);
 	EXPECT_NE(renderer->mesh(wheelOf(*car, "Right").getComponent<MeshComponent>()->mesh()), nullptr);
+}
+
+// --- .lmaterial files (ADR-0029, section 4) ---
+
+TEST_P(GpuAssetManager, AMaterialFileIsTheOneMadeByHand)
+{
+	lattice::asset::MaterialData data;
+	data.twoSided = true;
+	data.masked = true;
+	data.alphaCutoff = 0.25f;
+	data.values = { { "baseColor", Vec4(0.5f, 0.25f, 0.125f, 1.0f) }, { "metallic", 1.0f }, { "emissive", Vec3(1.0f, 2.0f, 3.0f) } };
+	writeMaterial("Leaf.lmaterial", data);
+	const lattice::renderer::MaterialAsset found = assets->findMaterial("Leaf.lmaterial");
+	EXPECT_EQ(found.name, "Leaf.lmaterial");
+	EXPECT_NE(found.owner, nullptr);
+	const lattice::renderer::Material* material = renderer->material(found.material);
+	ASSERT_NE(material, nullptr);
+	EXPECT_EQ(material->surfaceName(), "Standard");
+	EXPECT_TRUE(material->isTwoSided());
+	EXPECT_TRUE(material->isMasked());
+	EXPECT_EQ(material->alphaCutoff(), 0.25f);
+
+	const MaterialHandle handle = renderer->createStandardMaterial({ .name = "By hand", .twoSided = true, .masked = true });
+	lattice::renderer::Material& byHand = *renderer->material(handle);
+	byHand.set("baseColor", Vec4(0.5f, 0.25f, 0.125f, 1.0f));
+	byHand.set("metallic", 1.0f);
+	byHand.set("emissive", Vec3(1.0f, 2.0f, 3.0f));
+	EXPECT_TRUE(std::ranges::equal(material->values(), byHand.values()));	// the roughness too, which the file does not give
+}
+
+TEST_P(GpuAssetManager, TheSameFileGivesTheSameMaterial)
+{
+	writeMaterial("Wood.lmaterial", {});
+	const lattice::renderer::MaterialAsset first = assets->findMaterial("Wood.lmaterial");
+	const lattice::renderer::MaterialAsset second = assets->findMaterial("Woods/../Wood.lmaterial");
+	EXPECT_FALSE(first.material.isNull());
+	EXPECT_EQ(first.material, second.material);
+	EXPECT_EQ(assets->materialCount(), 1u);
+}
+
+TEST_P(GpuAssetManager, AMaterialFileStaysAsLongAsItIsUsed)
+{
+	writeMaterial("Wood.lmaterial", {});
+	Node& node = scene->createNode("crate");
+	node.addComponent<MeshComponent>().setMaterialName("Wood.lmaterial");
+	const MaterialHandle wood = node.getComponent<MeshComponent>()->material();
+	endFrame();
+	EXPECT_EQ(assets->materialCount(), 1u);
+	EXPECT_NE(renderer->material(wood), nullptr);
+	scene->destroy(node);
+	endFrame();
+	EXPECT_EQ(assets->materialCount(), 0u);
+	EXPECT_EQ(renderer->material(wood), nullptr);
+}
+
+TEST_P(GpuAssetManager, AnImageIsLoadedOnce)
+{
+	writeImage("Dots.png");
+	lattice::asset::MaterialData data;
+	data.images = { { "baseColorMap", "Dots.png", true } };
+	writeMaterial("First.lmaterial", data);
+	writeMaterial("Second.lmaterial", data);
+	lattice::renderer::MaterialAsset first = assets->findMaterial("First.lmaterial");
+	lattice::renderer::MaterialAsset second = assets->findMaterial("Second.lmaterial");
+	EXPECT_EQ(assets->materialCount(), 2u);
+	EXPECT_EQ(assets->imageCount(), 1u);
+
+	// The same file, as numbers: another texture.
+	data.images = { { "normalMap", "Dots.png", false } };
+	writeMaterial("Third.lmaterial", data);
+	lattice::renderer::MaterialAsset third = assets->findMaterial("Third.lmaterial");
+	EXPECT_EQ(assets->imageCount(), 2u);
+
+	third = {};
+	first = {};
+	endFrame();
+	EXPECT_EQ(assets->materialCount(), 1u);
+	EXPECT_EQ(assets->imageCount(), 1u);	// the second one uses it
+	second = {};
+	endFrame();	// the material and its image, in the same frame
+	EXPECT_EQ(assets->materialCount(), 0u);
+	EXPECT_EQ(assets->imageCount(), 0u);
+}
+
+TEST_P(GpuAssetManager, AMaterialFileIsDrawnWithItsImage)
+{
+	Node& camera = scene->createNode("camera");
+	camera.addComponent<Transform>(Vec3(0.0f, 0.0f, -2.0f));
+	camera.addComponent<lattice::renderer::Camera>().setAntiAliasing(lattice::renderer::AntiAliasing::None);
+	camera.getComponent<lattice::renderer::Camera>()->setExposure(-std::log2(1.2f));	// light is multiplied by 1
+	writeImage("Dots.png");
+	lattice::asset::MaterialData data;
+	data.values = { { "baseColor", Vec4(0.0f, 0.0f, 0.0f, 1.0f) }, { "emissive", Vec3(1.0f, 2.0f, 3.0f) } };
+	data.images = { { "emissiveMap", "Dots.png", true } };
+	writeMaterial("Lamp.lmaterial", data);
+	write("Cube.lmotif", cube({ .name = "Paint" }, {}));
+	MeshComponent& object = scene->createNode("cube").addComponent<MeshComponent>();
+	object.setMeshName("Cube.lmotif:Cube");
+	object.setMaterialName("Lamp.lmaterial");
+	const Vec3 drawn = drawMiddle();
+	EXPECT_NEAR(drawn.x, 1.0f, 0.05f);
+	EXPECT_NEAR(drawn.y, 2.0f * 0.2158f, 0.05f);	// 128, which is a colour
+	EXPECT_NEAR(drawn.z, 0.0f, 0.05f);
+}
+
+TEST_P(GpuAssetManager, AMaterialWithoutItsImageIsStillAMaterial)
+{
+	lattice::asset::MaterialData data;
+	data.images = { { "baseColorMap", "Gone.png", true } };
+	writeMaterial("Wood.lmaterial", data);
+	const lattice::renderer::MaterialAsset found = assets->findMaterial("Wood.lmaterial");
+	EXPECT_NE(renderer->material(found.material), nullptr);
+	EXPECT_EQ(assets->imageCount(), 0u);
+	expectError("Gone.png");
+}
+
+TEST_P(GpuAssetManager, AWrongValueIsLeftOut)
+{
+	const std::vector<std::pair<lattice::asset::FieldData, const char*>> cases = {
+		{ { "shine", 1.0f }, "shine" },	// the surface has none
+		{ { "roughness", true }, "roughness" },
+		{ { "roughness", std::string("rough") }, "roughness" },
+		{ { "roughness", std::numeric_limits<float>::infinity() }, "roughness" },
+		{ { "emissive", Vec3(1.0f, std::numeric_limits<float>::quiet_NaN(), 1.0f) }, "emissive" },
+	};
+	const MaterialHandle plain = renderer->createStandardMaterial("Plain");
+	int i = 0;
+	for (const auto& [value, what] : cases) {
+		const std::string name = "Wrong" + std::to_string(i++) + ".lmaterial";
+		SCOPED_TRACE(name);
+		lattice::asset::MaterialData data;
+		data.values = { value };
+		writeMaterial(name.c_str(), data);
+		const lattice::renderer::MaterialAsset found = assets->findMaterial(name);
+		const lattice::renderer::Material* material = renderer->material(found.material);
+		ASSERT_NE(material, nullptr);
+		EXPECT_TRUE(std::ranges::equal(material->values(), renderer->material(plain)->values()));
+		expectError(what);
+	}
+}
+
+TEST_P(GpuAssetManager, AMaterialFileThatCannotBeUsedKeepsItsName)
+{
+	lattice::renderer::MaterialAsset found = assets->findMaterial("Gone.lmaterial");
+	EXPECT_EQ(found.name, "Gone.lmaterial");
+	EXPECT_TRUE(found.material.isNull());
+	EXPECT_EQ(found.owner, nullptr);
+	expectError("Gone.lmaterial");
+	writeMaterial("Gone.lmaterial", {});
+	EXPECT_FALSE(assets->findMaterial("Gone.lmaterial").material.isNull());	// it is back
+
+	lattice::asset::MaterialData data;
+	data.surface = "NoSuchSurface";
+	writeMaterial("Odd.lmaterial", data);
+	found = assets->findMaterial("Odd.lmaterial");
+	EXPECT_EQ(found.name, "Odd.lmaterial");
+	EXPECT_TRUE(found.material.isNull());
+	EXPECT_EQ(assets->materialCount(), 1u);	// Gone.lmaterial
+	Logger::getInstance().flush();
+	EXPECT_FALSE(errors.empty());	// the Renderer says why
+	errors.clear();
 }
 
 // --- loadMotif ---

@@ -1,11 +1,11 @@
-#include "Engine/ImageTexture.h"
+#include "Asset/ImageTexture.h"
 
 #include <vector>
 
 #include "RHI/Format.h"
 #include "RHI/Texture.h"
 
-namespace lattice::engine {
+namespace lattice::asset {
 	rhi::TextureHandle createTexture(rhi::Device& device, const image::Image& image, std::string_view name)
 	{
 		// Views of the pixels of image: the device copies them.

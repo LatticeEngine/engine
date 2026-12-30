@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file
-/// One value of a component, in bytes: the smallest piece of a .lscene file (ADR-0029, section 5).
+/// One value, in bytes: the smallest piece of the .lscene and .lmaterial files (ADR-0029, section 5).
 ///
 /// Layout, little-endian:
 ///
@@ -15,6 +15,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 #include "IO/ByteReader.h"
 #include "IO/ByteWriter.h"
@@ -34,6 +35,14 @@ namespace lattice::asset {
 		Text = 9	///< its characters, without a final zero
 	};
 
+	/// A value and its name: "intensity", 800.
+	struct FieldData {
+		std::string name;
+		scene::FieldValue value;
+
+		bool operator==(const FieldData&) const = default;
+	};
+
 	/// Adds the type, the size and the value to out.
 	void writeValue(io::ByteWriter& out, const scene::FieldValue& value);
 
@@ -43,4 +52,9 @@ namespace lattice::asset {
 	/// @return Nothing if the value cannot be used: an unknown type, a size that is not the one of the type, or a bool other than 0
 	/// and 1. in is then after the value, and the next one can be read. Nothing either if the file is cut: in.isPastEnd() is true.
 	[[nodiscard]] std::optional<scene::FieldValue> readValue(io::ByteReader& in);
+
+	/// Adds the name, then the value as writeValue.
+	void writeField(io::ByteWriter& out, const FieldData& field);
+	/// Reads what writeField wrote. Returns nothing in the same cases as readValue: check in.isPastEnd() to know which one.
+	[[nodiscard]] std::optional<FieldData> readField(io::ByteReader& in);
 }

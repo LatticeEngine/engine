@@ -10,7 +10,7 @@
 /// | Header     | magic "LTSC", version (u32), node count (u32)                                              | 12    |
 /// | Nodes      | per node: id (u64), parent (u64), name, active (u8: 0 or 1), component count (u32), then its components | 21 each, plus the name and the components |
 /// | Components | per component: name of its type, field count (u32), then its fields                        | 4 each, plus the name and the fields |
-/// | Fields     | per field: name, then the value as in FieldBytes.h                                         | 5 each, plus the name and the value |
+/// | Fields     | per field: name, then the value: see writeField                                            | 5 each, plus the name and the value |
 ///
 /// A name is its length in bytes (u16, not counted above), then its characters, without a final zero.
 
@@ -24,7 +24,7 @@
 #include <string_view>
 #include <vector>
 
-#include "Scene/Fields.h"
+#include "Asset/FieldBytes.h"
 
 namespace lattice::asset {
 	/// The first four bytes of every .lscene file.
@@ -35,14 +35,6 @@ namespace lattice::asset {
 
 	/// The id of no node: the parent of a node at the top of the scene.
 	inline constexpr std::uint64_t kNoNodeId = 0;
-
-	/// One value of a component: "intensity", 800.
-	struct FieldData {
-		std::string name;
-		scene::FieldValue value;
-
-		bool operator==(const FieldData&) const = default;
-	};
 
 	/// One component. Its type may be unknown to the program: only its name is there.
 	struct ComponentData {

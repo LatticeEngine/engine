@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 #include "Asset/Motif.h"
 #include "RHI/Handle.h"
@@ -32,7 +33,7 @@ namespace lattice::asset {
 		/// Loads from folder, and puts the textures in device, the meshes and the materials in renderer. Both
 		/// must outlive it.
 		AssetManager(rhi::Device& device, renderer::Renderer& renderer, std::filesystem::path folder);
-		/// Destroys what the motifs have on the GPU, used or not: the scenes that show them must go first.
+		/// Destroys what the motifs and the materials have on the GPU, used or not: the scenes that show them must go first.
 		~AssetManager();
 
 		AssetManager(const AssetManager&) = delete;
@@ -50,17 +51,25 @@ namespace lattice::asset {
 
 		/// The mesh of a motif: the path of its file, a colon, then its name in it, as "Cars/Car.lmotif:Wheel". See Motif::mesh.
 		[[nodiscard]] renderer::MeshAsset findMesh(std::string_view name) override;
-		/// The material of a motif, designated in the same way.
+		/// The material of a motif, designated in the same way, or the one of a .lmaterial file: its path, as "Woods/Oak.lmaterial".
+		/// Asking twice for the same file gives the same material, read once.
+		///
+		/// An image or a value that cannot be used is left out, and the log says why: the material is drawn without it.
 		[[nodiscard]] renderer::MaterialAsset findMaterial(std::string_view name) override;
 
-		/// Destroys the motifs that have neither a MotifRef nor an instance left. Application calls it at the end
-		/// of each frame: a motif asked for again before that is not read twice.
+		/// Destroys the motifs that have neither a MotifRef nor an instance left, the materials of .lmaterial files that nothing uses,
+		/// then the images that no material uses. Application calls it at the end of each frame: what is asked for again before that is
+		/// not read twice.
 		void collectUnused();
 
 		/// How many motifs are loaded.
 		[[nodiscard]] std::size_t motifCount() const noexcept { return _motifs.size(); }
 		/// How many textures they have. An image that several motifs use counts once.
 		[[nodiscard]] std::size_t textureCount() const noexcept { return _textures.size(); }
+		/// How many .lmaterial files are loaded.
+		[[nodiscard]] std::size_t materialCount() const noexcept { return _materials.size(); }
+		/// How many images these files have. One that several of them use counts once.
+		[[nodiscard]] std::size_t imageCount() const noexcept { return _images.size(); }
 
 	private:
 		/// A texture, and how many times the motifs use it.
@@ -68,6 +77,23 @@ namespace lattice::asset {
 			rhi::TextureHandle handle;
 			std::uint32_t uses{ 0 };
 		};
+
+		/// The texture of an image file. It stays as long as a LoadedMaterial has one of these.
+		using ImageRef = std::shared_ptr<const rhi::TextureHandle>;
+
+		/// The material of a .lmaterial file.
+		struct LoadedMaterial {
+			renderer::MaterialHandle material;
+			std::vector<ImageRef> images;	///< the ones it reads
+		};
+
+		/// The material of a .lmaterial file, from _materials or else from the disk. Its handle is null if it fails, after logging why.
+		renderer::MaterialAsset loadMaterial(const std::filesystem::path& path);
+		/// Reads the file, and makes its material. Null if it fails, after logging why.
+		std::shared_ptr<const LoadedMaterial> readMaterial(const std::filesystem::path& path);
+		/// The texture of an image, with its mipmaps, from _images or else from the disk. Null if it fails, after logging why.
+		/// @param isColor MaterialImage::isColor. The same file read in both ways gives two textures.
+		ImageRef loadImage(const std::filesystem::path& path, bool isColor);
 
 		/// Reads the file and sends what it holds to the GPU. Null if it fails, after logging why.
 		std::shared_ptr<const Motif> readMotif(const std::filesystem::path& path);
@@ -85,5 +111,9 @@ namespace lattice::asset {
 		std::unordered_map<std::uint64_t, SharedTexture> _textures;
 		/// By path. A motif is unused when this reference is the only one.
 		std::unordered_map<std::string, std::shared_ptr<const Motif>> _motifs;
+		/// By path. The same.
+		std::unordered_map<std::string, std::shared_ptr<const LoadedMaterial>> _materials;
+		/// By path, with " (colour)" or " (data)" after it. The same.
+		std::unordered_map<std::string, ImageRef> _images;
 	};
 }

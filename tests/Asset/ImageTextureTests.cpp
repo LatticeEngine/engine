@@ -8,7 +8,7 @@
 #include <string_view>
 #include <vector>
 
-#include "Engine/ImageTexture.h"
+#include "Asset/ImageTexture.h"
 #include "Image/Image.h"
 #include "Logging/Logger.h"
 #include "RHI/CommandList.h"
@@ -16,7 +16,7 @@
 #include "RHI/Readback.h"
 #include "Support/DeviceTest.h"
 
-// ADR-0020, section 6: engine::createTexture, from an image to a texture. These tests run on each backend.
+// ADR-0020, section 6: asset::createTexture, from an image to a texture. These tests run on each backend.
 
 namespace {
 	using lattice::tests::DeviceTest;
@@ -62,7 +62,7 @@ TEST_P(GpuImageTexture, HoldsEveryLevelOfTheImage)
 	Image source = image(20, 12, ColorSpace::Srgb);
 	generateMips(source);
 	ASSERT_EQ(source.levels.size(), 5u);
-	const TextureHandle texture = lattice::engine::createTexture(*device, source, "Test image");
+	const TextureHandle texture = lattice::asset::createTexture(*device, source, "Test image");
 	ASSERT_FALSE(texture.isNull());
 	for (std::uint32_t level = 0; level < 5; ++level) {
 		const std::optional<ReadbackData> data = read(texture, level);
@@ -75,8 +75,8 @@ TEST_P(GpuImageTexture, HoldsEveryLevelOfTheImage)
 
 TEST_P(GpuImageTexture, TheColorSpacePicksTheFormat)
 {
-	const TextureHandle color = lattice::engine::createTexture(*device, image(4, 4, ColorSpace::Srgb));
-	const TextureHandle data = lattice::engine::createTexture(*device, image(4, 4, ColorSpace::Linear));
+	const TextureHandle color = lattice::asset::createTexture(*device, image(4, 4, ColorSpace::Srgb));
+	const TextureHandle data = lattice::asset::createTexture(*device, image(4, 4, ColorSpace::Linear));
 	const std::optional<ReadbackData> colorBytes = read(color, 0);
 	const std::optional<ReadbackData> dataBytes = read(data, 0);
 	ASSERT_TRUE(colorBytes.has_value() && dataBytes.has_value());
@@ -86,7 +86,7 @@ TEST_P(GpuImageTexture, TheColorSpacePicksTheFormat)
 
 TEST_P(GpuImageTexture, AnEmptyImageIsRefused)
 {
-	EXPECT_TRUE(lattice::engine::createTexture(*device, Image{}, "Empty image").isNull());
+	EXPECT_TRUE(lattice::asset::createTexture(*device, Image{}, "Empty image").isNull());
 	Logger::getInstance().flush();
 	ASSERT_EQ(errors.size(), 1u);
 	EXPECT_NE(errors[0].find("Empty image"), std::string::npos) << errors[0];
