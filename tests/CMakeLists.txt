@@ -132,6 +132,7 @@ add_executable(lattice_tests
     Scene/SystemTests.cpp
     Scene/TransformTests.cpp
     Scene/UpdateTests.cpp
+    SceneTool/SceneTextTests.cpp
     # What the tests shared by the backends need (ADR-0027, section 4).
     ShaderTool/SpirvTests.cpp
     Support/DeviceTest.cpp
@@ -139,6 +140,7 @@ add_executable(lattice_tests
 )
 target_link_libraries(lattice_tests PRIVATE
     lattice_asset_tool_core
+    lattice_scene_tool_core
     lattice_shader_tool_core
     Lattice::Asset
     Lattice::Core
@@ -290,3 +292,9 @@ add_test(NAME AssetTool.StopsWhereItMust
     COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:lattice_asset_tool> -DMODELS_DIR=${CMAKE_CURRENT_SOURCE_DIR}/Motifs
             -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/AssetTool/$<CONFIG>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/AssetTool/RefusedModels.cmake)
+
+# What lattice_scene_tool prints, and what it says of a file it cannot read (ADR-0029, section 5).
+add_test(NAME SceneTool.PrintsAScene
+    COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:lattice_scene_tool> -DSCENE=${CMAKE_CURRENT_SOURCE_DIR}/SceneTool/Lamp.lscene
+            -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/SceneTool/$<CONFIG>
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/SceneTool/PrintScene.cmake)

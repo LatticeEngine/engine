@@ -7,3 +7,6 @@ endif()
 
 # lattice_asset_tool turns models into .lmotif files (ADR-0026).
 add_subdirectory(AssetTool)
+
+# lattice_scene_tool shows a .lscene file as text (ADR-0029).
+add_subdirectory(SceneTool)
