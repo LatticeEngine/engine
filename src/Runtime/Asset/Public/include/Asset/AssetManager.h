@@ -9,10 +9,12 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 #include "Asset/Motif.h"
 #include "RHI/Handle.h"
+#include "Renderer/AssetSource.h"
 #include "Renderer/Material.h"
 
 namespace lattice::rhi {
@@ -25,7 +27,7 @@ namespace lattice::renderer {
 
 namespace lattice::asset {
 	/// Application owns one, given by assets().
-	class AssetManager {
+	class AssetManager final : public renderer::AssetSource {
 	public:
 		/// Loads from folder, and puts the textures in device, the meshes and the materials in renderer. Both
 		/// must outlive it.
@@ -45,6 +47,11 @@ namespace lattice::asset {
 		/// Its materials are shared by its instances: changing one, found with MeshComponent::material, changes
 		/// them all.
 		[[nodiscard]] MotifRef loadMotif(const std::filesystem::path& path);
+
+		/// The mesh of a motif: the path of its file, a colon, then its name in it, as "Cars/Car.lmotif:Wheel". See Motif::mesh.
+		[[nodiscard]] renderer::MeshAsset findMesh(std::string_view name) override;
+		/// The material of a motif, designated in the same way.
+		[[nodiscard]] renderer::MaterialAsset findMaterial(std::string_view name) override;
 
 		/// Destroys the motifs that have neither a MotifRef nor an instance left. Application calls it at the end
 		/// of each frame: a motif asked for again before that is not read twice.

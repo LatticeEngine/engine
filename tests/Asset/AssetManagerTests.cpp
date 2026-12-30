@@ -19,6 +19,8 @@
 #include "Asset/AssetManager.h"
 #include "Asset/Motif.h"
 #include "Asset/MotifFile.h"
+#include "Asset/SceneConversion.h"
+#include "Asset/SceneFile.h"
 #include "AssetTool/ImageCompression.h"
 #include "Engine/Application.h"
 #include "Logging/Logger.h"
@@ -26,11 +28,14 @@
 #include "RHI/CommandList.h"
 #include "RHI/Readback.h"
 #include "RHI/Texture.h"
+#include "Renderer/AssetSource.h"
 #include "Renderer/Camera.h"
 #include "Renderer/Light.h"
 #include "Renderer/MeshComponent.h"
+#include "Renderer/RegisterComponents.h"
 #include "Renderer/Renderer.h"
 #include "Renderer/Shapes.h"
+#include "Scene/ComponentTypes.h"
 #include "Scene/Node.h"
 #include "Scene/Scene.h"
 #include "Scene/Transform.h"
@@ -44,7 +49,6 @@ namespace {
 	using lattice::asset::AssetManager;
 	using lattice::asset::Motif;
 	using lattice::asset::MotifData;
-	using lattice::asset::MotifInstance;
 	using lattice::asset::MotifMaterial;
 	using lattice::asset::MotifTexture;
 	using lattice::asset::MotifRef;
@@ -74,6 +78,7 @@ namespace {
 			assets = std::make_unique<AssetManager>(*device, *renderer, folder);
 			scene = std::make_unique<Scene>();
 			scene->addSystem(*renderer);
+			scene->addSystem<lattice::renderer::AssetSource>(*assets);
 			write("Car.lmotif", car());
 		}
 
@@ -214,7 +219,6 @@ TEST_P(GpuAssetManager, AnInstanceIsTheTreeOfTheMotif)
 	EXPECT_EQ(body.getComponents<MeshComponent>().size(), 2u);	// one per material
 	Node& axle = body.child(0);
 	EXPECT_EQ(axle.getComponent<MeshComponent>(), nullptr);
-	EXPECT_EQ(axle.getComponent<MotifInstance>(), nullptr);
 	Node& left = wheelOf(car, "Left");
 	EXPECT_EQ(left.transform()->rotation(), Quat(0.0f, 1.0f, 0.0f, 0.0f));
 	const MeshHandle wheel = left.getComponent<MeshComponent>()->mesh();
@@ -244,6 +248,337 @@ TEST_P(GpuAssetManager, InstancesShareTheMeshesAndNothingElse)
 	EXPECT_EQ(wheelOf(second, "Left").transform()->position(), Vec3(-1.0f, 0.0f, 0.0f));
 	EXPECT_EQ(motif->nodes()[2].name, "Left");
 	EXPECT_EQ(wheelOf(motif->instantiate(*scene), "Left").transform()->position(), Vec3(-1.0f, 0.0f, 0.0f));
+}
+
+// --- findMesh, findMaterial (ADR-0029, section 4) ---
+
+TEST_P(GpuAssetManager, AMeshIsFoundByItsName)
+{
+	const lattice::renderer::MeshAsset wheel = assets->findMesh("Car.lmotif:Wheel");	// loads the motif
+	EXPECT_EQ(wheel.name, "Car.lmotif:Wheel");
+	EXPECT_NE(renderer->mesh(wheel.mesh), nullptr);
+	EXPECT_EQ(assets->motifCount(), 1u);
+
+	const MotifRef motif = assets->loadMotif("Car.lmotif");
+	ASSERT_NE(motif, nullptr);
+	EXPECT_EQ(motif->path(), "Car.lmotif");
+	EXPECT_EQ(motif->mesh("Wheel").mesh, wheel.mesh);
+	Node& car = motif->instantiate(*scene);
+	EXPECT_EQ(wheelOf(car, "Left").getComponent<MeshComponent>()->mesh(), wheel.mesh);
+}
+
+// One name for each material of a mesh, and for each mesh when several have the same.
+TEST_P(GpuAssetManager, EachPartHasItsOwnName)
+{
+	MotifData data = car();
+	data.meshes.push_back(data.meshes[1]);
+	write("Twice.lmotif", data);
+	const MotifRef motif = assets->loadMotif("Twice.lmotif");
+	ASSERT_NE(motif, nullptr);
+	std::vector<MeshHandle> found;
+	for (const char* name : { "Body", "Body.2", "Wheel", "Wheel.2" }) {
+		const lattice::renderer::MeshAsset asset = motif->mesh(name);
+		EXPECT_EQ(asset.name, std::string("Twice.lmotif:") + name);
+		EXPECT_NE(renderer->mesh(asset.mesh), nullptr) << name;
+		EXPECT_EQ(std::count(found.begin(), found.end(), asset.mesh), 0) << name;
+		found.push_back(asset.mesh);
+	}
+	const std::vector<MeshComponent*> body = motif->instantiate(*scene).findChild("Body")->getComponents<MeshComponent>();
+	ASSERT_EQ(body.size(), 2u);
+	EXPECT_EQ(body[0]->mesh(), found[0]);
+	EXPECT_EQ(body[1]->mesh(), found[1]);
+}
+
+TEST_P(GpuAssetManager, AMaterialIsFoundByItsName)
+{
+	MotifData data = cube({ .name = "Paint", .roughness = 0.25f }, {});
+	data.materials.push_back({ .name = "Paint", .roughness = 0.75f });
+	write("Cube.lmotif", data);
+	const lattice::renderer::MaterialAsset first = assets->findMaterial("Cube.lmotif:Paint");
+	const lattice::renderer::MaterialAsset second = assets->findMaterial("Cube.lmotif:Paint.2");
+	EXPECT_EQ(first.name, "Cube.lmotif:Paint");
+	EXPECT_EQ(second.name, "Cube.lmotif:Paint.2");
+	EXPECT_NE(renderer->material(first.material), nullptr);
+	EXPECT_NE(renderer->material(second.material), nullptr);
+	EXPECT_NE(first.material, second.material);
+	EXPECT_NE(first.owner, nullptr);
+	EXPECT_EQ(assets->motifCount(), 1u);
+}
+
+TEST_P(GpuAssetManager, WhatIsFoundKeepsItsMotif)
+{
+	lattice::renderer::MeshAsset wheel = assets->findMesh("Car.lmotif:Wheel");
+	ASSERT_NE(wheel.owner, nullptr);
+	endFrame();
+	EXPECT_EQ(assets->motifCount(), 1u);
+	EXPECT_NE(renderer->mesh(wheel.mesh), nullptr);
+	wheel.owner.reset();
+	endFrame();
+	EXPECT_EQ(assets->motifCount(), 0u);
+}
+
+TEST_P(GpuAssetManager, WhatIsNotFoundKeepsItsName)
+{
+	const auto expectMissing = [this](const char* name, std::string_view what) {
+		SCOPED_TRACE(name);
+		const lattice::renderer::MeshAsset mesh = assets->findMesh(name);
+		EXPECT_EQ(mesh.name, name);
+		EXPECT_TRUE(mesh.mesh.isNull());
+		EXPECT_EQ(mesh.owner, nullptr);
+		expectError(what);
+	};
+	const lattice::renderer::MeshAsset nothing = assets->findMesh("");	// not an error
+	EXPECT_TRUE(nothing.name.empty());
+	EXPECT_TRUE(nothing.mesh.isNull());
+	EXPECT_TRUE(assets->findMaterial("").material.isNull());
+	EXPECT_TRUE(errors.empty());
+
+	expectMissing("Lorry.lmotif:Wheel", "Lorry.lmotif");
+}
+
+TEST_P(GpuAssetManager, ANameThatTheMotifDoesNotHaveIsAnError)
+{
+	const lattice::renderer::MeshAsset mesh = assets->findMesh("Car.lmotif:Wing");
+	EXPECT_EQ(mesh.name, "Car.lmotif:Wing");
+	EXPECT_TRUE(mesh.mesh.isNull());
+	expectError("Car.lmotif has no mesh Wing");
+	const lattice::renderer::MaterialAsset material = assets->findMaterial("Car.lmotif:Gold");
+	EXPECT_EQ(material.name, "Car.lmotif:Gold");
+	EXPECT_TRUE(material.material.isNull());
+	expectError("Car.lmotif has no material Gold");
+}
+
+TEST_P(GpuAssetManager, ANameWithoutAColonIsAnError)
+{
+	EXPECT_EQ(assets->findMesh("Car.lmotif").name, "Car.lmotif");
+	expectError("\"Car.lmotif\" is not the name of a mesh");
+	EXPECT_EQ(assets->findMaterial("Paint").name, "Paint");
+	expectError("\"Paint\" is not the name of a material");
+}
+
+// --- MeshComponent, by name (ADR-0029, section 4) ---
+
+TEST_P(GpuAssetManager, AComponentFindsWhatItsNamesDesignate)
+{
+	write("Cube.lmotif", cube({ .name = "Paint" }, {}));
+	MeshComponent& object = scene->createNode("cube").addComponent<MeshComponent>();
+	object.setMeshName("Cube.lmotif:Cube");
+	object.setMaterialName("Cube.lmotif:Paint");
+	EXPECT_EQ(object.meshName(), "Cube.lmotif:Cube");
+	EXPECT_EQ(object.materialName(), "Cube.lmotif:Paint");
+	EXPECT_NE(renderer->mesh(object.mesh()), nullptr);
+	EXPECT_NE(renderer->material(object.material()), nullptr);
+	object.setMeshName(object.meshName());	// its own text
+	EXPECT_EQ(object.meshName(), "Cube.lmotif:Cube");
+	EXPECT_NE(renderer->mesh(object.mesh()), nullptr);
+
+	object.setMeshName("");
+	EXPECT_TRUE(object.mesh().isNull());
+	object.setMaterialName("");
+	EXPECT_TRUE(object.material().isNull());
+	endFrame();
+	EXPECT_EQ(assets->motifCount(), 0u);
+}
+
+// As a scene file does: the values come before the node is active.
+TEST_P(GpuAssetManager, ANameGivenBeforeIsFoundWhenEnabled)
+{
+	Node& node = scene->createNode("wheel");
+	node.setActive(false);
+	MeshComponent& object = node.addComponent<MeshComponent>();
+	object.setMeshName("Car.lmotif:Wheel");
+	EXPECT_TRUE(object.mesh().isNull());
+	EXPECT_EQ(assets->motifCount(), 0u);
+	node.setActive(true);
+	EXPECT_NE(renderer->mesh(object.mesh()), nullptr);
+	EXPECT_TRUE(object.material().isNull());	// it has no name
+	EXPECT_TRUE(errors.empty());
+}
+
+TEST_P(GpuAssetManager, AComponentKeepsItsMotif)
+{
+	Node& node = scene->createNode("wheel");
+	MeshComponent& object = node.addComponent<MeshComponent>();
+	object.setMeshName("Car.lmotif:Wheel");
+	endFrame();
+	EXPECT_EQ(assets->motifCount(), 1u);
+	node.setActive(false);	// it can come back
+	endFrame();
+	EXPECT_EQ(assets->motifCount(), 1u);
+	EXPECT_NE(renderer->mesh(object.mesh()), nullptr);
+	scene->destroy(node);
+	endFrame();
+	EXPECT_EQ(assets->motifCount(), 0u);
+}
+
+TEST_P(GpuAssetManager, AMaterialAloneKeepsItsMotif)
+{
+	write("Cube.lmotif", cube({ .name = "Paint" }, {}));
+	MeshComponent& object = scene->createNode("painted").addComponent<MeshComponent>();
+	object.setMaterialName("Cube.lmotif:Paint");
+	endFrame();
+	EXPECT_EQ(assets->motifCount(), 1u);
+	EXPECT_NE(renderer->material(object.material()), nullptr);
+}
+
+TEST_P(GpuAssetManager, AHandleReplacesTheName)
+{
+	write("Cube.lmotif", cube({ .name = "Paint" }, {}));
+	MeshComponent& object = scene->createNode("cube").addComponent<MeshComponent>();
+	object.setMeshName("Cube.lmotif:Cube");
+	object.setMaterialName("Cube.lmotif:Paint");
+	const MeshHandle mesh = renderer->createMesh(lattice::renderer::makeCube(1.0f), "By hand");
+	const MaterialHandle material = renderer->createStandardMaterial("By hand");
+	object.setMesh(mesh);
+	object.setMaterial(material);
+	EXPECT_TRUE(object.meshName().empty());
+	EXPECT_TRUE(object.materialName().empty());
+	endFrame();
+	EXPECT_EQ(assets->motifCount(), 0u);
+
+	object.node().setActive(false);
+	object.node().setActive(true);
+	EXPECT_EQ(object.mesh(), mesh);
+	EXPECT_EQ(object.material(), material);
+}
+
+TEST_P(GpuAssetManager, AMissingFileIsFoundOnceItIsBack)
+{
+	Node& node = scene->createNode("wheel");
+	MeshComponent& object = node.addComponent<MeshComponent>();
+	object.setMeshName("Lorry.lmotif:Wheel");
+	EXPECT_EQ(object.meshName(), "Lorry.lmotif:Wheel");
+	EXPECT_TRUE(object.mesh().isNull());
+	expectError("Lorry.lmotif");
+	write("Lorry.lmotif", car());
+	node.setActive(false);
+	node.setActive(true);
+	EXPECT_NE(renderer->mesh(object.mesh()), nullptr);
+	EXPECT_TRUE(errors.empty());
+}
+
+TEST_P(GpuAssetManager, AMeshFoundByItsNameIsDrawn)
+{
+	Node& camera = scene->createNode("camera");
+	camera.addComponent<Transform>(Vec3(0.0f, 0.0f, -2.0f));
+	camera.addComponent<lattice::renderer::Camera>().setAntiAliasing(lattice::renderer::AntiAliasing::None);
+	camera.getComponent<lattice::renderer::Camera>()->setExposure(-std::log2(1.2f));	// light is multiplied by 1
+	write("Cube.lmotif", cube({ .name = "Lamp", .emissive = Vec3(1.0f, 2.0f, 3.0f) }, {}));
+	MeshComponent& object = scene->createNode("cube").addComponent<MeshComponent>();
+	object.setMaterialName("Cube.lmotif:Lamp");
+	const Vec3 nothing = drawMiddle();
+	object.setMeshName("Cube.lmotif:Cube");
+	EXPECT_GT((drawMiddle() - nothing).length(), 0.1f);
+	object.setMeshName("");
+	EXPECT_LT((drawMiddle() - nothing).length(), 0.01f);
+}
+
+TEST_P(GpuAssetManager, ASavedSceneFindsItsModelsAgain)
+{
+	lattice::scene::ComponentTypes types;
+	lattice::scene::registerComponents(types);
+	lattice::renderer::registerComponents(types);
+	MeshComponent& saved = scene->createNode("wheel").addComponent<MeshComponent>();
+	saved.setMeshName("Car.lmotif:Wheel");
+	saved.setCastsShadows(false);
+	const lattice::asset::SceneData data = lattice::asset::captureScene(*scene, types);
+	scene.reset();
+	assets->collectUnused();
+	EXPECT_EQ(assets->motifCount(), 0u);
+
+	scene = std::make_unique<Scene>();
+	scene->addSystem(*renderer);
+	scene->addSystem<lattice::renderer::AssetSource>(*assets);
+	lattice::asset::buildScene(data, *scene, types);
+	const Node* node = scene->root().findChild("wheel");
+	ASSERT_NE(node, nullptr);
+	const MeshComponent* object = node->getComponent<MeshComponent>();
+	ASSERT_NE(object, nullptr);
+	EXPECT_EQ(object->meshName(), "Car.lmotif:Wheel");
+	EXPECT_NE(renderer->mesh(object->mesh()), nullptr);
+	EXPECT_FALSE(object->castsShadows());
+}
+
+// --- An instance knows its names ---
+
+TEST_P(GpuAssetManager, AnInstanceHasTheNamesOfItsMotif)
+{
+	MotifData data = car();
+	data.materials = { { .name = "Paint" }, { .name = "Rubber" } };
+	data.meshes[0].parts[0].material = 0;	// the second part of the body has none
+	data.meshes[1].parts[0].material = 1;
+	write("Painted.lmotif", data);
+	const MotifRef motif = assets->loadMotif("Painted.lmotif");
+	ASSERT_NE(motif, nullptr);
+	Node& painted = motif->instantiate(*scene);
+	const std::vector<MeshComponent*> body = painted.findChild("Body")->getComponents<MeshComponent>();
+	ASSERT_EQ(body.size(), 2u);
+	EXPECT_EQ(body[0]->meshName(), "Painted.lmotif:Body");
+	EXPECT_EQ(body[0]->materialName(), "Painted.lmotif:Paint");
+	EXPECT_EQ(body[0]->mesh(), motif->mesh("Body").mesh);
+	EXPECT_EQ(body[0]->material(), motif->material("Paint").material);
+	EXPECT_EQ(body[1]->meshName(), "Painted.lmotif:Body.2");
+	EXPECT_EQ(body[1]->materialName(), "");
+	EXPECT_EQ(body[1]->mesh(), motif->mesh("Body.2").mesh);
+	EXPECT_TRUE(body[1]->material().isNull());
+	const MeshComponent& wheel = *wheelOf(painted, "Left").getComponent<MeshComponent>();
+	EXPECT_EQ(wheel.meshName(), "Painted.lmotif:Wheel");
+	EXPECT_EQ(wheel.materialName(), "Painted.lmotif:Rubber");
+}
+
+// What it needs is given by the motif: nothing is searched.
+TEST_P(GpuAssetManager, AnInstanceDoesNotNeedASource)
+{
+	Scene alone;
+	alone.addSystem(*renderer);
+	Node& car = assets->loadMotif("Car.lmotif")->instantiate(alone);
+	const MeshComponent& wheel = *wheelOf(car, "Left").getComponent<MeshComponent>();
+	EXPECT_EQ(wheel.meshName(), "Car.lmotif:Wheel");
+	assets->collectUnused();
+	EXPECT_NE(renderer->mesh(wheel.mesh()), nullptr);
+}
+
+TEST_P(GpuAssetManager, AnInstanceThatShowsSomethingElseLetsItsMotifGo)
+{
+	write("Cube.lmotif", cube({ .name = "Paint" }, {}));
+	Node& node = assets->loadMotif("Cube.lmotif")->instantiate(*scene);
+	MeshComponent& object = *node.child(0).getComponent<MeshComponent>();
+	object.setMesh({});
+	endFrame();
+	EXPECT_EQ(assets->motifCount(), 1u);	// its material
+	object.setMaterial({});
+	endFrame();
+	EXPECT_EQ(assets->motifCount(), 0u);
+}
+
+TEST_P(GpuAssetManager, ASavedInstanceComesBack)
+{
+	lattice::scene::ComponentTypes types;
+	lattice::scene::registerComponents(types);
+	lattice::renderer::registerComponents(types);
+	assets->loadMotif("Car.lmotif")->instantiate(*scene).transform()->setPosition(Vec3(10.0f, 0.0f, 0.0f));
+	const lattice::asset::SceneData data = lattice::asset::captureScene(*scene, types);
+	Logger::getInstance().flush();
+	EXPECT_TRUE(warnings.empty());	// all of it is saved
+	scene.reset();
+	assets->collectUnused();
+	EXPECT_EQ(assets->motifCount(), 0u);
+
+	scene = std::make_unique<Scene>();
+	scene->addSystem(*renderer);
+	scene->addSystem<lattice::renderer::AssetSource>(*assets);
+	lattice::asset::buildScene(data, *scene, types);
+	EXPECT_EQ(scene->nodeCount(), 1u + 5u);
+	Node* car = scene->root().findChild("Car");
+	ASSERT_NE(car, nullptr);
+	EXPECT_EQ(car->transform()->position(), Vec3(10.0f, 0.0f, 0.0f));
+	const std::vector<MeshComponent*> body = car->findChild("Body")->getComponents<MeshComponent>();
+	ASSERT_EQ(body.size(), 2u);
+	EXPECT_NE(renderer->mesh(body[0]->mesh()), nullptr);
+	EXPECT_NE(renderer->mesh(body[1]->mesh()), nullptr);
+	EXPECT_NE(body[0]->mesh(), body[1]->mesh());
+	ASSERT_NE(wheelOf(*car, "Right").getComponent<MeshComponent>(), nullptr);
+	EXPECT_NE(renderer->mesh(wheelOf(*car, "Right").getComponent<MeshComponent>()->mesh()), nullptr);
 }
 
 // --- loadMotif ---
@@ -505,6 +840,7 @@ TEST_P(GpuAssetManager, AnApplicationShowsAndReleasesAModel)
 	desc.window.height = 240;
 	desc.window.visible = false;
 	MotifApp app(desc);
+	EXPECT_EQ(app.scene().system<lattice::renderer::AssetSource>(), &app.assets());	// for the components
 	ASSERT_EQ(app.run(), 0);
 	EXPECT_EQ(app.draws, 3u);
 	EXPECT_EQ(app.motifsAtTheEnd, 0u);

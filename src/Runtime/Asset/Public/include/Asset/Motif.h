@@ -6,13 +6,14 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "Asset/MotifFile.h"
+#include "Renderer/AssetSource.h"
 #include "Renderer/Material.h"
 #include "Renderer/Mesh.h"
-#include "Scene/Component.h"
 
 namespace lattice::scene {
 	class Node;
@@ -37,6 +38,15 @@ namespace lattice::asset {
 
 		/// The name of its file, without the extension.
 		[[nodiscard]] const std::string& name() const noexcept { return _name; }
+		/// Its file in the folder of the assets: "Cars/Car.lmotif".
+		[[nodiscard]] const std::string& path() const noexcept { return _path; }
+
+		/// One of its meshes, with its whole name, and this motif as its owner. A mesh of several materials has a name for each:
+		/// "Body", "Body.2". So do two meshes of the same name. If it has none with this name, all the result is empty.
+		[[nodiscard]] renderer::MeshAsset mesh(std::string_view name) const;
+		/// The same for one of its materials.
+		[[nodiscard]] renderer::MaterialAsset material(std::string_view name) const;
+
 		/// Its nodes, parents before their children. An instance has one more, above them.
 		[[nodiscard]] const std::vector<MotifNode>& nodes() const noexcept { return _nodes; }
 
@@ -45,7 +55,7 @@ namespace lattice::asset {
 		///
 		/// The nodes belong to the scene like any others: they can be moved, renamed or destroyed one by one, and
 		/// changing one changes neither the motif nor the other instances. Each material of a mesh gives a
-		/// MeshComponent. The instance keeps the motif alive.
+		/// MeshComponent, which keeps the motif alive and knows the names of what it draws: a scene file can save it.
 		scene::Node& instantiate(scene::Scene& scene) const;
 		/// The same below parent, relative to it.
 		scene::Node& instantiate(scene::Scene& scene, scene::Node& parent) const;
@@ -55,29 +65,24 @@ namespace lattice::asset {
 
 		/// One material of a mesh.
 		struct Part {
+			std::string name;	///< no other part of the motif has it
 			renderer::MeshHandle mesh;
+			std::uint32_t material;	///< its place in _materials, or kNoIndex
+		};
+
+		struct NamedMaterial {
+			std::string name;	///< no other material of the motif has it
 			renderer::MaterialHandle material;
 		};
 
-		Motif(std::string name, std::vector<MotifNode> nodes) noexcept : _name(std::move(name)), _nodes(std::move(nodes)) {}
+		Motif(std::string name, std::string path, std::vector<MotifNode> nodes) noexcept
+			: _name(std::move(name)), _path(std::move(path)), _nodes(std::move(nodes)) {}
 
 		std::string _name;
-		std::vector<renderer::MaterialHandle> _materials;
+		std::string _path;
+		std::vector<NamedMaterial> _materials;
 		std::vector<std::uint64_t> _textures;	///< their hashes: AssetManager owns them, shared with the other motifs
 		std::vector<MotifNode> _nodes;
 		std::vector<std::vector<Part>> _meshes;	///< the parts of each mesh; MotifNode::mesh points here
-	};
-
-	/// Keeps a motif alive while a node shows one of its meshes. Added by Motif::instantiate; a MeshComponent
-	/// added by hand with a mesh of a motif needs one too.
-	class MotifInstance final : public scene::Component {
-	public:
-		explicit MotifInstance(MotifRef motif) noexcept : _motif(std::move(motif)) {}
-
-		/// The motif this node comes from.
-		[[nodiscard]] const MotifRef& motif() const noexcept { return _motif; }
-
-	private:
-		MotifRef _motif;
 	};
 }

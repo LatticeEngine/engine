@@ -243,9 +243,24 @@ TEST(RendererDescribe, ASkyIsChanged)
 TEST(RendererDescribe, AMeshSaysIfItCastsShadows)
 {
 	MeshComponent mesh;
-	EXPECT_EQ(describe(mesh).all().size(), 1u);
+	EXPECT_EQ(describe(mesh).all().size(), 3u);
 	EXPECT_TRUE(write(mesh, "castsShadows", false));
 	EXPECT_FALSE(mesh.castsShadows());
+}
+
+// The names are kept without a scene to find them: a file is read before that.
+TEST(RendererDescribe, AMeshGivesItsNames)
+{
+	MeshComponent mesh;
+	EXPECT_TRUE(write(mesh, "mesh", std::string("Car.lmotif:Wheel")));
+	EXPECT_TRUE(write(mesh, "material", std::string("Car.lmotif:Paint")));
+	EXPECT_EQ(mesh.meshName(), "Car.lmotif:Wheel");
+	EXPECT_EQ(mesh.materialName(), "Car.lmotif:Paint");
+	EXPECT_TRUE(mesh.mesh().isNull());
+	MeshComponent other;
+	copy(mesh, other);
+	EXPECT_EQ(other.meshName(), "Car.lmotif:Wheel");
+	EXPECT_EQ(other.materialName(), "Car.lmotif:Paint");
 }
 
 TEST(RendererDescribe, TheModuleGivesItsComponents)

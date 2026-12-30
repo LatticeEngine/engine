@@ -41,6 +41,7 @@ lattice_add_module(Renderer
         Private/include/Renderer/Surface.h
         Private/include/Renderer/SurfaceConstants.h
         Private/include/Renderer/Temporal.h
+        Public/include/Renderer/AssetSource.h
         Public/include/Renderer/Camera.h
         Public/include/Renderer/Light.h
         Public/include/Renderer/Material.h

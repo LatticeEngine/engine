@@ -6,6 +6,23 @@
 #include "Scene/Transform.h"
 
 namespace lattice::asset {
+	renderer::MeshAsset Motif::mesh(std::string_view name) const
+	{
+		for (const std::vector<Part>& parts : _meshes)
+			for (const Part& part : parts)
+				if (part.name == name)
+					return { _path + ":" + part.name, part.mesh, shared_from_this() };
+		return {};
+	}
+
+	renderer::MaterialAsset Motif::material(std::string_view name) const
+	{
+		for (const NamedMaterial& material : _materials)
+			if (material.name == name)
+				return { _path + ":" + material.name, material.material, shared_from_this() };
+		return {};
+	}
+
 	scene::Node& Motif::instantiate(scene::Scene& scene) const
 	{
 		return instantiate(scene, scene.root());
@@ -25,11 +42,13 @@ namespace lattice::asset {
 			node.addComponent<scene::Transform>(source.position, source.rotation, source.scale);
 			if (source.mesh == kNoIndex)
 				continue;
-			// Before the MeshComponents: components are destroyed from the last to the first, so the motif is
-			// released after them.
-			node.addComponent<MotifInstance>(shared_from_this());
 			for (const Part& part : _meshes[source.mesh])
-				node.addComponent<renderer::MeshComponent>(part.mesh, part.material);
+			{
+				renderer::MaterialAsset look;	// empty: the checkerboard
+				if (part.material != kNoIndex)
+					look = material(_materials[part.material].name);
+				node.addComponent<renderer::MeshComponent>(mesh(part.name), look);
+			}
 		}
 		return top;
 	}

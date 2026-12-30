@@ -7,6 +7,7 @@
 #include <optional>
 #include <string_view>
 #include <system_error>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -38,6 +39,22 @@ namespace lattice::asset {
 				return std::nullopt;
 			return bytes;
 		}
+
+		/// The other way: from the text of a file, in UTF-8.
+		std::filesystem::path toPath(std::string_view text)
+		{
+			return std::u8string(text.begin(), text.end());
+		}
+
+		/// name, or name.2, name.3... if it is taken: a model can give the same name to several things. The number only depends on
+		/// the order in the file.
+		std::string uniqueName(const std::string& name, std::unordered_set<std::string>& taken)
+		{
+			std::string result = name;
+			for (int i = 2; !taken.insert(result).second; ++i)
+				result = std::format("{}.{}", name, i);
+			return result;
+		}
 	}
 
 	AssetManager::AssetManager(rhi::Device& device, renderer::Renderer& renderer, std::filesystem::path folder)
@@ -67,6 +84,64 @@ namespace lattice::asset {
 		return motif;
 	}
 
+	renderer::MeshAsset AssetManager::findMesh(std::string_view name)
+	{
+		renderer::MeshAsset missing;		// what we give if it cannot be found
+		missing.name = name;
+		if (name.empty())
+			return missing;
+
+		const std::size_t colon = name.find(':');
+		if (colon == std::string_view::npos)	// there is no colon
+		{
+			LATTICE_LOG_ERROR(Asset, "\"{}\" is not the name of a mesh: it must be as Car.lmotif:Wheel", name);
+			return missing;
+		}
+		const std::string_view file = name.substr(0, colon);	// before the colon
+		const std::string_view item = name.substr(colon + 1);	// after it
+
+		const MotifRef motif = loadMotif(toPath(file));
+		if (motif == nullptr)
+			return missing;		// loadMotif says why in the log
+
+		const renderer::MeshAsset found = motif->mesh(item);
+		if (found.mesh.isNull())
+		{
+			LATTICE_LOG_ERROR(Asset, "The motif {} has no mesh {}", motif->path(), item);
+			return missing;
+		}
+		return found;
+	}
+
+	renderer::MaterialAsset AssetManager::findMaterial(std::string_view name)
+	{
+		renderer::MaterialAsset missing;		// what we give if it cannot be found
+		missing.name = name;
+		if (name.empty())
+			return missing;
+
+		const std::size_t colon = name.find(':');
+		if (colon == std::string_view::npos)	// there is no colon
+		{
+			LATTICE_LOG_ERROR(Asset, "\"{}\" is not the name of a material: it must be as Car.lmotif:Paint", name);
+			return missing;
+		}
+		const std::string_view file = name.substr(0, colon);	// before the colon
+		const std::string_view item = name.substr(colon + 1);	// after it
+
+		const MotifRef motif = loadMotif(toPath(file));
+		if (motif == nullptr)
+			return missing;		// loadMotif says why in the log
+
+		const renderer::MaterialAsset found = motif->material(item);
+		if (found.material.isNull())
+		{
+			LATTICE_LOG_ERROR(Asset, "The motif {} has no material {}", motif->path(), item);
+			return missing;
+		}
+		return found;
+	}
+
 	void AssetManager::collectUnused()
 	{
 		std::erase_if(_motifs, [this](const auto& entry) {
@@ -91,7 +166,7 @@ namespace lattice::asset {
 			return nullptr;	// logged
 
 		// Not make_shared: only this class can call the constructor.
-		const std::shared_ptr<Motif> motif(new Motif(toText(path.stem()), std::move(data->nodes)));
+		const std::shared_ptr<Motif> motif(new Motif(toText(path.stem()), toText(path), std::move(data->nodes)));
 		if (!createTextures(*data, *motif) || !createMaterials(*data, *motif) || !createMeshes(*data, *motif)) {
 			destroy(*motif);
 			return nullptr;
@@ -135,13 +210,14 @@ namespace lattice::asset {
 	bool AssetManager::createMaterials(const MotifData& data, Motif& motif)
 	{
 		motif._materials.reserve(data.materials.size());
+		std::unordered_set<std::string> names;
 		for (const MotifMaterial& source : data.materials) {
 			const std::string name = std::format("{}/{}", motif.name(), source.name);
 			const renderer::MaterialHandle handle = _renderer.createStandardMaterial(renderer::MaterialDesc{ .name = name, .twoSided = source.twoSided, .masked = source.masked });
 			renderer::Material* material = _renderer.material(handle);
 			if (material == nullptr)
 				return false;
-			motif._materials.push_back(handle);
+			motif._materials.push_back({ uniqueName(source.name, names), handle });
 			material->set("baseColor", source.baseColor);
 			material->set("emissive", source.emissive);
 			material->set("metallic", source.metallic);
@@ -162,6 +238,7 @@ namespace lattice::asset {
 	bool AssetManager::createMeshes(const MotifData& data, Motif& motif)
 	{
 		motif._meshes.reserve(data.meshes.size());
+		std::unordered_set<std::string> names;
 		for (const MotifMesh& mesh : data.meshes) 
 		{
 			std::vector<Motif::Part>& parts = motif._meshes.emplace_back();
@@ -172,11 +249,7 @@ namespace lattice::asset {
 				if (handle.isNull())
 					return false;
 
-				renderer::MaterialHandle material;		// null: the Renderer draws the checkerboard
-				if (part.material != kNoIndex)
-					material = motif._materials[part.material];
-
-				parts.push_back({ handle, material });
+				parts.push_back({ uniqueName(mesh.name, names), handle, part.material });
 			}
 		}
 		return true;
@@ -188,8 +261,8 @@ namespace lattice::asset {
 			for (const Motif::Part& part : parts)
 				_renderer.destroy(part.mesh);
 		// Before the textures they read.
-		for (const renderer::MaterialHandle material : motif._materials)
-			_renderer.destroy(material);
+		for (const Motif::NamedMaterial& material : motif._materials)
+			_renderer.destroy(material.material);
 		for (const std::uint64_t hash : motif._textures) {
 			const auto found = _textures.find(hash);
 			if (--found->second.uses > 0)
