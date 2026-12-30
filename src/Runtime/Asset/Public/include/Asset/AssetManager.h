@@ -50,6 +50,9 @@ namespace lattice::asset {
 		[[nodiscard]] MotifRef loadMotif(const std::filesystem::path& path);
 
 		/// The mesh of a motif: the path of its file, a colon, then its name in it, as "Cars/Car.lmotif:Wheel". See Motif::mesh.
+		///
+		/// Or a shape, which needs no file: "Shapes:Cube", "Shapes:Sphere" or "Shapes:Plane", of 1 unit, as renderer::makeCube,
+		/// makeSphere and makePlane give them. To stretch one, scale its node.
 		[[nodiscard]] renderer::MeshAsset findMesh(std::string_view name) override;
 		/// The material of a motif, designated in the same way, or the one of a .lmaterial file: its path, as "Woods/Oak.lmaterial".
 		/// Asking twice for the same file gives the same material, read once.
@@ -87,6 +90,9 @@ namespace lattice::asset {
 			std::vector<ImageRef> images;	///< the ones it reads
 		};
 
+		/// The shape with this name, "Cube", made the first time it is asked for. Its handle is null if there is none, after logging why.
+		renderer::MeshAsset findShape(std::string_view name);
+
 		/// The material of a .lmaterial file, from _materials or else from the disk. Its handle is null if it fails, after logging why.
 		renderer::MaterialAsset loadMaterial(const std::filesystem::path& path);
 		/// Reads the file, and makes its material. Null if it fails, after logging why.
@@ -115,5 +121,7 @@ namespace lattice::asset {
 		std::unordered_map<std::string, std::shared_ptr<const LoadedMaterial>> _materials;
 		/// By path, with " (colour)" or " (data)" after it. The same.
 		std::unordered_map<std::string, ImageRef> _images;
+		/// By name, "Cube". They are small: they stay until the end.
+		std::unordered_map<std::string, std::shared_ptr<const renderer::MeshHandle>> _shapes;
 	};
 }

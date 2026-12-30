@@ -596,6 +596,52 @@ TEST_P(GpuAssetManager, ASavedInstanceComesBack)
 	EXPECT_NE(renderer->mesh(wheelOf(*car, "Right").getComponent<MeshComponent>()->mesh()), nullptr);
 }
 
+// --- Shapes (ADR-0029, section 4) ---
+
+TEST_P(GpuAssetManager, AShapeNeedsNoFile)
+{
+	const std::vector<std::pair<std::string, lattice::renderer::MeshData>> cases = {
+		{ "Shapes:Cube", lattice::renderer::makeCube() },
+		{ "Shapes:Sphere", lattice::renderer::makeSphere() },
+		{ "Shapes:Plane", lattice::renderer::makePlane() },
+	};
+	for (const auto& [name, data] : cases) {
+		SCOPED_TRACE(name);
+		const lattice::renderer::MeshAsset found = assets->findMesh(name);
+		EXPECT_EQ(found.name, name);
+		EXPECT_NE(found.owner, nullptr);
+		const lattice::renderer::Mesh* mesh = renderer->mesh(found.mesh);
+		ASSERT_NE(mesh, nullptr);
+		const lattice::renderer::Mesh* byHand = renderer->mesh(renderer->createMesh(data, "By hand"));
+		ASSERT_NE(byHand, nullptr);
+		mesh = renderer->mesh(found.mesh);	// createMesh can move it
+		EXPECT_EQ(mesh->vertexCount, byHand->vertexCount);
+		EXPECT_EQ(mesh->indexCount, byHand->indexCount);
+		EXPECT_EQ(mesh->radius, byHand->radius);
+	}
+	EXPECT_EQ(assets->motifCount(), 0u);
+}
+
+TEST_P(GpuAssetManager, TheSameShapeIsMadeOnce)
+{
+	const MeshHandle cube = assets->findMesh("Shapes:Cube").mesh;
+	EXPECT_FALSE(cube.isNull());
+	endFrame();	// nothing uses it: it stays
+	EXPECT_NE(renderer->mesh(cube), nullptr);
+	MeshComponent& object = scene->createNode("crate").addComponent<MeshComponent>();
+	object.setMeshName("Shapes:Cube");
+	EXPECT_EQ(object.mesh(), cube);
+	EXPECT_NE(assets->findMesh("Shapes:Sphere").mesh, cube);
+}
+
+TEST_P(GpuAssetManager, AShapeThatDoesNotExistKeepsItsName)
+{
+	const lattice::renderer::MeshAsset found = assets->findMesh("Shapes:Cone");
+	EXPECT_EQ(found.name, "Shapes:Cone");
+	EXPECT_TRUE(found.mesh.isNull());
+	expectError("There is no shape Cone");
+}
+
 // --- .lmaterial files (ADR-0029, section 4) ---
 
 TEST_P(GpuAssetManager, AMaterialFileIsTheOneMadeByHand)

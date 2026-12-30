@@ -22,6 +22,7 @@
 #include "RHI/Device.h"
 #include "RHI/Texture.h"
 #include "Renderer/Renderer.h"
+#include "Renderer/Shapes.h"
 
 namespace lattice::asset {
 	namespace {
@@ -90,6 +91,18 @@ namespace lattice::asset {
 					material.set(field.name, value);	// it says if the surface has no such value
 			}, field.value);
 		}
+
+		/// The triangles of a shape, of 1 unit. Empty if there is none with this name.
+		renderer::MeshData makeShape(std::string_view name)
+		{
+			if (name == "Cube")
+				return renderer::makeCube();
+			if (name == "Sphere")
+				return renderer::makeSphere();
+			if (name == "Plane")
+				return renderer::makePlane();
+			return {};
+		}
 	}
 
 	AssetManager::AssetManager(rhi::Device& device, renderer::Renderer& renderer, std::filesystem::path folder)
@@ -108,6 +121,8 @@ namespace lattice::asset {
 			_renderer.destroy(loaded->material);
 		for (const auto& [path, texture] : _images)
 			_device.destroy(*texture);
+		for (const auto& [name, mesh] : _shapes)
+			_renderer.destroy(*mesh);
 	}
 
 	MotifRef AssetManager::loadMotif(const std::filesystem::path& path)
@@ -134,11 +149,19 @@ namespace lattice::asset {
 		const std::size_t colon = name.find(':');
 		if (colon == std::string_view::npos)	// there is no colon
 		{
-			LATTICE_LOG_ERROR(Asset, "\"{}\" is not the name of a mesh: it must be as Car.lmotif:Wheel", name);
+			LATTICE_LOG_ERROR(Asset, "\"{}\" is not the name of a mesh: it must be as Car.lmotif:Wheel or Shapes:Cube", name);
 			return missing;
 		}
 		const std::string_view file = name.substr(0, colon);	// before the colon
 		const std::string_view item = name.substr(colon + 1);	// after it
+
+		if (file == "Shapes")	// not a file
+		{
+			const renderer::MeshAsset shape = findShape(item);
+			if (shape.mesh.isNull())
+				return missing;		// findShape says why in the log
+			return shape;
+		}
 
 		const MotifRef motif = loadMotif(toPath(file));
 		if (motif == nullptr)
@@ -188,6 +211,29 @@ namespace lattice::asset {
 			return missing;
 		}
 		return found;
+	}
+
+	renderer::MeshAsset AssetManager::findShape(std::string_view name)
+	{
+		const std::string key(name);
+		const std::string wholeName = "Shapes:" + key;
+		if (const auto found = _shapes.find(key); found != _shapes.end())
+			return { wholeName, *found->second, found->second };
+
+		const renderer::MeshData data = makeShape(name);
+		if (data.vertices.empty())
+		{
+			LATTICE_LOG_ERROR(Asset, "There is no shape {}: only Cube, Sphere and Plane", name);
+			return {};
+		}
+
+		const renderer::MeshHandle mesh = _renderer.createMesh(data, wholeName);
+		if (mesh.isNull())
+			return {};
+
+		const auto kept = std::make_shared<const renderer::MeshHandle>(mesh);
+		_shapes.emplace(key, kept);	// for the next ones
+		return { wholeName, mesh, kept };
 	}
 
 	renderer::MaterialAsset AssetManager::loadMaterial(const std::filesystem::path& path)
