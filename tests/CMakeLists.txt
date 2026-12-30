@@ -13,7 +13,10 @@ FetchContent_MakeAvailable(googletest)
 
 add_executable(lattice_tests
     Asset/AssetManagerTests.cpp
+    Asset/FieldBytesTests.cpp
     Asset/MotifFileTests.cpp
+    Asset/SceneConversionTests.cpp
+    Asset/SceneFileTests.cpp
     AssetTool/FbxReaderTests.cpp
     AssetTool/GltfReaderTests.cpp
     AssetTool/ImageCompressionTests.cpp
@@ -62,6 +65,7 @@ add_executable(lattice_tests
     Image/LoadImageTests.cpp
     Image/MipmapTests.cpp
     IO/ByteTests.cpp
+    IO/FileTests.cpp
     Logging/FileSinkTests.cpp
     Logging/LogFileTests.cpp
     Logging/LogHistoryTests.cpp

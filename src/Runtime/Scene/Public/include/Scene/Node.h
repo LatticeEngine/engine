@@ -4,6 +4,7 @@
 /// Node: a node of the scene graph (ADR-0012).
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -42,6 +43,11 @@ namespace lattice::scene {
 		[[nodiscard]] const std::string& name() const noexcept { return _name; }
 		/// Renames the node.
 		void setName(std::string name) { _name = std::move(name); }
+		/// Its number in the scene file, which never changes, unlike its handle (ADR-0029, section 5). 0 while it has none: a node
+		/// receives one when its scene is saved. The root keeps 0.
+		[[nodiscard]] std::uint64_t id() const noexcept { return _id; }
+		/// For what loads and saves scenes. Two nodes of a scene must not have the same.
+		void setId(std::uint64_t id) noexcept { _id = id; }
 		/// The root has no parent and cannot be destroyed or moved.
 		[[nodiscard]] bool isRoot() const noexcept;
 
@@ -143,6 +149,7 @@ namespace lattice::scene {
 
 		Scene* _scene = nullptr;
 		NodeHandle _handle{};
+		std::uint64_t _id = 0;
 		std::string _name;
 		NodeHandle _parent{};					// null for the root
 		std::vector<NodeHandle> _children;		// owned by the Scene, referred to by handle
