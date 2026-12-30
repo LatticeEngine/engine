@@ -1,0 +1,4 @@
+# Our binary files: Git never changes their line endings. It shows a scene as text once it knows the tool, on each machine:
+#   git config diff.lscene.textconv <path of lattice_scene_tool.exe>
+*.lscene    binary diff=lscene
+*.lmaterial binary

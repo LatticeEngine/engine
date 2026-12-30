@@ -75,6 +75,7 @@ namespace lattice::engine {
 		_scene.addSystem(*_renderer);
 		_assets = std::make_unique<asset::AssetManager>(*_device, *_renderer, platform::executableDirectory() / "assets");
 		_scene.addSystem<renderer::AssetSource>(*_assets);
+		_scene.addSystem(_input);
 	}
 
 	Application::~Application()

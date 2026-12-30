@@ -129,6 +129,13 @@ TEST_P(EngineApplicationRendering, TheRendererIsASystemOfTheScene)
 	EXPECT_EQ(app.scene().system<Renderer>(), &app.renderer());
 }
 
+// For the components that follow the mouse or the keyboard (ADR-0029, section 3).
+TEST_P(EngineApplicationRendering, TheInputIsASystemOfTheScene)
+{
+	SceneApp app(hidden(), 1);
+	EXPECT_EQ(app.scene().system<lattice::platform::Input>(), &app.input());
+}
+
 TEST_P(EngineApplicationRendering, TheSceneIsDrawnWithoutDrawingCode)
 {
 	SceneApp app(hidden(), 2);
@@ -187,21 +194,26 @@ TEST_P(EngineApplicationRendering, AnInterpolatedObjectIsDrawnAtTheTimeOfTheFram
 		{
 			Transform& transform = *node().transform();
 			transform.setPosition(Vec3(transform.position().x > 0.0f ? -0.2f : 0.2f, 0.0f, 0.0f));
+			++steps;
 		}
+
+		int steps = 0;
 	};
 	SceneApp app(hidden(), 10);
 	float drawnAt = 0.0f;
 	float realAt = 0.0f;
+	const Shake* shake = nullptr;
 	app.atStartup = [&](SceneApp& self) {
 		self.cube->transform()->setInterpolated(true);
-		self.cube->addComponent<Shake>();
+		shake = &self.cube->addComponent<Shake>();
 		self.camera->getComponent<Camera>()->setFieldOfView(1.5707963f);
 	};
-	// The end of a step looks like the real place: waits for a frame before it.
+	// The end of a step looks like the real place: waits for a frame before it. The first step only goes half as far, and a
+	// fast machine draws ten frames before the second.
 	app.isLastFrame = [&](float alpha) {
 		drawnAt = app.cube->transform()->renderMatrix(alpha)[3][0];
 		realAt = app.cube->transform()->worldPosition().x;
-		return alpha > 0.1f && alpha < 0.6f;
+		return shake->steps >= 2 && alpha > 0.1f && alpha < 0.6f;
 	};
 	ASSERT_EQ(app.run(), 0);
 	ASSERT_TRUE(app.image.has_value());

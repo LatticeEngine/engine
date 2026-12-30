@@ -1,5 +1,5 @@
 # The test application: the demo scene of ADR-0021.
-add_executable(lattice_app main.cpp)
+add_executable(lattice_app main.cpp DemoScene.cpp DemoScene.h SandboxComponents.cpp SandboxComponents.h)
 target_link_libraries(lattice_app PRIVATE Lattice::Engine lattice_warnings)
 
 # The shaders of the engine and the surface of the floor, compiled into shaders/ next to
@@ -8,10 +8,13 @@ lattice_add_surfaces(lattice_app FILES
     Surfaces/Floor.surface.hlsl
 )
 
-# The images, copied into assets/ next to lattice_app.exe (ADR-0020).
+# The images, the scene and its materials, copied into assets/ next to lattice_app.exe (ADR-0020, ADR-0029). The last two are
+# written by the program itself: see DemoScene.h.
+file(GLOB demoFiles CONFIGURE_DEPENDS Assets/*.lscene Assets/*.lmaterial)
 lattice_add_assets(lattice_app FILES
     Assets/Crate.png
     Assets/TileNormals.png
+    ${demoFiles}
 )
 
 # The models, converted into assets/*.lmotif (ADR-0026): one of each format. Assets/README.md says where they come from.
@@ -31,7 +34,7 @@ if(TARGET lattice_dll)
     add_library(lattice_sandbox_game MODULE Game/Game.cpp)
     target_link_libraries(lattice_sandbox_game PRIVATE Lattice::Dll lattice_warnings)
 
-    add_executable(lattice_app_live main.cpp LiveComponent.cpp LiveComponent.h)
+    add_executable(lattice_app_live main.cpp LiveComponent.cpp LiveComponent.h DemoScene.cpp DemoScene.h SandboxComponents.cpp SandboxComponents.h)
     target_compile_definitions(lattice_app_live PRIVATE SANDBOX_GAME="$<TARGET_FILE_NAME:lattice_sandbox_game>")
     target_link_libraries(lattice_app_live PRIVATE Lattice::Dll lattice_warnings)
     add_dependencies(lattice_app_live lattice_app lattice_sandbox_game)

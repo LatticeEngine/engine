@@ -125,6 +125,10 @@ add_executable(lattice_tests
     Renderer/SkyLightTests.cpp
     Renderer/SkyTests.cpp
     Renderer/TemporalTests.cpp
+    Sandbox/DemoSceneTests.cpp
+    Sandbox/SandboxComponentsTests.cpp
+    ${PROJECT_SOURCE_DIR}/src/Sandbox/DemoScene.cpp
+    ${PROJECT_SOURCE_DIR}/src/Sandbox/SandboxComponents.cpp
     Scene/ComponentTests.cpp
     Scene/ComponentTypesTests.cpp
     Scene/FieldsTests.cpp
@@ -159,6 +163,9 @@ target_link_libraries(lattice_tests PRIVATE
 
 # "Support/DeviceTest.h", from every folder of tests.
 target_include_directories(lattice_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+# The components of the sandbox, which is a program: its files are compiled here too.
+target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Sandbox)
+target_compile_definitions(lattice_tests PRIVATE LATTICE_SANDBOX_ASSETS="${PROJECT_SOURCE_DIR}/src/Sandbox/Assets")
 # MaterialTests.cpp and SurfaceTests.cpp write a surface by hand and draw without a scene.
 target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Runtime/Renderer/Private/include)
 
