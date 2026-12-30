@@ -5,5 +5,5 @@ if(WIN32)
     add_subdirectory(ShaderTool)
 endif()
 
-# lattice_asset_tool turns models into .motif files (ADR-0026).
+# lattice_asset_tool turns models into .lmotif files (ADR-0026).
 add_subdirectory(AssetTool)

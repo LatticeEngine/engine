@@ -74,7 +74,7 @@ namespace {
 			assets = std::make_unique<AssetManager>(*device, *renderer, folder);
 			scene = std::make_unique<Scene>();
 			scene->addSystem(*renderer);
-			write("Car.motif", car());
+			write("Car.lmotif", car());
 		}
 
 		void TearDown() override
@@ -198,7 +198,7 @@ namespace {
 
 TEST_P(GpuAssetManager, AnInstanceIsTheTreeOfTheMotif)
 {
-	const MotifRef motif = assets->loadMotif("Car.motif");
+	const MotifRef motif = assets->loadMotif("Car.lmotif");
 	ASSERT_NE(motif, nullptr);
 	EXPECT_EQ(motif->name(), "Car");
 	EXPECT_EQ(motif->nodes().size(), 4u);
@@ -230,7 +230,7 @@ TEST_P(GpuAssetManager, AnInstanceIsTheTreeOfTheMotif)
 
 TEST_P(GpuAssetManager, InstancesShareTheMeshesAndNothingElse)
 {
-	const MotifRef motif = assets->loadMotif("Car.motif");
+	const MotifRef motif = assets->loadMotif("Car.lmotif");
 	ASSERT_NE(motif, nullptr);
 	Node& parking = scene->createNode("parking");
 	Node& first = motif->instantiate(*scene);
@@ -250,28 +250,28 @@ TEST_P(GpuAssetManager, InstancesShareTheMeshesAndNothingElse)
 
 TEST_P(GpuAssetManager, TheSamePathGivesTheSameMotif)
 {
-	const MotifRef motif = assets->loadMotif("Car.motif");
+	const MotifRef motif = assets->loadMotif("Car.lmotif");
 	ASSERT_NE(motif, nullptr);
-	std::filesystem::remove(folder / "Car.motif");	// read once
-	EXPECT_EQ(assets->loadMotif("Car.motif"), motif);
-	EXPECT_EQ(assets->loadMotif("Cars/../Car.motif"), motif);
+	std::filesystem::remove(folder / "Car.lmotif");	// read once
+	EXPECT_EQ(assets->loadMotif("Car.lmotif"), motif);
+	EXPECT_EQ(assets->loadMotif("Cars/../Car.lmotif"), motif);
 	EXPECT_EQ(assets->motifCount(), 1u);
 }
 
 TEST_P(GpuAssetManager, AFileThatCannotBeReadGivesNullAndSaysWhy)
 {
-	EXPECT_EQ(assets->loadMotif("Missing.motif"), nullptr);
-	expectError("Missing.motif");
+	EXPECT_EQ(assets->loadMotif("Missing.lmotif"), nullptr);
+	expectError("Missing.lmotif");
 
-	std::ofstream(folder / "Damaged.motif", std::ios::binary) << "not a motif at all";
-	EXPECT_EQ(assets->loadMotif("Damaged.motif"), nullptr);
-	expectError("Damaged.motif");
+	std::ofstream(folder / "Damaged.lmotif", std::ios::binary) << "not a motif at all";
+	EXPECT_EQ(assets->loadMotif("Damaged.lmotif"), nullptr);
+	expectError("Damaged.lmotif");
 
 	// A mesh the renderer refuses, after one it took.
 	MotifData motif = car();
 	motif.meshes[1].parts.push_back({});
-	write("Empty.motif", motif);
-	EXPECT_EQ(assets->loadMotif("Empty.motif"), nullptr);
+	write("Empty.lmotif", motif);
+	EXPECT_EQ(assets->loadMotif("Empty.lmotif"), nullptr);
 	expectError("Empty/Wheel");
 	EXPECT_EQ(assets->motifCount(), 0u);
 }
@@ -284,8 +284,8 @@ TEST_P(GpuAssetManager, EachPartHasItsMaterial)
 	data.materials = { { .name = "Glass", .twoSided = true, .masked = true, .alphaCutoff = 0.25f }, { .name = "Paint" } };
 	data.meshes[0].parts[0].material = 1;
 	data.meshes[0].parts[1].material = 0;
-	write("Car.motif", data);
-	const MotifRef motif = assets->loadMotif("Car.motif");
+	write("Car.lmotif", data);
+	const MotifRef motif = assets->loadMotif("Car.lmotif");
 	ASSERT_NE(motif, nullptr);
 	Node& first = motif->instantiate(*scene);
 	const std::vector<MeshComponent*> parts = first.findChild("Body")->getComponents<MeshComponent>();
@@ -332,7 +332,7 @@ TEST_P(GpuAssetManager, AMaterialLooksLikeTheOneMadeByHand)
 		SCOPED_TRACE(test.map);
 		MotifMaterial material = plain;
 		material.*test.index = 1;	// the first texture is not used
-		const std::string file = std::string(test.map) + ".motif";
+		const std::string file = std::string(test.map) + ".lmotif";
 		write(file.c_str(), cube(material, { flatTexture({ 1, 2, 3 }), flatTexture(test.color, test.isColor, test.isNormal) }));
 		const MotifRef motif = assets->loadMotif(file);
 		ASSERT_NE(motif, nullptr);
@@ -375,11 +375,11 @@ TEST_P(GpuAssetManager, TheSameImageInTwoMotifsIsOneTexture)
 {
 	const MotifTexture wood = flatTexture({ 200, 100, 50 }, true);
 	const MotifTexture metal = flatTexture({ 255, 90, 200 });
-	write("Table.motif", cube({ .name = "Wood", .baseColorMap = 0 }, { wood }));
-	write("Lamp.motif", cube({ .name = "Wood", .baseColorMap = 1, .ormMap = 0 }, { metal, wood }));
-	MotifRef table = assets->loadMotif("Table.motif");
+	write("Table.lmotif", cube({ .name = "Wood", .baseColorMap = 0 }, { wood }));
+	write("Lamp.lmotif", cube({ .name = "Wood", .baseColorMap = 1, .ormMap = 0 }, { metal, wood }));
+	MotifRef table = assets->loadMotif("Table.lmotif");
 	EXPECT_EQ(assets->textureCount(), 1u);
-	MotifRef lamp = assets->loadMotif("Lamp.motif");
+	MotifRef lamp = assets->loadMotif("Lamp.lmotif");
 	ASSERT_NE(table, nullptr);
 	ASSERT_NE(lamp, nullptr);
 	EXPECT_EQ(assets->textureCount(), 2u);
@@ -400,13 +400,13 @@ TEST_P(GpuAssetManager, TheSameImageInTwoMotifsIsOneTexture)
 TEST_P(GpuAssetManager, AMotifThatFailsLeavesNothing)
 {
 	const MotifTexture wood = flatTexture({ 200, 100, 50 }, true);
-	write("Table.motif", cube({ .name = "Wood", .baseColorMap = 0 }, { wood }));
+	write("Table.lmotif", cube({ .name = "Wood", .baseColorMap = 0 }, { wood }));
 	MotifData broken = cube({ .name = "Wood", .baseColorMap = 0 }, { wood, flatTexture({ 1, 2, 3 }) });
 	broken.meshes[0].parts.push_back({});	// a mesh the renderer refuses, after all the rest
-	write("Broken.motif", broken);
-	const MotifRef table = assets->loadMotif("Table.motif");
+	write("Broken.lmotif", broken);
+	const MotifRef table = assets->loadMotif("Table.lmotif");
 	ASSERT_NE(table, nullptr);
-	EXPECT_EQ(assets->loadMotif("Broken.motif"), nullptr);
+	EXPECT_EQ(assets->loadMotif("Broken.lmotif"), nullptr);
 	expectError("Broken/Cube");
 	EXPECT_EQ(assets->textureCount(), 1u);
 }
@@ -415,7 +415,7 @@ TEST_P(GpuAssetManager, AMotifThatFailsLeavesNothing)
 
 TEST_P(GpuAssetManager, AMotifStaysUntilItsLastInstanceIsGone)
 {
-	MotifRef motif = assets->loadMotif("Car.motif");
+	MotifRef motif = assets->loadMotif("Car.lmotif");
 	ASSERT_NE(motif, nullptr);
 	Node& first = motif->instantiate(*scene);
 	Node& second = motif->instantiate(*scene);
@@ -438,12 +438,12 @@ TEST_P(GpuAssetManager, AMotifStaysUntilItsLastInstanceIsGone)
 	EXPECT_EQ(assets->motifCount(), 0u);
 	EXPECT_EQ(renderer->mesh(wheel), nullptr);
 
-	EXPECT_NE(assets->loadMotif("Car.motif"), nullptr);	// read again
+	EXPECT_NE(assets->loadMotif("Car.lmotif"), nullptr);	// read again
 }
 
 TEST_P(GpuAssetManager, AReferenceIsEnoughToKeepAMotif)
 {
-	MotifRef motif = assets->loadMotif("Car.motif");
+	MotifRef motif = assets->loadMotif("Car.lmotif");
 	ASSERT_NE(motif, nullptr);
 	endFrame();
 	EXPECT_EQ(assets->motifCount(), 1u);
@@ -451,8 +451,8 @@ TEST_P(GpuAssetManager, AReferenceIsEnoughToKeepAMotif)
 	// Released and asked for again in the same frame: not read twice.
 	const Motif* before = motif.get();
 	motif.reset();
-	std::filesystem::remove(folder / "Car.motif");
-	motif = assets->loadMotif("Car.motif");
+	std::filesystem::remove(folder / "Car.lmotif");
+	motif = assets->loadMotif("Car.lmotif");
 	EXPECT_EQ(motif.get(), before);
 	motif.reset();
 	endFrame();
@@ -462,7 +462,7 @@ TEST_P(GpuAssetManager, AReferenceIsEnoughToKeepAMotif)
 // --- In an application ---
 
 namespace {
-	// Shows Car.motif of tests/Motifs, converted by the build, then destroys it.
+	// Shows Car.lmotif of tests/Motifs, converted by the build, then destroys it.
 	class MotifApp final : public lattice::engine::Application {
 	public:
 		using Application::Application;
@@ -475,7 +475,7 @@ namespace {
 			Node& camera = scene().createNode("camera");
 			camera.addComponent<Transform>(Vec3(-1.0f, 2.0f, -10.0f));
 			camera.addComponent<lattice::renderer::Camera>();
-			const MotifRef motif = assets().loadMotif("Car.motif");
+			const MotifRef motif = assets().loadMotif("Car.lmotif");
 			ASSERT_NE(motif, nullptr);
 			_car = &motif->instantiate(scene());
 		}

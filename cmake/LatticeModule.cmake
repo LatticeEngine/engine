@@ -378,7 +378,7 @@ endfunction()
 #     FLIP_GREEN        optional: their normal maps were made for DirectX or Unreal, whose green goes down
 # )
 #
-# Turns each model into assets/<Name>.motif next to <target>'s executable (ADR-0026, section 2), with
+# Turns each model into assets/<Name>.lmotif next to <target>'s executable (ADR-0026, section 2), with
 # lattice_asset_tool. It runs again when the model, one of the files it reads (.bin, .mtl, images) or the tool changes, and
 # a model that cannot be read fails the build. Call it once per set of options.
 function(lattice_add_motifs target)
@@ -417,15 +417,15 @@ function(lattice_add_motifs target)
         get_filename_component(fileName ${source} NAME)
         get_filename_component(name ${source} NAME_WLE)
 
-        # Two files would write the same .motif. Windows does not see the case.
+        # Two files would write the same .lmotif. Windows does not see the case.
         string(TOLOWER ${name} lowerName)
         if(lowerName IN_LIST names)
             message(FATAL_ERROR "lattice_add_motifs(${target}): there are two models named ${name}")
         endif()
         list(APPEND names ${lowerName})
 
-        set(output "${outputDir}/${name}.motif")
-        set(depfile "${intermediateDir}/${name}.motif.d")
+        set(output "${outputDir}/${name}.lmotif")
+        set(depfile "${intermediateDir}/${name}.lmotif.d")
         add_custom_command(
             OUTPUT ${output}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${outputDir} ${intermediateDir}

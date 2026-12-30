@@ -37,7 +37,7 @@ namespace {
 
 TEST(Motifs, AModelIsConvertedByTheBuild)
 {
-	const std::optional<MotifData> motif = load("Car.motif");
+	const std::optional<MotifData> motif = load("Car.lmotif");
 	ASSERT_TRUE(motif.has_value());
 	ASSERT_EQ(motif->nodes.size(), 3u);
 	EXPECT_EQ(motif->nodes[0].name, "Car");
@@ -71,7 +71,7 @@ TEST(Motifs, AModelIsConvertedByTheBuild)
 
 TEST(Motifs, AnFbxFileIsConvertedToMetresAndToItsAxes)
 {
-	const std::optional<MotifData> motif = load("Sign.motif");
+	const std::optional<MotifData> motif = load("Sign.lmotif");
 	ASSERT_TRUE(motif.has_value());
 	ASSERT_EQ(motif->nodes.size(), 1u);
 	EXPECT_EQ(motif->nodes[0].name, "Sign");
@@ -86,7 +86,7 @@ TEST(Motifs, AnFbxFileIsConvertedToMetresAndToItsAxes)
 
 TEST(Motifs, AnObjFileIsReadWithItsMaterials)
 {
-	const std::optional<MotifData> motif = load("Roof.motif");
+	const std::optional<MotifData> motif = load("Roof.lmotif");
 	ASSERT_TRUE(motif.has_value());
 	EXPECT_EQ(motif->nodes.at(0).name, "Roof");
 	const lattice::geometry::AABB box = lattice::renderer::computeBounds(motif->meshes.at(0).parts.at(0).triangles);
@@ -98,7 +98,7 @@ TEST(Motifs, AnObjFileIsReadWithItsMaterials)
 
 TEST(Motifs, TheOptionsOfTheBuildAreApplied)
 {
-	const std::optional<MotifData> motif = load("Centimetres.motif");
+	const std::optional<MotifData> motif = load("Centimetres.lmotif");
 	ASSERT_TRUE(motif.has_value());
 	expectNear(motif->nodes.at(0).position, Vec3(-1.0f, 0.0f, 0.0f));	// 100 cm
 	EXPECT_EQ(motif->nodes[0].scale, Vec3(1.0f, 1.0f, 1.0f));

@@ -55,7 +55,7 @@ namespace lattice::asset {
 
 	MotifRef AssetManager::loadMotif(const std::filesystem::path& path)
 	{
-		// "Cars/../Car.motif" is "Car.motif".
+		// "Cars/../Car.lmotif" is "Car.lmotif".
 		const std::filesystem::path normal = path.lexically_normal();
 		const std::string key = toText(normal);
 		if (const auto found = _motifs.find(key); found != _motifs.end())

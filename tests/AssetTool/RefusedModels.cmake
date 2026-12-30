@@ -5,7 +5,7 @@
 cmake_minimum_required(VERSION 3.20)
 file(REMOVE_RECURSE ${WORK_DIR})
 file(MAKE_DIRECTORY "${WORK_DIR}/a folder")
-set(output ${WORK_DIR}/Out.motif)
+set(output ${WORK_DIR}/Out.lmotif)
 
 # run(<name> <expected text of the error, empty if it must be accepted> <arguments> ...)
 function(run name expected)
@@ -31,7 +31,7 @@ file(COPY ${MODELS_DIR}/Car.gltf ${MODELS_DIR}/Car.bin ${MODELS_DIR}/Paint.png D
 set(car "${WORK_DIR}/a folder/Car.gltf")
 run(Car "" --input ${car} --output ${output} --depfile ${WORK_DIR}/Car.d --scale 0.5)
 file(READ ${WORK_DIR}/Car.d list)
-foreach(expected "Out.motif:" "a\\ folder/Car.gltf" "a\\ folder/Car.bin" "a\\ folder/Paint.png")
+foreach(expected "Out.lmotif:" "a\\ folder/Car.gltf" "a\\ folder/Car.bin" "a\\ folder/Paint.png")
     string(FIND "${list}" "${expected}" position)
     if(position EQUAL -1)
         message(SEND_ERROR "the list of files does not have ${expected}: ${list}")

@@ -36,7 +36,7 @@ namespace lattice::asset {
 		AssetManager(const AssetManager&) = delete;
 		AssetManager& operator=(const AssetManager&) = delete;
 
-		/// The motif of a .motif file, whose path is relative to the folder of the assets. Asking twice for the
+		/// The motif of a .lmotif file, whose path is relative to the folder of the assets. Asking twice for the
 		/// same one gives the same motif, read once. Null if it fails: the reason is in the log.
 		///
 		/// It stays as long as a MotifRef or one of its instances does. Keep the MotifRef of a model that comes

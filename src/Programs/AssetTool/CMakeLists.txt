@@ -1,4 +1,4 @@
-# lattice_asset_tool: turns a model made by an artist into a .motif file (ADR-0026, sections 2 and 3).
+# lattice_asset_tool: turns a model made by an artist into a .lmotif file (ADR-0026, sections 2 and 3).
 # lattice_add_motifs runs it during the build.
 
 add_subdirectory(Libraries)

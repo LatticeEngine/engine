@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file
-/// The .motif file (ADR-0026, sections 1 and 8): a tree of nodes, the meshes they show, their materials
+/// The .lmotif file (ADR-0026, sections 1 and 8): a tree of nodes, the meshes they show, their materials
 /// and their images. Written by lattice_asset_tool at build time, read by the AssetManager.
 ///
 /// Layout, little-endian, written field by field like a .shader file:
@@ -34,7 +34,7 @@
 #include "Renderer/Mesh.h"
 
 namespace lattice::asset {
-	/// The first four bytes of every .motif file.
+	/// The first four bytes of every .lmotif file.
 	inline constexpr std::array<char, 4> kMotifFileMagic{ 'L', 'T', 'M', 'O' };
 
 	/// The layout version. Raised at every change of the layout: an older file is refused.
@@ -95,7 +95,7 @@ namespace lattice::asset {
 		std::vector<std::vector<std::byte>> levels;
 	};
 
-	/// A whole .motif file. The nodes are a list and not a tree, each one knowing its parent: parents come
+	/// A whole .lmotif file. The nodes are a list and not a tree, each one knowing its parent: parents come
 	/// before their children, so one pass from the first to the last can create them all.
 	struct MotifData {
 		std::vector<MotifNode> nodes;
@@ -104,11 +104,11 @@ namespace lattice::asset {
 		std::vector<MotifTexture> textures;
 	};
 
-	/// Builds the whole .motif file in memory, in the layout above. The indices are written as they are: it
+	/// Builds the whole .lmotif file in memory, in the layout above. The indices are written as they are: it
 	/// is the reader that refuses the ones that point to nothing.
 	[[nodiscard]] std::vector<std::byte> encodeMotifFile(const MotifData& motif);
 
-	/// Reads a .motif file from its bytes. Returns nothing, and logs an error naming sourceName in category
+	/// Reads a .lmotif file from its bytes. Returns nothing, and logs an error naming sourceName in category
 	/// Asset, if the file is not a valid one: wrong magic, another version, cut or too long, a parent that is
 	/// not before its child, a mesh, a vertex, a material or a texture that does not exist, indices that
 	/// do not make whole triangles, or a texture the GPU would refuse. What it returns can be used without checking any index again.

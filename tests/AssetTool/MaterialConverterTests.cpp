@@ -102,7 +102,7 @@ TEST_F(MaterialConverter, OnlyWhatIsUsedIsKept)
 	model.materials.resize(4);
 	model.materials[0].name = "Unused";
 	model.materials[1] = { .name = "Paint", .baseColor = Vec4(0.1f, 0.2f, 0.3f, 0.4f), .emissive = Vec3(5.0f, 6.0f, 7.0f), .metallic = 0.8f, .roughness = 0.9f, .twoSided = true, .masked = true, .alphaCutoff = 0.3f };
-	model.materials[3].name = std::string(70000, 'x');	// longer than a .motif file can say
+	model.materials[3].name = std::string(70000, 'x');	// longer than a .lmotif file can say
 	model.materials[0].baseColorMap = 0;
 	model.images.push_back({ "Damaged", {} });	// never read
 	MotifData motif = motifWith({ 3, kNoIndex, 1, 3 });

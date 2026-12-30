@@ -12,7 +12,7 @@
 #include "IO/ByteReader.h"
 #include "Logging/Logger.h"
 
-// ADR-0026, section 8: the .motif file, in memory.
+// ADR-0026, section 8: the .lmotif file, in memory.
 
 namespace {
 	using lattice::Logger;
@@ -290,7 +290,7 @@ TEST_F(MotifFileDecoding, GivesBackWhatWasEncoded)
 {
 	const MotifData expected = car();
 	const std::vector<std::byte> file = encodeMotifFile(expected);
-	const std::optional<MotifData> motif = decodeMotifFile(file, "Car.motif");
+	const std::optional<MotifData> motif = decodeMotifFile(file, "Car.lmotif");
 	ASSERT_TRUE(motif.has_value());
 	EXPECT_TRUE(errors.empty());
 
@@ -341,7 +341,7 @@ TEST_F(MotifFileDecoding, GivesBackWhatWasEncoded)
 
 TEST_F(MotifFileDecoding, AnEmptyMotifIsValid)
 {
-	const std::optional<MotifData> motif = decodeMotifFile(encodeMotifFile({}), "Empty.motif");
+	const std::optional<MotifData> motif = decodeMotifFile(encodeMotifFile({}), "Empty.lmotif");
 	ASSERT_TRUE(motif.has_value());
 	EXPECT_TRUE(motif->nodes.empty());
 	EXPECT_TRUE(motif->meshes.empty());
@@ -352,11 +352,11 @@ TEST_F(MotifFileDecoding, AnotherKindOfFileOrVersionIsRefused)
 {
 	std::vector<std::byte> file = encodeMotifFile(car());
 	file[2] = std::byte{ 'S' };
-	expectRefused(file, "Magic.motif", "not a motif file");
+	expectRefused(file, "Magic.lmotif", "not a motif file");
 
 	file = encodeMotifFile(car());
 	setU32(file, 4, kMotifFileVersion + 1);
-	expectRefused(file, "Version.motif", "build the project again");
+	expectRefused(file, "Version.lmotif", "build the project again");
 }
 
 TEST_F(MotifFileDecoding, AFileCutAnywhereIsRefused)
@@ -374,7 +374,7 @@ TEST_F(MotifFileDecoding, BytesAfterTheEndAreRefused)
 {
 	std::vector<std::byte> file = encodeMotifFile(car());
 	file.push_back(std::byte{ 0 });
-	expectRefused(file, "Long.motif", "1 bytes after its end");
+	expectRefused(file, "Long.lmotif", "1 bytes after its end");
 }
 
 TEST_F(MotifFileDecoding, AParentMustBeBeforeItsChild)
@@ -390,22 +390,22 @@ TEST_F(MotifFileDecoding, AMeshOrAVertexMustExist)
 {
 	MotifData motif = car();
 	motif.nodes[2].mesh = 2;
-	expectRefused(encodeMotifFile(motif), "Mesh.motif", "node 2 (Right) shows mesh 2");
+	expectRefused(encodeMotifFile(motif), "Mesh.lmotif", "node 2 (Right) shows mesh 2");
 
 	motif = car();
 	motif.meshes[0].parts[1].triangles.indices[1] = 3;
-	expectRefused(encodeMotifFile(motif), "Vertex.motif", "part 1 of mesh Body uses vertex 3");
+	expectRefused(encodeMotifFile(motif), "Vertex.lmotif", "part 1 of mesh Body uses vertex 3");
 
 	motif = car();
 	motif.meshes[1].parts[0].triangles.indices.pop_back();
-	expectRefused(encodeMotifFile(motif), "Triangles.motif", "whole triangles");
+	expectRefused(encodeMotifFile(motif), "Triangles.lmotif", "whole triangles");
 }
 
 TEST_F(MotifFileDecoding, AMaterialOrATextureMustExist)
 {
 	MotifData motif = car();
 	motif.meshes[1].parts[0].material = 2;
-	expectRefused(encodeMotifFile(motif), "Material.motif", "part 0 of mesh Wheel has material 2");
+	expectRefused(encodeMotifFile(motif), "Material.lmotif", "part 0 of mesh Wheel has material 2");
 	int number = 0;	// the log says the same thing only once in a row
 	for (std::uint32_t MotifMaterial::* map : { &MotifMaterial::baseColorMap, &MotifMaterial::normalMap, &MotifMaterial::ormMap, &MotifMaterial::emissiveMap }) {
 		motif = car();
@@ -420,7 +420,7 @@ TEST_F(MotifFileDecoding, AnUnknownFlagIsRefused)
 	motif.materials = { { .name = "Wood" } };
 	std::vector<std::byte> file = encodeMotifFile(motif);
 	setU32(file, file.size() - 4, 4);
-	expectRefused(file, "Flags.motif", "material 0 (Wood) has flags 4");
+	expectRefused(file, "Flags.lmotif", "material 0 (Wood) has flags 4");
 }
 
 TEST_F(MotifFileDecoding, ATextureTheGpuWouldRefuseIsRefused)
@@ -428,7 +428,7 @@ TEST_F(MotifFileDecoding, ATextureTheGpuWouldRefuseIsRefused)
 	const auto expectTextureRefused = [this](const MotifTexture& texture) {
 		MotifData motif;
 		motif.textures = { texture };
-		expectRefused(encodeMotifFile(motif), "Texture.motif", "texture 0 (Wood)");
+		expectRefused(encodeMotifFile(motif), "Texture.lmotif", "texture 0 (Wood)");
 	};
 	expectTextureRefused({ "Wood", 0, Format::RGBA8Unorm, 4, 4, { blocks(4, 0) } });
 	expectTextureRefused({ "Wood", 0, static_cast<Format>(200), 4, 4, { blocks(1, 0) } });
@@ -444,17 +444,17 @@ TEST_F(MotifFileDecoding, HugeCountsDoNotTakeTheMemory)
 	constexpr std::uint32_t kHuge = 0xFFFFFFFF;
 	std::vector<std::byte> file = encodeMotifFile({});
 	setU32(file, 8, kHuge);
-	expectRefused(file, "Nodes.motif", "nodes it announces");
+	expectRefused(file, "Nodes.lmotif", "nodes it announces");
 	file = encodeMotifFile({});
 	setU32(file, 12, kHuge);
-	expectRefused(file, "Meshes.motif", "meshes it announces");
+	expectRefused(file, "Meshes.lmotif", "meshes it announces");
 
 	file = encodeMotifFile({});
 	setU32(file, 16, kHuge);
-	expectRefused(file, "Materials.motif", "materials it announces");
+	expectRefused(file, "Materials.lmotif", "materials it announces");
 	file = encodeMotifFile({});
 	setU32(file, 20, kHuge);
-	expectRefused(file, "Textures.motif", "textures it announces");
+	expectRefused(file, "Textures.lmotif", "textures it announces");
 
 	// After the header: a name of 0 bytes, the parts, then the material, the vertices and the indices of the first one.
 	MotifData motif;
@@ -468,7 +468,7 @@ TEST_F(MotifFileDecoding, HugeCountsDoNotTakeTheMemory)
 	file = encodeMotifFile(motif);
 	setU32(file, 34, 0x55555555);
 	setU32(file, 38, 4);
-	expectRefused(file, "Overflow.motif", "ends in the middle");
+	expectRefused(file, "Overflow.lmotif", "ends in the middle");
 }
 
 TEST_F(MotifFileDecoding, AWrongByteNeverGivesAWrongIndex)
@@ -481,7 +481,7 @@ TEST_F(MotifFileDecoding, AWrongByteNeverGivesAWrongIndex)
 		for (const int value : { 0, 1, 3, 0x7F, 0xFF }) {
 			std::vector<std::byte> wrong = file;
 			wrong[i] = static_cast<std::byte>(value);
-			const std::optional<MotifData> motif = decodeMotifFile(wrong, "Wrong.motif");
+			const std::optional<MotifData> motif = decodeMotifFile(wrong, "Wrong.lmotif");
 			if (!motif)
 				continue;
 			++accepted;

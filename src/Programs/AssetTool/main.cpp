@@ -1,8 +1,8 @@
 /// @file
-/// lattice_asset_tool (ADR-0026, section 2): reads a model made by an artist and writes the .motif file
+/// lattice_asset_tool (ADR-0026, section 2): reads a model made by an artist and writes the .lmotif file
 /// that the engine loads.
 ///
-///     lattice_asset_tool --input <file.gltf|file.glb|file.fbx|file.obj> --output <file.motif>
+///     lattice_asset_tool --input <file.gltf|file.glb|file.fbx|file.obj> --output <file.lmotif>
 ///                        [--depfile <file.d>] [--scale <metres in one unit of the file>]
 ///                        [--flip-green]
 ///

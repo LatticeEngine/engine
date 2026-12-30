@@ -289,8 +289,8 @@ namespace
 			_camera->node().addComponent<TitleStats>(window(), *_camera, renderer());
 			makeObjects(crateImage, tileNormals);
 			makeCar();
-			placeModel("Spot.motif", Vec3(-2.6f, 0.368f, 1.7f), 150.0f, 1.0f);	// its origin is at its middle
-			placeModel("Fern.motif", Vec3(2.4f, 0.0f, 1.8f), 0.0f, 0.8f);
+			placeModel("Spot.lmotif", Vec3(-2.6f, 0.368f, 1.7f), 150.0f, 1.0f);	// its origin is at its middle
+			placeModel("Fern.lmotif", Vec3(2.4f, 0.0f, 1.8f), 0.0f, 0.8f);
 			makeLights();
 		}
 
@@ -404,7 +404,7 @@ namespace
 
 		void makeCar()
 		{
-			const lattice::asset::MotifRef motif = assets().loadMotif("Car.motif");
+			const lattice::asset::MotifRef motif = assets().loadMotif("Car.lmotif");
 			if (motif == nullptr)
 				return;	// the reason is in the log
 			constexpr float kSecondsPerLap = 24.0f;

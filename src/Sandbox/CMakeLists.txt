@@ -14,7 +14,7 @@ lattice_add_assets(lattice_app FILES
     Assets/TileNormals.png
 )
 
-# The models, converted into assets/*.motif (ADR-0026): one of each format. Assets/README.md says where they come from.
+# The models, converted into assets/*.lmotif (ADR-0026): one of each format. Assets/README.md says where they come from.
 lattice_add_motifs(lattice_app FILES
     Assets/Car.glb
     Assets/Fern.fbx

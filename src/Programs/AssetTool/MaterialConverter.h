@@ -23,6 +23,6 @@ namespace lattice::assettool {
 	/// which.
 	[[nodiscard]] bool convertMaterials(const SourceModel& model, bool flipGreen, asset::MotifData& motif, Report& report);
 
-	/// name, cut if it is too long for a .motif file, which writes its length on 16 bits.
+	/// name, cut if it is too long for a .lmotif file, which writes its length on 16 bits.
 	[[nodiscard]] std::string shorten(const std::string& name);
 }
