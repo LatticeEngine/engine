@@ -10,6 +10,9 @@ namespace lattice {
     /// `friend class Singleton<T>;`. The instance is a function-local static: its creation is
     /// thread-safe, and it is destroyed at the end of the program.
     ///
+    /// The program and its DLLs share the same instance (ADR-0029, section 9): only one .cpp compiles getInstance() for T, see
+    /// LatticeSingletonImpl.h. Without it, the linker does not find getInstance().
+    ///
     /// ```cpp
     /// class Logger : public Singleton<Logger> {
     ///     friend class Singleton<Logger>;
@@ -22,11 +25,7 @@ namespace lattice {
     {
     public:
         /// The instance, created on the first call.
-        static T& getInstance()
-        {
-            static T instance;
-            return instance;
-        }
+        static T& getInstance();
 
         Singleton(const Singleton&) = delete;
         Singleton& operator=(const Singleton&) = delete;

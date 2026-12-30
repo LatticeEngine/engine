@@ -4,9 +4,11 @@
 lattice_add_module(Engine
     SOURCES
         Private/source/Engine/Application.cpp
+        Private/source/Engine/GameLibrary.cpp
         Private/source/Engine/ImageTexture.cpp
     HEADERS
         Public/include/Engine/Application.h
+        Public/include/Engine/GameLibrary.h
         Public/include/Engine/ImageTexture.h
     PUBLIC_DEPS
         Lattice::Asset

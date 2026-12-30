@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
 #include <format>
 #include <numbers>
 #include <optional>
@@ -16,6 +17,7 @@
 #include "Engine/Application.h"
 #include "Engine/ImageTexture.h"
 #include "Image/Image.h"
+#include "LiveComponent.h"
 #include "Logging/Logger.h"
 #include "Math/Color.h"
 #include "Math/MathsGeneral.h"
@@ -51,6 +53,8 @@
 // on or off, 8 the shadows, 9 the screen reflections, Up and Down to move the sun, Escape to quit.
 //
 // Started with -d3d12 or -vulkan, it uses this graphics API.
+//
+// lattice_app_live is the same program, but Game/Game.cpp turns the crate: SANDBOX_GAME is the name of its DLL.
 
 namespace
 {
@@ -325,6 +329,15 @@ namespace
 			}
 		}
 
+#ifdef SANDBOX_GAME
+		// Once per frame, after the updates: no component is running, so one can be destroyed.
+		void onRender(float /*alpha*/) override
+		{
+			if (_crateSpin && _crateSpin->update())
+				LATTICE_LOG_INFO(Core, "The game was loaded: the crate has a new Spin");
+		}
+#endif
+
 	private:
 		// What the editor will be able to add to a node, with the fields of each.
 		void logComponentTypes()
@@ -370,7 +383,12 @@ namespace
 			Node& crate = scene().createNode("crate");
 			crate.addComponent<Transform>(Vec3(0.0f, 0.5f, 1.5f));
 			crate.addComponent<MeshComponent>(_cube, wood);
+#ifdef SANDBOX_GAME
+			const std::filesystem::path folder = lattice::platform::executableDirectory();
+			_crateSpin.emplace(folder / SANDBOX_GAME, folder / "loaded", scene(), crate.handle(), "Spin");
+#else
 			crate.addComponent<Spin>(12.0f);
+#endif
 
 			// Two rows of spheres, from polished on the left to matte on the right: plastic, then gold.
 			_sphere = renderer().createMesh(lattice::renderer::makeSphere(0.4f, 32, 16), "Sphere");
@@ -541,6 +559,9 @@ namespace
 		}
 
 		Camera* _camera = nullptr;	// belongs to the scene
+#ifdef SANDBOX_GAME
+		std::optional<sandbox::LiveComponent> _crateSpin;	// destroyed before the scene, which belongs to Application
+#endif
 		bool _hasShadows = true;
 		float _sunHeight = 25.0f;	// above the horizon, in degrees
 		MeshHandle _cube;

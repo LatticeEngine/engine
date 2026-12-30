@@ -71,6 +71,7 @@ add_executable(lattice_tests
     Math/MatrixTests.cpp
     Math/QuaternionTests.cpp
     Math/VectorTests.cpp
+    Platform/DynamicLibraryTests.cpp
     Platform/EventTests.cpp
     Platform/ExecutableDirectoryTests.cpp
     Platform/UserDataDirectoryTests.cpp
@@ -243,8 +244,19 @@ lattice_add_motifs(lattice_tests FILES
     FLIP_GREEN
 )
 
+# A DLL that DynamicLibraryTests.cpp loads. It does not use the engine.
+add_library(lattice_sample_library MODULE Platform/SampleLibrary.cpp)
+target_link_libraries(lattice_sample_library PRIVATE lattice_warnings)
+set_target_properties(lattice_sample_library PROPERTIES FOLDER Tests)
+add_dependencies(lattice_tests lattice_sample_library)
+target_compile_definitions(lattice_tests PRIVATE LATTICE_SAMPLE_LIBRARY="$<TARGET_FILE:lattice_sample_library>")
+
 include(GoogleTest)
 gtest_discover_tests(lattice_tests)
+
+if(TARGET lattice_dll)
+    add_subdirectory(Dll)
+endif()
 
 # The shaders lattice_shader_tool must refuse, and why (ADR-0018, section 4; ADR-0020, section 8).
 if(LATTICE_DXC)

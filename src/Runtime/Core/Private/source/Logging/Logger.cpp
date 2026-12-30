@@ -2,7 +2,11 @@
 
 #include <chrono>
 
+#include "LatticeSingletonImpl.h"
 #include "Logging/Sink/ConsoleSink.h"
+
+// The only Logger, for the program and its DLLs.
+template class lattice::Singleton<lattice::logging::Logger>;
 
 namespace lattice::logging {
 	Logger::Logger() :

@@ -13,6 +13,7 @@ lattice_add_module(Core
     HEADERS
         Public/include/LatticeAssert.h
         Public/include/LatticeSingleton.h
+        Public/include/LatticeSingletonImpl.h
         Public/include/IO/ByteReader.h
         Public/include/IO/ByteWriter.h
         Public/include/Memory/RangeAllocator.h

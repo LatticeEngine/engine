@@ -3,11 +3,13 @@
 lattice_add_module(Platform
     SOURCES
         Private/source/Platform/Input.cpp
+        Private/source/Platform/Windows/Win32DynamicLibrary.cpp
         Private/source/Platform/Windows/Win32EventQueue.cpp
         Private/source/Platform/Windows/Win32Input.cpp
         Private/source/Platform/Windows/Win32Platform.cpp
         Private/source/Platform/Windows/Win32Window.cpp
     HEADERS
+        Public/include/Platform/DynamicLibrary.h
         Public/include/Platform/Event.h
         Public/include/Platform/Input.h
         Public/include/Platform/Key.h
