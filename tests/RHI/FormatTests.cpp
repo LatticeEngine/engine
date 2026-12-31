@@ -25,6 +25,8 @@ TEST(Format, TheOthersHaveAPixelSizeAndNoBlocks)
 {
 	EXPECT_EQ(blockSize(Format::BGRA8UnormSrgb), 0u);
 	EXPECT_EQ(bytesPerPixel(Format::BGRA8UnormSrgb), 4u);
+	EXPECT_EQ(blockSize(Format::R8Unorm), 0u);
+	EXPECT_EQ(bytesPerPixel(Format::R8Unorm), 1u);
 	// From RGBA8Unorm, the first after Unknown, to RG16Float, the last before the compressed ones.
 	for (int value = 1; value <= 10; ++value) {
 		EXPECT_EQ(blockSize(static_cast<Format>(value)), 0u) << value;

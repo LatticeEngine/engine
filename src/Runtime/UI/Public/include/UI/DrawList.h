@@ -4,16 +4,23 @@
 /// DrawList: what an interface draws in one frame, as triangles (ADR-0029, section 7).
 
 #include <cstdint>
+#include <string_view>
 #include <vector>
 
 #include "Math/Vector.h"
 #include "UI/Rect.h"
 
 namespace lattice::ui {
+	class Font;
+	class GlyphAtlas;
+
 	/// A corner of a triangle, as the GPU reads it.
 	struct Vertex {
 		math::Vec2 position;	///< in pixels, from the top left corner of the window
 		math::Vec4 color;		///< linear, already multiplied by its alpha: see rhi::BlendMode::Premultiplied
+		/// Which point of the image of the GlyphAtlas it shows, in pixels of that image. The middle of its first pixel, which is always
+		/// full, gives the colour alone.
+		math::Vec2 imagePosition{ 0.5f, 0.5f };
 	};
 
 	/// Triangles that follow each other in the list and are cut by the same rectangle: one draw of the GPU.
@@ -46,6 +53,17 @@ namespace lattice::ui {
 		/// @param color linear, not multiplied by its alpha: (1, 0, 0, 0.5) is a red glass.
 		void addRect(const Rect& rect, const math::Vec4& color);
 
+		/// Adds a line of text, one rectangle for each letter that can be seen.
+		///
+		/// The letters are put on whole pixels, or they would be blurred.
+		/// @param atlas keeps the image of the letters; the same one for all the texts of a list.
+		/// @param text UTF-8, on one line.
+		/// @param position the top left corner of the line, in pixels: see Font::ascent.
+		/// @param size of the letters, in pixels: see Font.
+		/// @param color as for addRect.
+		/// @return The width of the text, in pixels: the next one can start there.
+		float addText(GlyphAtlas& atlas, const Font& font, std::string_view text, const math::Vec2& position, float size, const math::Vec4& color);
+
 		/// What is added from now on is cut by rect, and still by the clips before it: a child never goes out of its parent.
 		void pushClip(const Rect& rect);
 		/// Back to the clip before the last pushClip.
@@ -59,6 +77,9 @@ namespace lattice::ui {
 		[[nodiscard]] const std::vector<DrawCommand>& commands() const noexcept { return _commands; }
 
 	private:
+		// Two triangles, which show the part image of the atlas. A part without a size is one point, the same for all the rectangle.
+		void addQuad(const Rect& rect, const Rect& image, const math::Vec4& color);
+
 		std::vector<Vertex> _vertices;
 		std::vector<std::uint32_t> _indices;
 		std::vector<DrawCommand> _commands;

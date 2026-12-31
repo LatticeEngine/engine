@@ -87,7 +87,7 @@ TEST_F(RhiTextureDesc, EachUsageHasItsFormats)
 		EXPECT_TRUE(isValid(make(TextureUsage::Storage, format)));
 	expectRefused(make(TextureUsage::Storage, Format::RGBA8UnormSrgb), "format of a storage texture");
 
-	for (const Format format : { Format::RGBA8Unorm, Format::RGBA8UnormSrgb, Format::BC5Unorm, Format::BC7Unorm, Format::BC7UnormSrgb }) {
+	for (const Format format : { Format::RGBA8Unorm, Format::RGBA8UnormSrgb, Format::R8Unorm, Format::BC5Unorm, Format::BC7Unorm, Format::BC7UnormSrgb }) {
 		TextureDesc desc = make(TextureUsage::Sampled, format);
 		desc.levels = { &kLevel, 1 };
 		EXPECT_TRUE(isValid(desc));

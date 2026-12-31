@@ -28,7 +28,8 @@ namespace lattice::rhi {
 		BC5Unorm = 11,		///< compressed, 2 channels read as [0, 1]: normals, whose third channel the shader computes (ADR-0026)
 		BC7Unorm = 12,		///< compressed, 4 channels read as [0, 1]: data, such as occlusion, roughness and metal (ADR-0026)
 		BC7UnormSrgb = 13,	///< BC7Unorm holding sRGB colours: linear once read by a shader (ADR-0026)
-		BGRA8UnormSrgb = 14	///< RGBA8UnormSrgb with blue first in memory, the only order many Vulkan drivers offer for the back buffer. The same for a shader: only who reads the bytes sees it (ADR-0027, section 4)
+		BGRA8UnormSrgb = 14,	///< RGBA8UnormSrgb with blue first in memory, the only order many Vulkan drivers offer for the back buffer. The same for a shader: only who reads the bytes sees it (ADR-0027, section 4)
+		R8Unorm = 15		///< 1 channel of 8 bits read as [0, 1], for a sampled texture: how much a letter covers each pixel (ADR-0029)
 	};
 
 	/// The size of one pixel, or of one field of a vertex; 0 for Unknown, and for the compressed formats,
@@ -51,6 +52,7 @@ namespace lattice::rhi {
 		case Format::BC7Unorm:       return 0;
 		case Format::BC7UnormSrgb:   return 0;
 		case Format::BGRA8UnormSrgb: return 4;
+		case Format::R8Unorm:        return 1;
 		}
 		return 0;
 	}
@@ -76,6 +78,7 @@ namespace lattice::rhi {
 		case Format::R32Uint:
 		case Format::RG16Float:
 		case Format::BGRA8UnormSrgb:
+		case Format::R8Unorm:
 			return 0;
 		}
 		return 0;

@@ -3,13 +3,22 @@
 lattice_add_module(UI
     SOURCES
         Private/source/UI/DrawList.cpp
+        Private/source/UI/Font.cpp
+        Private/source/UI/GlyphAtlas.cpp
         Private/source/UI/Painter.cpp
         Private/source/UI/Rect.cpp
+        Private/source/UI/RowPacker.cpp
     HEADERS
         Public/include/UI/DrawList.h
+        Public/include/UI/Font.h
+        Public/include/UI/GlyphAtlas.h
         Public/include/UI/Painter.h
         Public/include/UI/Rect.h
+        Public/include/UI/RowPacker.h
     PUBLIC_DEPS
         Lattice::Core
         Lattice::RHI
 )
+
+# stb_truetype, for Font.cpp only: no other file sees it.
+target_include_directories(lattice_ui SYSTEM PRIVATE ${PROJECT_SOURCE_DIR}/third_party/stb)

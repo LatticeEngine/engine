@@ -26,9 +26,9 @@ namespace lattice::rhi {
 		bool isValidSampled(const TextureDesc& desc)
 		{
 			const std::uint32_t block = blockSize(desc.format);	// 0: not compressed
-			if (block == 0 && desc.format != Format::RGBA8Unorm && desc.format != Format::RGBA8UnormSrgb)
+			if (block == 0 && desc.format != Format::RGBA8Unorm && desc.format != Format::RGBA8UnormSrgb && desc.format != Format::R8Unorm)
 			{
-				LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a sampled texture must be RGBA8Unorm, RGBA8UnormSrgb, BC5Unorm, BC7Unorm or BC7UnormSrgb", desc.name);
+				LATTICE_LOG_ERROR(Renderer, "Could not create texture \"{}\": the format of a sampled texture must be RGBA8Unorm, RGBA8UnormSrgb, R8Unorm, BC5Unorm, BC7Unorm or BC7UnormSrgb", desc.name);
 				return false;
 			}
 

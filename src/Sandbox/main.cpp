@@ -67,6 +67,9 @@ namespace
 		TitleStats(lattice::platform::Window& window, const Camera& camera, const lattice::renderer::Renderer& renderer)
 			: _window(&window), _camera(&camera), _renderer(&renderer) {}
 
+		// Of the last second.
+		[[nodiscard]] float framesPerSecond() const { return _framesPerSecond; }
+
 		void fixedUpdate(float /*fixedDeltaTime*/) override { ++_steps; }
 
 		void update(float deltaTime) override
@@ -75,6 +78,7 @@ namespace
 			_elapsed += deltaTime;
 			if (_elapsed < 1.0f)	// once per second, not every frame
 				return;
+			_framesPerSecond = static_cast<float>(_frames) / _elapsed;
 			const std::string antiAliasing = _camera->antiAliasing() == AntiAliasing::None ? "no anti-aliasing"
 				: std::format("scene at {:.0f} %, sharpness {}", _camera->renderScale() * 100.0f, _camera->sharpness());
 			const lattice::renderer::RenderStats& stats = _renderer->stats();
@@ -82,7 +86,7 @@ namespace
 			if (stats.shadowCoarser > 0)	// the pool is too small
 				shadows += std::format(", {} levels coarser", stats.shadowCoarser);
 			const std::string_view reflections = _renderer->reflectionSettings().screen ? "screen reflections" : "sky reflections";
-			_window->setTitle(std::format("Lattice Sandbox | {:.0f} FPS | {:.0f} fixed steps/s | {} | {} | {}", _frames / _elapsed, _steps / _elapsed, antiAliasing, shadows, reflections));
+			_window->setTitle(std::format("Lattice Sandbox | {:.0f} FPS | {:.0f} fixed steps/s | {} | {} | {}", _framesPerSecond, _steps / _elapsed, antiAliasing, shadows, reflections));
 			_frames = 0;
 			_steps = 0;
 			_elapsed = 0.0f;
@@ -95,6 +99,7 @@ namespace
 		int _frames = 0;
 		int _steps = 0;
 		float _elapsed = 0.0f;
+		float _framesPerSecond = 0.0f;
 	};
 
 	class SandboxApp final : public lattice::engine::Application
@@ -124,7 +129,7 @@ namespace
 			if (Node* camera = scene().root().findChild("camera"))
 				_camera = camera->getComponent<Camera>();
 			if (_camera != nullptr)
-				_camera->node().addComponent<TitleStats>(window(), *_camera, renderer());
+				_stats = &_camera->node().addComponent<TitleStats>(window(), *_camera, renderer());
 #ifdef SANDBOX_GAME
 			// The game turns the crate, not the sandbox.
 			if (Node* crate = scene().root().findChild("crate"))
@@ -250,6 +255,8 @@ namespace
 			list.addRect(panel, screenColor(0.10f, 0.12f, 0.16f, 0.75f));
 			list.pushClip(panel);
 			list.addRect({ 24.0f, 24.0f, 260.0f, 32.0f }, screenColor(0.20f, 0.45f, 0.85f, 0.9f));
+			if (_stats != nullptr)
+				list.addText(glyphs(), font(), std::format("{:.0f} FPS", _stats->framesPerSecond()), { 36.0f, 29.0f }, 18.0f, screenColor(1.0f, 1.0f, 1.0f, 1.0f));
 			list.addRect({ 40.0f, 76.0f, 120.0f, 24.0f }, screenColor(0.85f, 0.25f, 0.20f, 0.8f));
 			list.addRect({ 40.0f, 116.0f, 180.0f, 24.0f }, screenColor(0.95f, 0.75f, 0.20f, 0.8f));
 			list.addRect({ 40.0f, 156.0f, 600.0f, 24.0f }, screenColor(0.25f, 0.75f, 0.35f, 0.8f));	// too wide: cut at the side of the panel
@@ -263,6 +270,7 @@ namespace
 		}
 
 		Camera* _camera = nullptr;	// belongs to the scene
+		const TitleStats* _stats = nullptr;	// belongs to the scene too
 #ifdef SANDBOX_GAME
 		std::optional<sandbox::LiveComponent> _crateSpin;	// destroyed before the scene, which belongs to Application
 #endif

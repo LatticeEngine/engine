@@ -45,7 +45,7 @@ namespace lattice::rhi {
 	/// Everything needed to create a texture.
 	struct TextureDesc {
 		TextureUsage usage{ TextureUsage::DepthTarget };
-		Format format{ Format::Unknown };	///< of one pixel; D32Float for a depth target, RGBA8Unorm, RGBA8UnormSrgb or a compressed one for a sampled texture, the first two, BGRA8UnormSrgb, RGBA16Float or RG16Float for a render target, RGBA8Unorm, RGBA16Float, R32Float or R32Uint for a storage texture
+		Format format{ Format::Unknown };	///< of one pixel; D32Float for a depth target, RGBA8Unorm, RGBA8UnormSrgb, R8Unorm or a compressed one for a sampled texture, the first two, BGRA8UnormSrgb, RGBA16Float or RG16Float for a render target, RGBA8Unorm, RGBA16Float, R32Float or R32Uint for a storage texture
 		std::uint32_t width{ 0 };			///< in pixels, from 1 to kMaxTextureSize; a multiple of 4 for a compressed format
 		std::uint32_t height{ 0 };			///< in pixels, as width
 		/// The pixels of a sampled texture, from the full image down: one level is enough, and the

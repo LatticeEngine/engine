@@ -134,7 +134,7 @@ namespace {
 TEST(VulkanFormat, EachFormatHasItsOwn)
 {
 	std::vector<VkFormat> seen;
-	for (int i = 1; i <= static_cast<int>(Format::BGRA8UnormSrgb); ++i) {
+	for (int i = 1; i <= static_cast<int>(Format::R8Unorm); ++i) {
 		const VkFormat format = lattice::vulkan::toVulkan(static_cast<Format>(i));
 		EXPECT_NE(format, VK_FORMAT_UNDEFINED) << i;
 		for (const VkFormat other : seen)

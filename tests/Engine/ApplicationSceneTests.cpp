@@ -184,6 +184,17 @@ TEST_P(EngineApplicationRendering, TheInterfaceStartsAgainEachFrame)
 	EXPECT_EQ(app.ui().commands()[0].clip, window);
 }
 
+// The font is next to the program, and a text can be written from the start.
+TEST_P(EngineApplicationRendering, TheFontOfTheInterfaceIsThere)
+{
+	SceneApp app(hidden(), 1);
+	app.atStartup = [](SceneApp& self) {
+		self.ui().begin(lattice::math::Vec2(320.0f, 240.0f));
+		EXPECT_GT(self.ui().addText(self.glyphs(), self.font(), "60 FPS", { 0.0f, 0.0f }, 16.0f, Vec4(1.0f, 1.0f, 1.0f, 1.0f)), 30.0f);
+	};
+	EXPECT_EQ(app.run(), 0);
+}
+
 TEST_P(EngineApplicationRendering, AMoveInAFixedStepIsNotLost)
 {
 	// Brings the cube into view in one fixed step, once: by the end of the frame, the scene no longer

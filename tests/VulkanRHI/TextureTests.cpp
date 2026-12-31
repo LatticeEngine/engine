@@ -261,6 +261,8 @@ TEST_F(VulkanTexture, IsFilledWithItsPixels)
 	expectFilled(Format::RGBA8Unorm, 5, 3, 3);			// sizes that are not powers of 2
 	expectFilled(Format::RGBA8Unorm, 5, 3, 3, 12);		// something between the rows
 	expectFilled(Format::RGBA8Unorm, 1, 1, 1);
+	expectFilled(Format::R8Unorm, 64, 32, 1);
+	expectFilled(Format::R8Unorm, 5, 3, 1);			// one byte per pixel: rows of 5 bytes
 }
 
 TEST_F(VulkanTexture, ACompressedOneToo)

@@ -139,9 +139,14 @@ add_executable(lattice_tests
     Scene/TransformTests.cpp
     Scene/UpdateTests.cpp
     SceneTool/SceneTextTests.cpp
+    Text/Utf8Tests.cpp
     UI/DrawListTests.cpp
+    UI/DrawTextTests.cpp
+    UI/FontTests.cpp
+    UI/GlyphAtlasTests.cpp
     UI/PainterTests.cpp
     UI/RectTests.cpp
+    UI/RowPackerTests.cpp
     # What the tests shared by the backends need (ADR-0027, section 4).
     ShaderTool/SpirvTests.cpp
     Support/DeviceTest.cpp
@@ -171,6 +176,8 @@ target_include_directories(lattice_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # The components of the sandbox, which is a program: its files are compiled here too.
 target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Sandbox)
 target_compile_definitions(lattice_tests PRIVATE LATTICE_SANDBOX_ASSETS="${PROJECT_SOURCE_DIR}/src/Sandbox/Assets")
+# The font of FontTests.cpp and GlyphAtlasTests.cpp.
+target_compile_definitions(lattice_tests PRIVATE LATTICE_ROBOTO="${PROJECT_SOURCE_DIR}/third_party/roboto/Roboto-Regular.ttf")
 # MaterialTests.cpp and SurfaceTests.cpp write a surface by hand and draw without a scene.
 target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Runtime/Renderer/Private/include)
 

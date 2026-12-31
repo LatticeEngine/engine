@@ -5,6 +5,7 @@
 /// (ADR-0013, step 4; ADR-0016, section 6; ADR-0021, section 10).
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "Asset/AssetManager.h"
@@ -14,6 +15,8 @@
 #include "Platform/Window.h"
 #include "Scene/Scene.h"
 #include "UI/DrawList.h"
+#include "UI/Font.h"
+#include "UI/GlyphAtlas.h"
 #include "UI/Painter.h"
 #include "Time/Clock.h"
 #include "Time/FixedStepper.h"
@@ -65,7 +68,7 @@ namespace lattice::engine {
 		Application& operator=(Application&&) = delete;
 
 		/// Runs onStartup, the frames until a quit is requested, then onShutdown.
-		/// @return 0, or 1 when the window or the GPU could not be set up (no hook is called then).
+		/// @return 0, or 1 when the window, the GPU or the font could not be set up (no hook is called then).
 		int run();
 		/// Ends the loop after the current frame. Closing the window requests it too.
 		void requestQuit() noexcept;
@@ -85,9 +88,13 @@ namespace lattice::engine {
 		/// Loads the models of assets/, next to the executable (ADR-0026). Only valid when run() can start
 		/// (see run()).
 		[[nodiscard]] asset::AssetManager& assets() noexcept;
-		/// The rectangles drawn over the scene, in pixels of the window. Empty at the start of each frame, after its events: a
+		/// The rectangles and the texts drawn over the scene, in pixels of the window. Empty at the start of each frame, after its events: a
 		/// component adds its own in update(), a game in onRender().
 		[[nodiscard]] ui::DrawList& ui() noexcept;
+		/// The letters of ui(), for DrawList::addText: ui().addText(glyphs(), font(), "60 FPS", ...).
+		[[nodiscard]] ui::GlyphAtlas& glyphs() noexcept;
+		/// The font of the engine, Roboto. Only valid when run() can start (see run()).
+		[[nodiscard]] const ui::Font& font() const noexcept;
 		/// The GPU, to create resources. Only valid when run() can start (see run()).
 		[[nodiscard]] rhi::Device& device() noexcept;
 		/// The command list of the frame. Open during onRender(): the back buffer and the depth
@@ -137,6 +144,8 @@ namespace lattice::engine {
 		std::unique_ptr<asset::AssetManager> _assets;	// the same
 		std::unique_ptr<ui::Painter> _painter;
 		ui::DrawList _ui;	// made again each frame
+		std::optional<ui::Font> _font;
+		ui::GlyphAtlas _glyphs;
 		platform::Input _input;
 		core::Time _time;
 		core::Clock _clock;

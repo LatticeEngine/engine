@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -15,6 +17,8 @@
 #include "RHI/Texture.h"
 #include "Support/DeviceTest.h"
 #include "UI/DrawList.h"
+#include "UI/Font.h"
+#include "UI/GlyphAtlas.h"
 #include "UI/Painter.h"
 #include "UI/Rect.h"
 
@@ -30,6 +34,9 @@ namespace {
 	using lattice::rhi::TextureDesc;
 	using lattice::rhi::TextureHandle;
 	using lattice::ui::DrawList;
+	using lattice::ui::Font;
+	using lattice::ui::Glyph;
+	using lattice::ui::GlyphAtlas;
 	using lattice::ui::Painter;
 	using lattice::ui::Rect;
 
@@ -74,7 +81,7 @@ namespace {
 			device->beginFrame();
 			list->begin();
 			list->clearRenderTarget(target, kBlue);
-			painter.draw(*list, target, kWidth, kHeight, rects);
+			painter.draw(*list, target, kWidth, kHeight, rects, atlas);
 			list->barrier(target, ResourceState::RenderTarget, ResourceState::CopySource);
 			const ReadbackHandle readback = list->readTexture(target);
 			list->barrier(target, ResourceState::CopySource, ResourceState::RenderTarget);
@@ -102,8 +109,20 @@ namespace {
 			return read(drawFrame(painter));
 		}
 
+		// The font, for the tests that write. Without it, they stop.
+		void openFont()
+		{
+			font = Font::load(LATTICE_ROBOTO);
+			ASSERT_TRUE(font.has_value());
+		}
+
+		// How many pixels of image are not those of a red letter over the blue, with the pen there.
+		int wrongPixels(const ReadbackData& image, const Glyph& glyph, std::int32_t penX, std::int32_t baseline) const;
+
 		TextureHandle target;
 		DrawList rects;
+		GlyphAtlas atlas{ 64 };
+		std::optional<Font> font;
 	};
 
 	// From 0 to 1.
@@ -113,6 +132,27 @@ namespace {
 		for (std::size_t i = 0; i < color.size(); ++i)
 			color[i] = static_cast<float>(std::to_integer<int>(image.pixels.at((static_cast<std::size_t>(y) * image.width + x) * 4 + i))) / 255.0f;
 		return Vec4(color[0], color[1], color[2], color[3]);
+	}
+
+	int GpuPainter::wrongPixels(const ReadbackData& image, const Glyph& glyph, std::int32_t penX, std::int32_t baseline) const
+	{
+		const std::int32_t left = penX + static_cast<std::int32_t>(glyph.offset.x);
+		const std::int32_t top = baseline + static_cast<std::int32_t>(glyph.offset.y);
+		int wrong = 0;
+		for (std::int32_t y = 0; y < static_cast<std::int32_t>(kHeight); ++y)
+			for (std::int32_t x = 0; x < static_cast<std::int32_t>(kWidth); ++x) {
+				float covered = 0.0f;
+				const Rect inLetter{ static_cast<float>(x - left), static_cast<float>(y - top), 1.0f, 1.0f };
+				if (!lattice::ui::intersection(inLetter, { 0.0f, 0.0f, glyph.place.width, glyph.place.height }).isEmpty()) {
+					const auto column = static_cast<std::size_t>(glyph.place.x + inLetter.x);
+					const auto row = static_cast<std::size_t>(glyph.place.y + inLetter.y);
+					covered = static_cast<float>(std::to_integer<int>(atlas.coverage()[row * atlas.size() + column])) / 255.0f;
+				}
+				const Vec4 color = pixel(image, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+				if (std::abs(color.x - covered) > 0.01f || std::abs(color.z - (1.0f - covered)) > 0.01f)
+					++wrong;
+			}
+		return wrong;
 	}
 
 	void expectColor(const Vec4& color, const Vec4& expected)
@@ -230,6 +270,65 @@ TEST_P(GpuPainter, AnyNumberOfRectangles)
 			rects.addRect({ 0.0f, 0.0f, 8.0f, 8.0f }, kRed);
 		rects.addRect({ 0.0f, 0.0f, 8.0f, 8.0f }, kGreen);	// the last one
 		expectOnly(read(drawFrame(painter)), kGreen, 0, 0, 8, 8);
+	}
+}
+
+// Each pixel has as much red as the letter covers it, and the blue behind it for the rest.
+TEST_P(GpuPainter, ALetterIsPaintedAsItIsInTheAtlas)
+{
+	openFont();
+	ASSERT_TRUE(font.has_value());
+	rects.addText(atlas, *font, "R", { 6.0f, 0.0f }, 14.0f, kRed);
+	const ReadbackData image = draw();
+	EXPECT_EQ(wrongPixels(image, atlas.glyph(*font, U'R', 14.0f), 6, static_cast<std::int32_t>(std::lround(font->ascent(14.0f)))), 0);
+}
+
+// The middle of an O shows what is behind it.
+TEST_P(GpuPainter, ALetterHasItsHoles)
+{
+	openFont();
+	ASSERT_TRUE(font.has_value());
+	rects.addText(atlas, *font, "O", { 6.0f, 0.0f }, 14.0f, kRed);
+	const Glyph glyph = atlas.glyph(*font, U'O', 14.0f);
+	const ReadbackData image = draw();
+	const auto x = static_cast<std::uint32_t>(6.0f + glyph.offset.x + glyph.place.width / 2.0f);
+	const auto y = static_cast<std::uint32_t>(std::round(font->ascent(14.0f)) + glyph.offset.y + glyph.place.height / 2.0f);
+	expectColor(pixel(image, x, y), kBlue);
+}
+
+TEST_P(GpuPainter, ATextIsOverItsPanel)
+{
+	openFont();
+	ASSERT_TRUE(font.has_value());
+	rects.addRect({ 0.0f, 0.0f, 32.0f, 16.0f }, kGreen);
+	rects.addText(atlas, *font, "I", { 6.0f, 0.0f }, 14.0f, kRed);
+	const ReadbackData image = draw();
+	expectColor(pixel(image, 30, 14), kGreen);
+	int red = 0;
+	for (std::uint32_t x = 0; x < kWidth; ++x)
+		red += pixel(image, x, 8).x > 0.5f ? 1 : 0;
+	EXPECT_GE(red, 1);
+	EXPECT_LE(red, 3);
+	expectOnly(image, kBlue, 0, 0, 0, 0);	// nothing is left of what was behind
+}
+
+// A letter asked for later changes the atlas: the GPU gets the new image, and the frame before keeps the old one.
+TEST_P(GpuPainter, ANewLetterIsSentToTheGpu)
+{
+	openFont();
+	ASSERT_TRUE(font.has_value());
+	const auto baseline = static_cast<std::int32_t>(std::lround(font->ascent(14.0f)));
+	Painter painter(*device, Format::RGBA8Unorm);
+	std::vector<ReadbackHandle> images;
+	const std::vector<std::string> texts{ "A", "B", "B", "C" };
+	for (const std::string& text : texts) {
+		rects.begin(Vec2(32.0f, 16.0f));
+		rects.addText(atlas, *font, text, { 6.0f, 0.0f }, 14.0f, kRed);
+		images.push_back(drawFrame(painter));
+	}
+	for (std::size_t i = 0; i < texts.size(); ++i) {
+		SCOPED_TRACE(texts[i]);
+		EXPECT_EQ(wrongPixels(read(images[i]), atlas.glyph(*font, static_cast<char32_t>(texts[i][0]), 14.0f), 6, baseline), 0);
 	}
 }
 

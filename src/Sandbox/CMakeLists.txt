@@ -46,16 +46,18 @@ if(TARGET lattice_dll)
     )
 endif()
 
-# What the package holds (ADR-0028): the program and the two folders it reads..
+# What the package holds (ADR-0028): the program and the three folders it reads.
 install(TARGETS lattice_app RUNTIME DESTINATION .)
 install(DIRECTORY
     "$<TARGET_FILE_DIR:lattice_app>/shaders"
     "$<TARGET_FILE_DIR:lattice_app>/assets"
+    "$<TARGET_FILE_DIR:lattice_app>/fonts"
     DESTINATION .
 )
 install(FILES Package/README.txt DESTINATION .)
 install(FILES ${PROJECT_SOURCE_DIR}/LICENSE DESTINATION licenses RENAME Lattice.txt)
-install(FILES ${PROJECT_SOURCE_DIR}/third_party/stb/LICENSE DESTINATION licenses RENAME stb_image.txt)
+install(FILES ${PROJECT_SOURCE_DIR}/third_party/stb/LICENSE DESTINATION licenses RENAME stb.txt)
+install(FILES ${PROJECT_SOURCE_DIR}/third_party/roboto/LICENSE DESTINATION licenses RENAME Roboto.txt)
 install(FILES Assets/README.md DESTINATION licenses RENAME Models.md)
 
 # The DLLs of the C++ runtime, for the machines without Visual C++.

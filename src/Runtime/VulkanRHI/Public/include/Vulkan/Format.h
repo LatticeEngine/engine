@@ -26,6 +26,7 @@ namespace lattice::vulkan {
 		case rhi::Format::BC7Unorm: return VK_FORMAT_BC7_UNORM_BLOCK;
 		case rhi::Format::BC7UnormSrgb: return VK_FORMAT_BC7_SRGB_BLOCK;
 		case rhi::Format::BGRA8UnormSrgb: return VK_FORMAT_B8G8R8A8_SRGB;
+		case rhi::Format::R8Unorm: return VK_FORMAT_R8_UNORM;
 		}
 		return VK_FORMAT_UNDEFINED;
 	}

@@ -2,3 +2,4 @@
 #   git config diff.lscene.textconv <path of lattice_scene_tool.exe>
 *.lscene    binary diff=lscene
 *.lmaterial binary
+*.ttf       binary

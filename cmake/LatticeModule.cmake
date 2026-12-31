@@ -247,6 +247,7 @@ endfunction()
 # Renderer calls it once, even without a surface of its own. Crate.surface.hlsl gives
 # shaders/Crate.surface.ps.d3d12.shader. Its masked materials use two more, which only find the holes
 # (ADR-0026, section 7): Crate.surface.mask.ps for the depth, Crate.surface.shadow.ps for the shadow maps.
+# It also copies the font of the interface into fonts/, next to shaders/.
 #
 # Each file is compiled between SurfaceBefore.hlsli and SurfaceAfter.hlsli, or SurfaceMask.hlsli. It is included, not
 # copied: an error names it, with the right line. The build also fails if it reads a slot of the
@@ -335,6 +336,20 @@ ${define}#include \"SurfaceBefore.hlsli\"
         endforeach()
         list(APPEND sources ${source})
     endforeach()
+
+    # The font of the interface, in fonts/ (ADR-0029, section 7).
+    get_filename_component(font "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../third_party/roboto/Roboto-Regular.ttf" ABSOLUTE)
+    set(output "${executableDir}/fonts/Roboto-Regular.ttf")
+    add_custom_command(
+        OUTPUT ${output}
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${executableDir}/fonts"
+        COMMAND ${CMAKE_COMMAND} -E copy ${font} ${output}
+        MAIN_DEPENDENCY ${font}
+        COMMENT "Copying font Roboto-Regular.ttf"
+        VERBATIM
+    )
+    list(APPEND outputs ${output})
+    list(APPEND sources ${font})
 
     add_custom_target(${target}_surfaces DEPENDS ${outputs} SOURCES ${sources})
     set_target_properties(${target}_surfaces PROPERTIES FOLDER Shaders)

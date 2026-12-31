@@ -1,4 +1,4 @@
-# Core: asserts, singleton, logging, math, memory ranges, time, reading and writing bytes. Depends on nothing (ADR-0014).
+# Core: asserts, singleton, logging, math, memory ranges, time, reading and writing bytes, text. Depends on nothing (ADR-0014).
 lattice_add_module(Core
     SOURCES
         Private/source/IO/File.cpp
@@ -9,6 +9,7 @@ lattice_add_module(Core
         Private/source/Logging/Sink/FileSink.cpp
         Private/source/Logging/Sink/HistorySink.cpp
         Private/source/Memory/RangeAllocator.cpp
+        Private/source/Text/Utf8.cpp
         Private/source/Time/Clock.cpp
         Private/source/Time/FixedStepper.cpp
     HEADERS
@@ -19,6 +20,7 @@ lattice_add_module(Core
         Public/include/IO/ByteWriter.h
         Public/include/IO/File.h
         Public/include/Memory/RangeAllocator.h
+        Public/include/Text/Utf8.h
         Public/include/Time/Clock.h
         Public/include/Time/FixedStepper.h
         Public/include/Time/Time.h

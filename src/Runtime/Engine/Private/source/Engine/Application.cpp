@@ -70,6 +70,10 @@ namespace lattice::engine {
 			return;
 		}
 
+		// Copied there by lattice_add_surfaces. load says why it fails.
+		_font = ui::Font::load(platform::executableDirectory() / "fonts" / "Roboto-Regular.ttf");
+		if (!_font)
+			return;
 		_painter = std::make_unique<ui::Painter>(*_device, _swapChain->format());
 
 		// Before onStartup, for the components the game adds there.
@@ -144,6 +148,16 @@ namespace lattice::engine {
 	ui::DrawList& Application::ui() noexcept
 	{
 		return _ui;
+	}
+
+	ui::GlyphAtlas& Application::glyphs() noexcept
+	{
+		return _glyphs;
+	}
+
+	const ui::Font& Application::font() const noexcept
+	{
+		return *_font;
 	}
 
 	[[nodiscard]] rhi::Device& Application::device() noexcept
@@ -279,7 +293,7 @@ namespace lattice::engine {
 		onRender(_time.fixedAlpha);
 
 		// The interface, over everything.
-		_painter->draw(*_commandList, backBuffer, width, height, _ui);
+		_painter->draw(*_commandList, backBuffer, width, height, _ui, _glyphs);
 
 		// Back to the screen, then sent to the GPU and shown at the next refresh.
 		_commandList->barrier(backBuffer, rhi::ResourceState::RenderTarget, rhi::ResourceState::Present);

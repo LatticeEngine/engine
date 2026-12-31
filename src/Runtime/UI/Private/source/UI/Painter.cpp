@@ -12,7 +12,9 @@
 #include "RHI/CommandList.h"
 #include "RHI/Pipeline.h"
 #include "RHI/Shader.h"
+#include "RHI/Texture.h"
 #include "UI/DrawList.h"
+#include "UI/GlyphAtlas.h"
 
 namespace lattice::ui {
 	namespace {
@@ -20,6 +22,7 @@ namespace lattice::ui {
 		constexpr std::array kVertexLayout{
 			rhi::VertexAttribute{ .location = 0, .format = rhi::Format::RG32Float, .offset = offsetof(Vertex, position) },
 			rhi::VertexAttribute{ .location = 1, .format = rhi::Format::RGBA32Float, .offset = offsetof(Vertex, color) },
+			rhi::VertexAttribute{ .location = 2, .format = rhi::Format::RG32Float, .offset = offsetof(Vertex, imagePosition) },
 		};
 
 		// The pixels inside clip. Rounded as the GPU does for a triangle: a pixel is in if its centre is.
@@ -41,6 +44,7 @@ namespace lattice::ui {
 	Painter::~Painter()
 	{
 		_device.destroy(_pipeline);
+		_device.destroy(_image);
 		for (const Buffers& buffers : _buffers)
 		{
 			_device.destroy(buffers.vertices);
@@ -78,6 +82,29 @@ namespace lattice::ui {
 		return true;
 	}
 
+	bool Painter::sendImage(const GlyphAtlas& atlas)
+	{
+		if (_imageVersion == atlas.version())
+			return true;
+
+		const rhi::TextureLevel level{ .data = atlas.coverage().data() };
+		rhi::TextureDesc desc;
+		desc.usage = rhi::TextureUsage::Sampled;
+		desc.format = rhi::Format::R8Unorm;
+		desc.width = atlas.size();
+		desc.height = atlas.size();
+		desc.levels = { &level, 1 };
+		desc.name = "Letters";
+		const rhi::TextureHandle image = _device.createTexture(desc);
+		if (image.isNull())
+			return false;	// logged
+
+		_device.destroy(_image);	// null the first time: ignored. A frame in flight can still read it.
+		_image = image;
+		_imageVersion = atlas.version();
+		return true;
+	}
+
 	bool Painter::grow(rhi::BufferHandle& buffer, std::uint32_t& capacity, std::uint32_t count, rhi::BufferUsage usage, std::uint32_t stride)
 	{
 		if (count <= capacity)
@@ -104,12 +131,13 @@ namespace lattice::ui {
 			&& _device.writeBuffer(buffers.indices, 0, list.indices().data(), std::uint64_t{ indexCount } * sizeof(std::uint32_t));
 	}
 
-	void Painter::draw(rhi::CommandList& commandList, rhi::TextureHandle target, std::uint32_t width, std::uint32_t height, const DrawList& list)
+	void Painter::draw(rhi::CommandList& commandList, rhi::TextureHandle target, std::uint32_t width, std::uint32_t height, const DrawList& list,
+		const GlyphAtlas& atlas)
 	{
 		if (list.commands().empty() || !createPipeline())
 			return;
 		Buffers& buffers = _buffers[_device.currentFrame() % rhi::kFramesInFlight];
-		if (!fill(buffers, list))
+		if (!sendImage(atlas) || !fill(buffers, list))
 			return;
 
 		const math::Vec4 size(static_cast<float>(width), static_cast<float>(height), 0.0f, 0.0f);
@@ -119,6 +147,7 @@ namespace lattice::ui {
 		commandList.setVertexBuffer(buffers.vertices);
 		commandList.setIndexBuffer(buffers.indices);
 		commandList.setConstants(0, size);
+		commandList.setTexture(0, _image);
 		for (const DrawCommand& command : list.commands())
 		{
 			commandList.setScissor(toScissor(command.clip));
