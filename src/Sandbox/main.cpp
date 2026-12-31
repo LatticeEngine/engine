@@ -13,8 +13,10 @@
 #include "Engine/Application.h"
 #include "LiveComponent.h"
 #include "Logging/Logger.h"
+#include "Math/Color.h"
 #include "Math/MathsGeneral.h"
 #include "Math/Quaternion.h"
+#include "Math/Vector.h"
 #include "Platform/Event.h"
 #include "Platform/Platform.h"
 #include "Platform/Window.h"
@@ -27,6 +29,8 @@
 #include "Scene/ComponentTypes.h"
 #include "Scene/Node.h"
 #include "Scene/Transform.h"
+#include "UI/DrawList.h"
+#include "UI/Rect.h"
 
 // The demo of ADR-0021, step 12: a floor, a crate and spheres from polished to matte, lit by
 // the sun, a bulb that goes around and a torch that sweeps; the last two are
@@ -37,7 +41,8 @@
 // Drag with the left button to turn around the scene, wheel to come closer, 1, 2 and 3 to turn
 // the sun, the bulb and the torch on or off, 4 to stop and start the automatic exposure, 5 to turn the
 // anti-aliasing on or off, 6 to draw the scene at 100, 67 or 50 % of the window, 7 to turn the sharpness
-// on or off, 8 the shadows, 9 the screen reflections, Up and Down to move the sun, Escape to quit.
+// on or off, 8 the shadows, 9 the screen reflections, 0 the panel in the corner, Up and Down to move the
+// sun, Escape to quit.
 //
 // Started with -d3d12 or -vulkan, it uses this graphics API.
 //
@@ -154,18 +159,21 @@ namespace
 			case Key::Num7: toggleSharpness(); break;
 			case Key::Num8: toggleShadows(); break;
 			case Key::Num9: toggleReflections(); break;
+			case Key::Num0: _hasPanel = !_hasPanel; break;
 			default: break;
 			}
 		}
 
-#ifdef SANDBOX_GAME
 		// Once per frame, after the updates: no component is running, so one can be destroyed.
 		void onRender(float /*alpha*/) override
 		{
+#ifdef SANDBOX_GAME
 			if (_crateSpin && _crateSpin->update())
 				LATTICE_LOG_INFO(Core, "The game was loaded: the crate has a new Spin");
-		}
 #endif
+			if (_hasPanel)
+				drawPanel();
+		}
 
 	private:
 		// What the editor will be able to add to a node, with the fields of each.
@@ -234,11 +242,32 @@ namespace
 			renderer().setReflectionSettings(settings);
 		}
 
+		// A panel of tinted glass with a few bars: the first rectangles of the interface (ADR-0029, section 7).
+		void drawPanel()
+		{
+			lattice::ui::DrawList& list = ui();
+			const lattice::ui::Rect panel{ 24.0f, 24.0f, 260.0f, 220.0f };
+			list.addRect(panel, screenColor(0.10f, 0.12f, 0.16f, 0.75f));
+			list.pushClip(panel);
+			list.addRect({ 24.0f, 24.0f, 260.0f, 32.0f }, screenColor(0.20f, 0.45f, 0.85f, 0.9f));
+			list.addRect({ 40.0f, 76.0f, 120.0f, 24.0f }, screenColor(0.85f, 0.25f, 0.20f, 0.8f));
+			list.addRect({ 40.0f, 116.0f, 180.0f, 24.0f }, screenColor(0.95f, 0.75f, 0.20f, 0.8f));
+			list.addRect({ 40.0f, 156.0f, 600.0f, 24.0f }, screenColor(0.25f, 0.75f, 0.35f, 0.8f));	// too wide: cut at the side of the panel
+			list.popClip();
+		}
+
+		// A colour as it is picked on the screen, made linear for the engine.
+		static lattice::math::Vec4 screenColor(float red, float green, float blue, float alpha)
+		{
+			return lattice::math::srgbToLinear(lattice::math::Vec4(red, green, blue, alpha));
+		}
+
 		Camera* _camera = nullptr;	// belongs to the scene
 #ifdef SANDBOX_GAME
 		std::optional<sandbox::LiveComponent> _crateSpin;	// destroyed before the scene, which belongs to Application
 #endif
 		bool _hasShadows = true;
+		bool _hasPanel = true;
 		float _sunHeight = 25.0f;	// above the horizon, in degrees
 		std::filesystem::path _writeFolder;	// empty: opens the scene
 	};

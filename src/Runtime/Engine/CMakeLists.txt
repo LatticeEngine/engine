@@ -15,4 +15,5 @@ lattice_add_module(Engine
         Lattice::Scene
         Lattice::RHI
         Lattice::Renderer
+        Lattice::UI
 )

@@ -31,6 +31,7 @@ Up, Down             move the sun
 7                    sharpness, on or off
 8                    shadows, on or off
 9                    screen reflections, on or off
+0                    the panel in the corner, on or off
 Escape               quit
 
 

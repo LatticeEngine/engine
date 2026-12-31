@@ -57,6 +57,24 @@ namespace lattice::d3d12 {
 			return D3D12_COMPARISON_FUNC_GREATER;
 		}
 
+		// The D3D12 blending of an RHI one: how a pixel joins the one already there.
+		D3D12_RENDER_TARGET_BLEND_DESC toD3D12(rhi::BlendMode mode)
+		{
+			D3D12_RENDER_TARGET_BLEND_DESC blend{};
+			blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+			if (mode == rhi::BlendMode::Premultiplied)
+			{
+				blend.BlendEnable = TRUE;
+				blend.SrcBlend = D3D12_BLEND_ONE;
+				blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+				blend.BlendOp = D3D12_BLEND_OP_ADD;
+				blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+				blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+				blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
+			}
+			return blend;
+		}
+
 		// The D3D12 address mode of an RHI one.
 		D3D12_TEXTURE_ADDRESS_MODE toD3D12(rhi::AddressMode mode)
 		{
@@ -693,7 +711,7 @@ namespace lattice::d3d12 {
 			psoDesc.DSVFormat = toDxgi(desc.depthFormat);
 		}
 
-		psoDesc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+		psoDesc.BlendState.RenderTarget[0] = toD3D12(desc.blendMode);
 		psoDesc.SampleMask = UINT_MAX;
 		psoDesc.NumRenderTargets = hasColor ? 1 : 0;	// the format is then Unknown, as D3D12 wants
 		psoDesc.RTVFormats[0] = toDxgi(desc.renderTargetFormat);

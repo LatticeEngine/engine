@@ -84,6 +84,7 @@ add_executable(lattice_tests
     Platform/Win32InputTests.cpp
     Platform/WindowTests.cpp
     RHI/BackendTests.cpp
+    RHI/BlendTests.cpp
     RHI/BufferStatesTests.cpp
     RHI/ConstantsTests.cpp
     RHI/CreateDeviceTests.cpp
@@ -138,6 +139,9 @@ add_executable(lattice_tests
     Scene/TransformTests.cpp
     Scene/UpdateTests.cpp
     SceneTool/SceneTextTests.cpp
+    UI/DrawListTests.cpp
+    UI/PainterTests.cpp
+    UI/RectTests.cpp
     # What the tests shared by the backends need (ADR-0027, section 4).
     ShaderTool/SpirvTests.cpp
     Support/DeviceTest.cpp
@@ -159,6 +163,7 @@ target_link_libraries(lattice_tests PRIVATE
     Lattice::Scene
     GTest::gtest_main
     lattice_warnings
+    Lattice::UI
 )
 
 # "Support/DeviceTest.h", from every folder of tests.
@@ -184,6 +189,7 @@ lattice_add_shaders(lattice_tests FILES
     Shaders/Normals.vs.hlsl
     Shaders/Normals.ps.hlsl
     Shaders/Textured.ps.hlsl
+    Shaders/Tint.ps.hlsl
     Shaders/Sampling.vs.hlsl
     Shaders/Sampling.ps.hlsl
     Shaders/SamplingTwo.ps.hlsl

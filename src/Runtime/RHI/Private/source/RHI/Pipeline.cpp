@@ -40,6 +40,12 @@ namespace lattice::rhi {
 			return false;
 		}
 
+		if (!hasColor && desc.blendMode != BlendMode::Replace)
+		{
+			LATTICE_LOG_ERROR(Renderer, "Could not create pipeline \"{}\": blendMode needs a colour target, renderTargetFormat is Unknown", desc.name);
+			return false;
+		}
+
 		std::uint32_t locations = 0;	// bit N: location N is taken
 		for (const VertexAttribute& attribute : desc.vertexAttributes)
 		{

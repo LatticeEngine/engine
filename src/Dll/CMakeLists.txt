@@ -2,7 +2,7 @@
 # (ADR-0029, section 9). A game given to players does not use it: it links to the modules.
 #
 # Link to Lattice::Dll, and never to a module as well: the program would then have the engine twice.
-set(modules core geometry image scene platform rhi renderer d3d12rhi asset engine)
+set(modules core geometry image scene ui platform rhi renderer d3d12rhi asset engine)
 if(TARGET lattice_vulkanrhi)
     list(APPEND modules vulkanrhi)
 endif()

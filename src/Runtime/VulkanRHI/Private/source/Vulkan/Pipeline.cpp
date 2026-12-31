@@ -79,6 +79,24 @@ namespace lattice::vulkan {
 			}
 			return VK_COMPARE_OP_ALWAYS;
 		}
+
+		// How a pixel joins the one already there.
+		VkPipelineColorBlendAttachmentState toVulkan(rhi::BlendMode mode)
+		{
+			VkPipelineColorBlendAttachmentState blend{};
+			blend.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+			if (mode == rhi::BlendMode::Premultiplied)
+			{
+				blend.blendEnable = VK_TRUE;
+				blend.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+				blend.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+				blend.colorBlendOp = VK_BLEND_OP_ADD;
+				blend.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+				blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+				blend.alphaBlendOp = VK_BLEND_OP_ADD;
+			}
+			return blend;
+		}
 	}
 
 	std::optional<Pipeline> makePipeline(const Instance& instance, const LogicalDevice& device, const rhi::PipelineDesc& desc)
@@ -158,9 +176,7 @@ namespace lattice::vulkan {
 		depth.depthWriteEnable = hasDepth && desc.depthWrite;
 		depth.depthCompareOp = toVulkan(desc.depthCompare);
 
-		// The new colour replaces the old one.
-		VkPipelineColorBlendAttachmentState target{};
-		target.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+		const VkPipelineColorBlendAttachmentState target = toVulkan(desc.blendMode);
 		VkPipelineColorBlendStateCreateInfo blend{ VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO };
 		blend.attachmentCount = hasColor ? 1 : 0;
 		blend.pAttachments = &target;

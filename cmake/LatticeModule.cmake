@@ -287,6 +287,17 @@ function(lattice_add_surfaces target)
         list(APPEND sources ${source})
     endforeach()
 
+    # Those of the interface (ADR-0029, section 7).
+    get_filename_component(uiDir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/Runtime/UI/Shaders" ABSOLUTE)
+    foreach(stem IN ITEMS LatticeInterface.vs LatticeInterface.ps)
+        string(REGEX MATCH "[^.]+$" stage ${stem})
+        set(source "${uiDir}/${stem}.hlsl")
+        _lattice_add_shader_command(${target} STEM ${stem} STAGE ${stage}
+            KIND shader COMPILED ${source} SOURCE ${source} INCLUDE_DIRS ${uiDir} OUTPUT output)
+        list(APPEND outputs ${output})
+        list(APPEND sources ${source})
+    endforeach()
+
     set(names "")
     foreach(file IN ITEMS "${engineDir}/Standard.surface.hlsl" LISTS ARG_FILES)
         get_filename_component(source ${file} ABSOLUTE)

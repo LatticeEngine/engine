@@ -13,6 +13,8 @@
 #include "Platform/Input.h"
 #include "Platform/Window.h"
 #include "Scene/Scene.h"
+#include "UI/DrawList.h"
+#include "UI/Painter.h"
 #include "Time/Clock.h"
 #include "Time/FixedStepper.h"
 #include "Time/Time.h"
@@ -83,6 +85,9 @@ namespace lattice::engine {
 		/// Loads the models of assets/, next to the executable (ADR-0026). Only valid when run() can start
 		/// (see run()).
 		[[nodiscard]] asset::AssetManager& assets() noexcept;
+		/// The rectangles drawn over the scene, in pixels of the window. Empty at the start of each frame, after its events: a
+		/// component adds its own in update(), a game in onRender().
+		[[nodiscard]] ui::DrawList& ui() noexcept;
 		/// The GPU, to create resources. Only valid when run() can start (see run()).
 		[[nodiscard]] rhi::Device& device() noexcept;
 		/// The command list of the frame. Open during onRender(): the back buffer and the depth
@@ -130,6 +135,8 @@ namespace lattice::engine {
 		std::unique_ptr<rhi::CommandList> _commandList;
 		std::unique_ptr<renderer::Renderer> _renderer;	// before _scene, which must go first
 		std::unique_ptr<asset::AssetManager> _assets;	// the same
+		std::unique_ptr<ui::Painter> _painter;
+		ui::DrawList _ui;	// made again each frame
 		platform::Input _input;
 		core::Time _time;
 		core::Clock _clock;

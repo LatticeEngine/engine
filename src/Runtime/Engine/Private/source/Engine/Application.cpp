@@ -70,6 +70,8 @@ namespace lattice::engine {
 			return;
 		}
 
+		_painter = std::make_unique<ui::Painter>(*_device, _swapChain->format());
+
 		// Before onStartup, for the components the game adds there.
 		_renderer = std::make_unique<renderer::Renderer>(*_device, renderer::RendererDesc{ _swapChain->format(), depthFormat() });
 		_scene.addSystem(*_renderer);
@@ -139,6 +141,11 @@ namespace lattice::engine {
 		return *_assets;
 	}
 
+	ui::DrawList& Application::ui() noexcept
+	{
+		return _ui;
+	}
+
 	[[nodiscard]] rhi::Device& Application::device() noexcept
 	{
 		return *_device;
@@ -196,6 +203,9 @@ namespace lattice::engine {
 			if (std::holds_alternative<platform::WindowClosed>(event))
 				requestQuit();
 		}
+
+		// After the events: one of them may have changed the size of the window.
+		_ui.begin({ static_cast<float>(_swapChain->width()), static_cast<float>(_swapChain->height()) });
 
 		// 2. Time: this frame's duration, clamped. After a breakpoint or a drag of the window, the
 		//    game does not jump a whole second ahead. elapsed is the game's time: the clamped sum.
@@ -267,6 +277,9 @@ namespace lattice::engine {
 		_commandList->setViewport({ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height) });
 		_commandList->setScissor({ 0, 0, width, height });
 		onRender(_time.fixedAlpha);
+
+		// The interface, over everything.
+		_painter->draw(*_commandList, backBuffer, width, height, _ui);
 
 		// Back to the screen, then sent to the GPU and shown at the next refresh.
 		_commandList->barrier(backBuffer, rhi::ResourceState::RenderTarget, rhi::ResourceState::Present);

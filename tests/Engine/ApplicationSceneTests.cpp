@@ -156,6 +156,34 @@ TEST_P(EngineApplicationRendering, WithoutACameraTheBackgroundIsLeft)
 	EXPECT_FALSE(app.isGreen(app.image->width / 2, app.image->height / 2));
 }
 
+// ADR-0029, section 7: what is added to ui() is forgotten at the next frame.
+TEST_P(EngineApplicationRendering, TheInterfaceStartsAgainEachFrame)
+{
+	class Panel : public lattice::scene::Component {
+	public:
+		lattice::ui::DrawList* list = nullptr;
+		int frames = 0;
+		void update(float /*deltaTime*/) override
+		{
+			++frames;
+			EXPECT_TRUE(list->vertices().empty()) << "frame " << frames;
+			list->addRect({ 0.0f, 0.0f, 10.0f, 10.0f }, Vec4(1.0f, 1.0f, 1.0f, 1.0f));
+		}
+	};
+	SceneApp app(hidden(), 3);
+	const Panel* panel = nullptr;
+	app.atStartup = [&](SceneApp& self) {
+		Panel& added = self.cube->addComponent<Panel>();
+		added.list = &self.ui();
+		panel = &added;
+	};
+	ASSERT_EQ(app.run(), 0);
+	EXPECT_EQ(panel->frames, 3);
+	ASSERT_EQ(app.ui().commands().size(), 1u);
+	const lattice::ui::Rect window{ 0.0f, 0.0f, static_cast<float>(app.swapChain().width()), static_cast<float>(app.swapChain().height()) };
+	EXPECT_EQ(app.ui().commands()[0].clip, window);
+}
+
 TEST_P(EngineApplicationRendering, AMoveInAFixedStepIsNotLost)
 {
 	// Brings the cube into view in one fixed step, once: by the end of the frame, the scene no longer

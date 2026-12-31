@@ -48,8 +48,15 @@ namespace lattice::rhi {
 		Always = 2		///< all of them: to write a depth whatever is there, as when a part of a target is cleared (ADR-0024, section 4)
 	};
 
-	/// Everything needed to create a pipeline. The blend state is fixed for now (no
-	/// blending); it will join the desc when it is needed.
+	/// What becomes of the colour that is already there when a pixel is drawn over it (ADR-0029, section 7).
+	enum class BlendMode : std::uint8_t {
+		Replace = 0,		///< the new colour takes its place, alpha included
+		/// The new one is laid over it, as a tinted glass: `new + old * (1 - new alpha)`, for the four channels. The shader
+		/// gives a colour already multiplied by its alpha: a red at 50 % is (0.5, 0, 0, 0.5).
+		Premultiplied = 1
+	};
+
+	/// Everything needed to create a pipeline.
 	struct PipelineDesc {
 		const ShaderBytecode* vertexShader{nullptr};		///< from loadShader(); must be a vertex shader
 		const ShaderBytecode* pixelShader{nullptr};			///< from loadShader(); must be a pixel shader. Optional without a colour target: only the depth is then written
@@ -63,6 +70,7 @@ namespace lattice::rhi {
 		bool depthWrite{ true };							///< record the depth of the pixels drawn, to hide what comes behind them; needs depthTest
 		DepthCompare depthCompare{ DepthCompare::Greater };	///< what the depth test keeps; ignored without it
 		CullMode cullMode{ CullMode::Back };					///< the side of the triangles that is not drawn
+		BlendMode blendMode{ BlendMode::Replace };			///< how the colour drawn joins the one already there; anything but Replace needs a colour target
 		std::string_view name;								///< shown by PIX and RenderDoc (ADR-0016, section 7); optional
 	};
 
