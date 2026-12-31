@@ -3,12 +3,15 @@
 lattice_add_module(Platform
     SOURCES
         Private/source/Platform/Input.cpp
+        Private/source/Platform/Windows/Win32Clipboard.cpp
         Private/source/Platform/Windows/Win32DynamicLibrary.cpp
         Private/source/Platform/Windows/Win32EventQueue.cpp
         Private/source/Platform/Windows/Win32Input.cpp
         Private/source/Platform/Windows/Win32Platform.cpp
+        Private/source/Platform/Windows/Win32Text.cpp
         Private/source/Platform/Windows/Win32Window.cpp
     HEADERS
+        Public/include/Platform/Cursor.h
         Public/include/Platform/DynamicLibrary.h
         Public/include/Platform/Event.h
         Public/include/Platform/Input.h
@@ -18,6 +21,7 @@ lattice_add_module(Platform
         Public/include/Platform/Window.h
         Public/include/Platform/Windows/Win32Input.h
         Private/include/Platform/Windows/Win32EventQueue.h
+        Private/include/Platform/Windows/Win32Text.h
     PUBLIC_DEPS
         Lattice::Core
 )

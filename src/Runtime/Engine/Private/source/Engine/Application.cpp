@@ -242,19 +242,27 @@ namespace lattice::engine {
 
 		// Beyond the cap, the time left is dropped: the game slows down instead of freezing.
 		// Say so, but once per second at most, or a slow machine floods the log.
-		if (_stepper.droppedTime() > 0.0 && _time.elapsed >= _nextDropWarning) {
+		if (_isSceneRunning && _stepper.droppedTime() > 0.0 && _time.elapsed >= _nextDropWarning) {
 			LATTICE_LOG_WARN(Core, "Frame too long: {:.3f} s of game time dropped", _stepper.droppedTime());
 			_nextDropWarning = _time.elapsed + 1.0;
 		}
 
-		// The scene only lists what moved in its last update: the renderer reads it each time.
-		for (int step = 0; step < steps; ++step) {
-			_scene.fixedUpdate(_time.fixedDeltaTime);
-			_renderer->updateBoxes(_scene);
-		}
+		if (_isSceneRunning) {
+			// The scene only lists what moved in its last update: the renderer reads it each time.
+			for (int step = 0; step < steps; ++step) {
+				_scene.fixedUpdate(_time.fixedDeltaTime);
+				_renderer->updateBoxes(_scene);
+			}
 
-		// 4. Update, once per frame.
-		_scene.update(_time.deltaTime);
+			// 4. Update, once per frame.
+			_scene.update(_time.deltaTime);
+		}
+		else {
+			// Only what was changed from outside. Everything is drawn where it is, not between two steps.
+			_time.fixedAlpha = 1.0f;
+			_scene.updateTransforms();
+			_scene.flushDestroyed();
+		}
 		_renderer->updateBoxes(_scene);
 
 		// 5. Render. Not while minimized: nothing to see, but the game keeps running.
@@ -276,6 +284,11 @@ namespace lattice::engine {
 		}
 	}
 
+	void Application::onRenderScene(const renderer::RenderTargets& window)
+	{
+		_renderer->render(*_commandList, window, _time.fixedAlpha, _time.deltaTime);
+	}
+
 	void Application::renderFrame()
 	{
 		// Waits for the GPU to finish the frame that used this slot, two frames ago.
@@ -292,7 +305,7 @@ namespace lattice::engine {
 		_commandList->barrier(backBuffer, rhi::ResourceState::Present, rhi::ResourceState::RenderTarget);
 
 		// The scene, or the background alone without a camera. Clears both.
-		_renderer->render(*_commandList, { backBuffer, _depthBuffer, width, height, _desc.clearColor }, _time.fixedAlpha, _time.deltaTime);
+		onRenderScene({ backBuffer, _depthBuffer, width, height, _desc.clearColor });
 
 		// The game draws on top, into the whole back buffer, with the depth of the scene.
 		_commandList->setRenderTarget(backBuffer, _depthBuffer);
@@ -303,6 +316,7 @@ namespace lattice::engine {
 		// The interface, over everything. Placed now: the updates and onRender may have changed a text.
 		_interface.arrange({ static_cast<float>(width), static_cast<float>(height) });
 		_interface.draw({ _ui, _glyphs });
+		_window->setCursor(_interface.cursor());
 		_painter->draw(*_commandList, backBuffer, width, height, _ui, _glyphs);
 
 		// Back to the screen, then sent to the GPU and shown at the next refresh.

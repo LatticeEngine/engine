@@ -51,4 +51,33 @@ namespace lattice::text {
 		text.remove_prefix(start.length);
 		return number;
 	}
+
+	void appendCharacter(std::string& text, char32_t character)
+	{
+		if (!isCharacter(character))
+			character = kReplacementCharacter;
+
+		// The 6 bits that start at shift, in a byte that follows the first one: 10xxxxxx.
+		const auto next = [character](int shift) { return static_cast<char>(0x80 | ((character >> shift) & 0x3F)); };
+		if (character < 0x80)
+			text += static_cast<char>(character);
+		else if (character < 0x800)
+		{
+			text += static_cast<char>(0xC0 | (character >> 6));
+			text += next(0);
+		}
+		else if (character < 0x10000)
+		{
+			text += static_cast<char>(0xE0 | (character >> 12));
+			text += next(6);
+			text += next(0);
+		}
+		else
+		{
+			text += static_cast<char>(0xF0 | (character >> 18));
+			text += next(12);
+			text += next(6);
+			text += next(0);
+		}
+	}
 }

@@ -9,3 +9,6 @@ add_subdirectory(Programs)
 
 # ---- Sandbox application ----------------------------------------------------
 add_subdirectory(Sandbox)
+
+# ---- Editor: after the sandbox, whose scene it opens ------------------------
+add_subdirectory(Editor)

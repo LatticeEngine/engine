@@ -1,6 +1,7 @@
 #include "Platform/Platform.h"
 #include "Platform/Windows/Win32EventQueue.h"
 #include "Platform/Windows/Win32Input.h"
+#include "Platform/Windows/Win32Text.h"
 
 #include <cstdint>
 #include <filesystem>
@@ -50,12 +51,7 @@ namespace lattice::platform {
 				const int length = GetKeyNameTextW(lParam, name, 64);
 				if (length <= 0)
 					return {};
-
-				// UTF-16 to UTF-8: toWide the other way round.
-				const int size = WideCharToMultiByte(CP_UTF8, 0, name, length, nullptr, 0, nullptr, nullptr);
-				std::string utf8(static_cast<std::size_t>(size), '\0');
-				WideCharToMultiByte(CP_UTF8, 0, name, length, utf8.data(), size, nullptr, nullptr);
-				return utf8;
+				return win32::toUtf8({ name, static_cast<std::size_t>(length) });
 			}
 		}
 		return {};

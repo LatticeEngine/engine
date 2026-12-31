@@ -187,3 +187,35 @@ TEST_F(UiDrawList, BeginForgetsTheFrameBefore)
 	ASSERT_EQ(list.indices().size(), 6u);
 	EXPECT_LT(list.indices()[0], 4u);
 }
+
+TEST_F(UiDrawList, AnImageHasItsOwnCommand)
+{
+	const lattice::rhi::TextureHandle first{ 1, 1 };
+	const lattice::rhi::TextureHandle second{ 2, 1 };
+	list.addRect({ 0.0f, 0.0f, 10.0f, 10.0f }, kRed);
+	list.addImage({ 10.0f, 20.0f, 30.0f, 40.0f }, first);
+	list.addImage({ 50.0f, 20.0f, 30.0f, 40.0f }, first);
+	list.addImage({ 90.0f, 20.0f, 30.0f, 40.0f }, second);
+	list.addRect({ 0.0f, 0.0f, 10.0f, 10.0f }, kRed);
+	ASSERT_EQ(list.commands().size(), 4u);
+	EXPECT_TRUE(list.commands()[0].image.isNull());
+	EXPECT_EQ(list.commands()[1].image, first);
+	EXPECT_EQ(list.commands()[1].indexCount, 12u);	// the two together
+	EXPECT_EQ(list.commands()[2].image, second);
+	EXPECT_TRUE(list.commands()[3].image.isNull());
+
+	const Vertex& topLeft = list.vertices()[4];
+	const Vertex& bottomRight = list.vertices()[6];
+	EXPECT_FLOAT_EQ(topLeft.imagePosition.x, 0.0f);
+	EXPECT_FLOAT_EQ(topLeft.imagePosition.y, 0.0f);
+	EXPECT_FLOAT_EQ(bottomRight.position.y, 60.0f);
+	EXPECT_FLOAT_EQ(bottomRight.imagePosition.x, 1.0f);
+	EXPECT_FLOAT_EQ(bottomRight.imagePosition.y, 1.0f);
+}
+
+TEST_F(UiDrawList, NoImageDrawsNothing)
+{
+	list.addImage(kWindow, {});
+	list.addImage({ 500.0f, 0.0f, 10.0f, 10.0f }, { 1, 1 });	// outside the window
+	expectNothing();
+}

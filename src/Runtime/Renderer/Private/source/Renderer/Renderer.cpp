@@ -1119,7 +1119,7 @@ namespace lattice::renderer {
 		return true;
 	}
 
-	void Renderer::render(rhi::CommandList& commandList, const RenderTargets& targets, float alpha, float deltaTime)
+	void Renderer::render(rhi::CommandList& commandList, const RenderTargets& targets, float alpha, float deltaTime, Camera* camera)
 	{
 		_stats = {};
 		_shadowTable = {};
@@ -1131,7 +1131,8 @@ namespace lattice::renderer {
 		if (!targets.depth.isNull())
 			commandList.clearDepth(targets.depth);
 
-		Camera* camera = findCamera();
+		if (camera == nullptr)
+			camera = findCamera();
 		const bool hasCamera = camera != nullptr && camera->node().transform() != nullptr;
 		const bool temporal = hasCamera && camera->antiAliasing() == AntiAliasing::Temporal && createTemporal();
 		const float scale = temporal ? camera->renderScale() : 1.0f;

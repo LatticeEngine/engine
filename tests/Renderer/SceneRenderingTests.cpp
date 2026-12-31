@@ -193,11 +193,11 @@ namespace {
 				list->barrier(texture, ResourceState::CopySource, ResourceState::RenderTarget);
 				return readback;
 			};
-			const bool hasScene = renderer->activeCamera() != nullptr;
+			const bool hasScene = seenBy != nullptr || renderer->activeCamera() != nullptr;
 
 			device->beginFrame();
 			list->begin();
-			renderer->render(*list, { target, depth, width, height, background }, alpha);
+			renderer->render(*list, { target, depth, width, height, background }, alpha, 0.0f, seenBy);
 			const ReadbackHandle screenReadback = keep(target);
 			const ReadbackHandle sceneReadback = hasScene ? keep(renderer->sceneTexture()) : ReadbackHandle{};
 			list->end();
@@ -233,6 +233,7 @@ namespace {
 		}
 
 		float alpha = 1.0f;	// between the last two fixed steps
+		Camera* seenBy = nullptr;	// null: the camera of the scene
 		Vec4 background{ 0.0f, 0.0f, 0.0f, 1.0f };
 		ReadbackData image;
 		ReadbackData screen;
@@ -821,6 +822,32 @@ TEST_P(GpuScene, AnInterpolatedCameraSeesFromBetweenItsSteps)
 	alpha = 1.0f;
 	render();
 	expectNear(middle(), kBlack);
+}
+
+// The one of an editor: in another scene, which has no Renderer.
+TEST_P(GpuScene, AGivenCameraTakesThePlaceOfTheOneOfTheScene)
+{
+	makeCube(Vec3(0.0f, 0.0f, 0.0f), colored(kRed));
+	makeCube(Vec3(10.0f, 0.0f, 0.0f), colored(kGreen));
+	Scene other;
+	Node& node = other.createNode("editor camera");
+	node.addComponent<Transform>(Vec3(10.0f, 0.0f, -2.0f));
+	Camera& given = node.addComponent<Camera>();
+	given.setFieldOfView(kPi / 2.0f);
+	given.setExposure(-std::log2(1.2f));
+	given.setAntiAliasing(lattice::renderer::AntiAliasing::None);
+	update();
+
+	seenBy = &given;
+	render();	// even if the scene has none
+	expectNear(middle(), kGreen);
+	makeCamera();
+	render();
+	expectNear(middle(), kGreen);
+	EXPECT_NE(renderer->activeCamera(), &given);
+	seenBy = nullptr;
+	render();
+	expectNear(middle(), kRed);
 }
 
 LATTICE_TEST_ON_EACH_BACKEND(GpuScene);

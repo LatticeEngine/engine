@@ -38,7 +38,7 @@ ctest --test-dir build -C Debug --output-on-failure
 | `LATTICE_REQUIRE_VULKAN` | `OFF` | Stops if the Vulkan SDK is not found, instead of leaving Vulkan out |
 | `LATTICE_BUILD_DOCUMENTATION` | `OFF` | Adds the `lattice_docs` target (requires [Doxygen](https://www.doxygen.nl) and [Graphviz](https://graphviz.org)) |
 
-Targets: `lattice_core` (engine library), `lattice_app` (sandbox), `lattice_tests`, `lattice_docs`.
+Targets: `lattice_core` (engine library), `lattice_app` (sandbox), `lattice_editor` (editor, Windows only), `lattice_tests`, `lattice_docs`.
 
 The sandbox uses Direct3D 12 by default. Start it with `-vulkan` to use Vulkan:
 

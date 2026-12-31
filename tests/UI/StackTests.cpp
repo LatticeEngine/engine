@@ -88,6 +88,38 @@ TEST(UiStack, APlaceSmallerThanThePaddingGivesNoNegativeSize)
 	EXPECT_FLOAT_EQ(inRow.rect().height, 0.0f);
 }
 
+TEST(UiStack, WhatFillsTakesTheRoomThatIsLeft)
+{
+	Column column(kSpace);
+	Row row(kSpace);
+	for (lattice::ui::Stack* const stack : { static_cast<lattice::ui::Stack*>(&column), static_cast<lattice::ui::Stack*>(&row) }) {
+		stack->addChild<FixedWidget>(30.0f, 20.0f);
+		stack->addChild<FixedWidget>(50.0f, 50.0f).setFilling(true);
+		stack->addChild<FixedWidget>(30.0f, 20.0f);
+		stack->measure();
+		stack->arrange({ 0.0f, 0.0f, 200.0f, 200.0f });
+	}
+	// 200, less 20 around, 8 between, and the two others.
+	expectRect(column.children()[1]->rect(), { 10.0f, 34.0f, 180.0f, 132.0f });
+	expectRect(column.children()[2]->rect(), { 10.0f, 170.0f, 180.0f, 20.0f });
+	expectRect(row.children()[1]->rect(), { 44.0f, 10.0f, 112.0f, 180.0f });
+	expectRect(row.children()[2]->rect(), { 160.0f, 10.0f, 30.0f, 180.0f });
+}
+
+TEST(UiStack, SeveralThatFillShareTheRoom)
+{
+	Column column;
+	column.addChild<FixedWidget>(10.0f, 40.0f);
+	column.addChild<FixedWidget>(10.0f, 5.0f).setFilling(true);
+	column.addChild<FixedWidget>(10.0f, 80.0f).setFilling(true);
+	column.measure();
+	column.arrange({ 0.0f, 0.0f, 10.0f, 100.0f });
+	expectRect(column.children()[1]->rect(), { 0.0f, 40.0f, 10.0f, 30.0f });
+	expectRect(column.children()[2]->rect(), { 0.0f, 70.0f, 10.0f, 30.0f });
+	column.arrange({ 0.0f, 0.0f, 10.0f, 20.0f });	// no room left
+	EXPECT_FLOAT_EQ(column.children()[1]->rect().height, 0.0f);
+}
+
 TEST(UiStack, ARowInAColumn)
 {
 	Column column(kSpace);

@@ -26,6 +26,8 @@ namespace lattice::ui {
 	/// Along its direction, each child has the size it would like. Across it, each has all the room inside the padding: the buttons of
 	/// a column all have the same width.
 	///
+	/// The children that are Widget::isFilling() share the room that is left along the direction.
+	///
 	/// If the place is too small, the last children go out of it: they are not made smaller.
 	class Stack : public Widget {
 	public:

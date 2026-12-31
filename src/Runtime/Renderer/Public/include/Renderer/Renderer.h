@@ -66,7 +66,7 @@ namespace lattice::renderer {
 	/// The images render() fills.
 	struct RenderTargets {
 		rhi::TextureHandle color;	///< of format RendererDesc::targetFormat, in the RenderTarget state
-		rhi::TextureHandle depth;	///< of format RendererDesc::depthFormat, in the DepthWrite state; null if it is Unknown
+		rhi::TextureHandle depth;	///< of format RendererDesc::depthFormat, in the DepthWrite state; null if it is Unknown, or if nothing is drawn on top
 		std::uint32_t width{ 0 };	///< of both, in pixels
 		std::uint32_t height{ 0 };	///< of both, in pixels
 		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };	///< the background, linear; not used with a Sky
@@ -248,7 +248,9 @@ namespace lattice::renderer {
 		/// @param alpha Time::fixedAlpha, the position between the last two fixed steps, for what
 		/// Transform::setInterpolated concerns: objects, camera and lights. 1 is where they are.
 		/// @param deltaTime Time::deltaTime, for the automatic exposure: 0 only applies a first measure.
-		void render(rhi::CommandList& commandList, const RenderTargets& targets, float alpha = 1.0f, float deltaTime = 0.0f);
+		/// @param camera sees the scene in place of the active camera. It can be in another scene, such as the one of an editor. Null: the
+		/// active camera.
+		void render(rhi::CommandList& commandList, const RenderTargets& targets, float alpha = 1.0f, float deltaTime = 0.0f, Camera* camera = nullptr);
 		/// The last scene drawn, before the tone mapping: an RGBA16Float render target, in the
 		/// RenderTarget state, before the temporal anti-aliasing too. It has the size of the targets times
 		/// Camera::renderScale. Null before the first frame with a camera.

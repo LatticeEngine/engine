@@ -9,7 +9,7 @@
 namespace lattice::ui {
 	/// A rectangle of one colour, with its children over it, each in the whole place. Most often it has one, a Column or a Row.
 	///
-	/// It takes the buttons of the mouse that its children leave: a click on it does not reach the scene behind.
+	/// It takes the buttons and the wheel of the mouse that its children leave: a click on it does not reach the scene behind.
 	class Panel : public Widget {
 	public:
 		/// @param color as for DrawList::addRect.
@@ -21,6 +21,7 @@ namespace lattice::ui {
 	protected:
 		void onDraw(const Canvas& canvas) override;
 		bool onMousePressed(platform::MouseButton button, const math::Vec2& position) override;
+		bool onMouseWheel(float notches) override;
 
 	private:
 		math::Vec4 _color;

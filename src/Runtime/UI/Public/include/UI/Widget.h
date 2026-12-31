@@ -9,11 +9,19 @@
 #include <vector>
 
 #include "Math/Vector.h"
+#include "Platform/Cursor.h"
+#include "Platform/Key.h"
 #include "Platform/MouseButton.h"
 #include "UI/Rect.h"
 
 namespace lattice::ui {
 	struct Canvas;
+
+	/// The keys that change the meaning of another one, while they are down.
+	struct Modifiers {
+		bool control{ false };	///< not with Alt: together they are AltGr, which types characters such as @
+		bool shift{ false };
+	};
 
 	/// A piece of an interface: a text, a button, a row of others. Widgets make a tree, and each one owns its children.
 	///
@@ -76,10 +84,19 @@ namespace lattice::ui {
 		/// Whether it is hidden itself: a visible one can still be below a hidden one.
 		[[nodiscard]] bool isVisible() const noexcept { return _visible; }
 
+		/// In a Column or a Row, takes the room that the others leave, instead of the size it would like. Several ones share it equally.
+		void setFilling(bool filling) noexcept { _filling = filling; }
+		[[nodiscard]] bool isFilling() const noexcept { return _filling; }
+		/// Cuts what this widget and all those below draw at the sides of its place.
+		void setClipped(bool clipped) noexcept { _clipped = clipped; }
+		[[nodiscard]] bool isClipped() const noexcept { return _clipped; }
+
 		/// Whether the mouse is over this widget, or over one below it. Kept by Interface.
 		[[nodiscard]] bool isHovered() const noexcept { return _hovered; }
 		/// Whether it has taken a button of the mouse, which is still down. Kept by Interface.
 		[[nodiscard]] bool isPressed() const noexcept { return _pressed; }
+		/// Whether it has the keyboard. One at most: the last one that took a button of the mouse, if it wantsKeyboard(). Kept by Interface.
+		[[nodiscard]] bool isFocused() const noexcept { return _focused; }
 
 		/// Draws this widget, then its children over it, in the order they were added.
 		/// @pre arrange() was called on the root.
@@ -94,7 +111,7 @@ namespace lattice::ui {
 		///
 		/// Here: the whole place for each.
 		virtual void onArrange();
-		/// Draws this widget alone, in rect(): draw() takes care of the children. It is not cut at the sides of its place.
+		/// Draws this widget alone, in rect(): draw() takes care of the children. It is only cut at the sides of its place if isClipped().
 		///
 		/// Here: nothing.
 		virtual void onDraw(const Canvas& canvas);
@@ -108,16 +125,43 @@ namespace lattice::ui {
 		///
 		/// Here: nothing.
 		virtual void onMouseReleased(platform::MouseButton button, const math::Vec2& position);
+		/// The mouse moved, while the button that it had taken is down.
+		/// @param position can be outside rect().
+		///
+		/// Here: nothing.
+		virtual void onMouseDragged(const math::Vec2& position);
+		/// The wheel turned over it, and none of the widgets below it took it.
+		/// @param notches positive away from the user: what is seen goes up.
+		/// @return Whether it takes it. If so, its parents do not hear of it.
+		///
+		/// Here: no.
+		virtual bool onMouseWheel(float notches);
+		/// Whether a click on it gives it the keyboard. Here: no.
+		[[nodiscard]] virtual bool wantsKeyboard() const noexcept { return false; }
+		/// A key went down, or repeats, while it has the keyboard. Use onTextInput() for what is typed.
+		/// @param key the place of the key, not what is printed on it: see platform::Key.
+		/// @return Whether it takes it: the game then does not hear of it. If it takes Escape, it also loses the keyboard.
+		///
+		/// Here: no.
+		virtual bool onKeyPressed(platform::Key key, const Modifiers& modifiers);
+		/// A character was typed while it has the keyboard.
+		/// @return Whether it takes it. Here: no.
+		virtual bool onTextInput(char32_t character);
+		/// The shape of the mouse over it, and as long as it is pressed. Here: the arrow.
+		[[nodiscard]] virtual platform::Cursor cursor() const noexcept { return platform::Cursor::Arrow; }
 
 	private:
-		friend class Interface;	// gives the events, and keeps the two flags
+		friend class Interface;	// gives the events, and keeps the last three flags
 
 		Widget* _parent{ nullptr };
 		std::vector<std::unique_ptr<Widget>> _children;
 		math::Vec2 _desiredSize{};
 		Rect _rect;
 		bool _visible{ true };
+		bool _filling{ false };
+		bool _clipped{ false };
 		bool _hovered{ false };
 		bool _pressed{ false };
+		bool _focused{ false };
 	};
 }

@@ -290,7 +290,7 @@ function(lattice_add_surfaces target)
 
     # Those of the interface (ADR-0029, section 7).
     get_filename_component(uiDir "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../src/Runtime/UI/Shaders" ABSOLUTE)
-    foreach(stem IN ITEMS LatticeInterface.vs LatticeInterface.ps)
+    foreach(stem IN ITEMS LatticeInterface.vs LatticeInterface.ps LatticeInterfaceImage.ps)
         string(REGEX MATCH "[^.]+$" stage ${stem})
         set(source "${uiDir}/${stem}.hlsl")
         _lattice_add_shader_command(${target} STEM ${stem} STAGE ${stage}

@@ -7,13 +7,19 @@ lattice_add_module(UI
         Private/source/UI/Font.cpp
         Private/source/UI/GlyphAtlas.cpp
         Private/source/UI/Interface.cpp
+        Private/source/UI/LogLines.cpp
+        Private/source/UI/LogView.cpp
         Private/source/UI/Painter.cpp
         Private/source/UI/Panel.cpp
         Private/source/UI/Pinned.cpp
         Private/source/UI/Rect.cpp
         Private/source/UI/RowPacker.cpp
+        Private/source/UI/ScrollBar.cpp
+        Private/source/UI/Shortcut.cpp
+        Private/source/UI/Splitter.cpp
         Private/source/UI/Stack.cpp
         Private/source/UI/Text.cpp
+        Private/source/UI/TextField.cpp
         Private/source/UI/Widget.cpp
     HEADERS
         Public/include/UI/Button.h
@@ -22,14 +28,20 @@ lattice_add_module(UI
         Public/include/UI/Font.h
         Public/include/UI/GlyphAtlas.h
         Public/include/UI/Interface.h
+        Public/include/UI/LogLines.h
+        Public/include/UI/LogView.h
         Public/include/UI/Painter.h
         Public/include/UI/Panel.h
         Public/include/UI/Pinned.h
         Public/include/UI/Rect.h
         Public/include/UI/RowPacker.h
+        Public/include/UI/ScrollBar.h
+        Public/include/UI/Splitter.h
         Public/include/UI/Stack.h
         Public/include/UI/Text.h
+        Public/include/UI/TextField.h
         Public/include/UI/Widget.h
+        Private/include/UI/Shortcut.h
     PUBLIC_DEPS
         Lattice::Core
         Lattice::Platform

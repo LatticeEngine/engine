@@ -2,6 +2,9 @@
 
 #include <algorithm>
 
+#include "UI/Canvas.h"
+#include "UI/DrawList.h"
+
 namespace lattice::ui {
 	math::Vec2 Widget::measure()
 	{
@@ -30,9 +33,13 @@ namespace lattice::ui {
 	{
 		if (!_visible)
 			return;
+		if (_clipped)
+			canvas.list.pushClip(_rect);
 		onDraw(canvas);
 		for (const std::unique_ptr<Widget>& child : _children)
 			child->draw(canvas);
+		if (_clipped)
+			canvas.list.popClip();
 	}
 
 	math::Vec2 Widget::onMeasure()
@@ -64,5 +71,24 @@ namespace lattice::ui {
 
 	void Widget::onMouseReleased(platform::MouseButton /*button*/, const math::Vec2& /*position*/)
 	{
+	}
+
+	void Widget::onMouseDragged(const math::Vec2& /*position*/)
+	{
+	}
+
+	bool Widget::onMouseWheel(float /*notches*/)
+	{
+		return false;
+	}
+
+	bool Widget::onKeyPressed(platform::Key /*key*/, const Modifiers& /*modifiers*/)
+	{
+		return false;
+	}
+
+	bool Widget::onTextInput(char32_t /*character*/)
+	{
+		return false;
 	}
 }

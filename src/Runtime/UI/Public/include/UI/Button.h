@@ -19,6 +19,7 @@ namespace lattice::ui {
 		math::Vec4 color{ 0.05f, 0.06f, 0.08f, 1.0f };
 		math::Vec4 hovered{ 0.09f, 0.11f, 0.15f, 1.0f };	///< the mouse is over it
 		math::Vec4 pressed{ 0.03f, 0.15f, 0.45f, 1.0f };	///< and its left button is down
+		math::Vec4 on{ 0.05f, 0.18f, 0.42f, 1.0f };			///< Button::setOn, when the mouse is not over it
 		TextStyle text;
 		float padding{ 6.0f };	///< around its text, in pixels
 	};
@@ -35,6 +36,9 @@ namespace lattice::ui {
 
 		void setText(std::string text) { _text->setText(std::move(text)); }
 		[[nodiscard]] const std::string& text() const noexcept { return _text->text(); }
+		/// Lights it, for a button that turns something on and off. A click does not change it: onClick does.
+		void setOn(bool on) noexcept { _on = on; }
+		[[nodiscard]] bool isOn() const noexcept { return _on; }
 
 	protected:
 		void onDraw(const Canvas& canvas) override;
@@ -45,5 +49,6 @@ namespace lattice::ui {
 		std::function<void()> _onClick;
 		ButtonStyle _style;
 		Text* _text;	// a child
+		bool _on{ false };
 	};
 }

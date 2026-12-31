@@ -332,4 +332,29 @@ TEST_P(GpuPainter, ANewLetterIsSentToTheGpu)
 	}
 }
 
+// Red on the left, a green glass on the right, then a rectangle and an image again: each one with its own pipeline.
+TEST_P(GpuPainter, AnImageIsPaintedAmongTheRectangles)
+{
+	const std::array<std::uint8_t, 8> pixels{ 255, 0, 0, 255, 0, 255, 0, 128 };
+	const lattice::rhi::TextureLevel level{ .data = pixels.data() };
+	TextureDesc desc;
+	desc.usage = lattice::rhi::TextureUsage::Sampled;
+	desc.format = Format::RGBA8Unorm;
+	desc.width = 2;
+	desc.height = 1;
+	desc.levels = { &level, 1 };
+	const TextureHandle texture = device->createTexture(desc);
+	ASSERT_FALSE(texture.isNull());
+
+	rects.addImage({ 0.0f, 0.0f, 16.0f, 16.0f }, texture);
+	rects.addRect({ 16.0f, 0.0f, 8.0f, 16.0f }, kGreen);
+	rects.addImage({ 24.0f, 0.0f, 8.0f, 16.0f }, texture, Vec4(1.0f, 1.0f, 1.0f, 0.5f));
+	const ReadbackData image = draw();
+	expectColor(pixel(image, 1, 8), kRed);
+	expectColor(pixel(image, 14, 8), Vec4(0.0f, 0.5f, 0.5f, 1.0f));	// the blue behind is seen through the glass
+	expectColor(pixel(image, 20, 8), kGreen);
+	expectColor(pixel(image, 24, 8), Vec4(0.5f, 0.0f, 0.5f, 1.0f));
+	device->destroy(texture);
+}
+
 LATTICE_TEST_ON_EACH_BACKEND(GpuPainter);

@@ -42,6 +42,11 @@ add_executable(lattice_tests
     D3D12RHI/TextureTests.cpp
     D3D12RHI/TextureViewsTests.cpp
     D3D12RHI/UploadTests.cpp
+    Editor/EditorAppTests.cpp
+    Editor/EditorCameraTests.cpp
+    ${PROJECT_SOURCE_DIR}/src/Editor/EditorApp.cpp
+    ${PROJECT_SOURCE_DIR}/src/Editor/EditorCamera.cpp
+    ${PROJECT_SOURCE_DIR}/src/Editor/Viewport.cpp
     Engine/ApplicationDepthTests.cpp
     Engine/ApplicationSceneTests.cpp
     Engine/ApplicationTests.cpp
@@ -77,6 +82,7 @@ add_executable(lattice_tests
     Math/MatrixTests.cpp
     Math/QuaternionTests.cpp
     Math/VectorTests.cpp
+    Platform/ClipboardTests.cpp
     Platform/DynamicLibraryTests.cpp
     Platform/EventTests.cpp
     Platform/ExecutableDirectoryTests.cpp
@@ -147,12 +153,16 @@ add_executable(lattice_tests
     UI/FontTests.cpp
     UI/GlyphAtlasTests.cpp
     UI/InterfaceTests.cpp
+    UI/LogViewTests.cpp
     UI/PainterTests.cpp
     UI/PanelTests.cpp
     UI/PinnedTests.cpp
     UI/RectTests.cpp
     UI/RowPackerTests.cpp
+    UI/ScrollBarTests.cpp
+    UI/SplitterTests.cpp
     UI/StackTests.cpp
+    UI/TextFieldTests.cpp
     UI/TextTests.cpp
     UI/WidgetTests.cpp
     # What the tests shared by the backends need (ADR-0027, section 4).
@@ -181,8 +191,8 @@ target_link_libraries(lattice_tests PRIVATE
 
 # "Support/DeviceTest.h", from every folder of tests.
 target_include_directories(lattice_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-# The components of the sandbox, which is a program: its files are compiled here too.
-target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Sandbox)
+# The components of the sandbox, which is a program, and the panels of the editor, another one: their files are compiled here too.
+target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Sandbox ${PROJECT_SOURCE_DIR}/src/Editor)
 target_compile_definitions(lattice_tests PRIVATE LATTICE_SANDBOX_ASSETS="${PROJECT_SOURCE_DIR}/src/Sandbox/Assets")
 # The font of FontTests.cpp and GlyphAtlasTests.cpp.
 target_compile_definitions(lattice_tests PRIVATE LATTICE_ROBOTO="${PROJECT_SOURCE_DIR}/third_party/roboto/Roboto-Regular.ttf")

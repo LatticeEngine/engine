@@ -11,6 +11,7 @@
 #include "RHI/Buffer.h"
 #include "RHI/CommandList.h"
 #include "RHI/Pipeline.h"
+#include "RHI/Sampler.h"
 #include "RHI/Shader.h"
 #include "RHI/Texture.h"
 #include "UI/DrawList.h"
@@ -44,6 +45,7 @@ namespace lattice::ui {
 	Painter::~Painter()
 	{
 		_device.destroy(_pipeline);
+		_device.destroy(_imagePipeline);
 		_device.destroy(_image);
 		for (const Buffers& buffers : _buffers)
 		{
@@ -52,16 +54,17 @@ namespace lattice::ui {
 		}
 	}
 
-	bool Painter::createPipeline()
+	bool Painter::createPipelines()
 	{
-		if (!_pipeline.isNull())
-			return true;
 		if (_failed)
 			return false;
+		if (!_pipeline.isNull())
+			return true;
 
 		const std::optional<rhi::ShaderBytecode> vertex = rhi::loadShader(_device.backend(), "LatticeInterface", rhi::ShaderStage::Vertex);
 		const std::optional<rhi::ShaderBytecode> pixel = rhi::loadShader(_device.backend(), "LatticeInterface", rhi::ShaderStage::Pixel);
-		if (vertex && pixel)
+		const std::optional<rhi::ShaderBytecode> image = rhi::loadShader(_device.backend(), "LatticeInterfaceImage", rhi::ShaderStage::Pixel);
+		if (vertex && pixel && image)
 		{
 			rhi::PipelineDesc desc;
 			desc.vertexShader = &*vertex;
@@ -72,10 +75,18 @@ namespace lattice::ui {
 			desc.blendMode = rhi::BlendMode::Premultiplied;
 			desc.name = "Interface";
 			_pipeline = _device.createPipeline(desc);
+			desc.pixelShader = &*image;
+			desc.name = "Interface image";
+			_imagePipeline = _device.createPipeline(desc);
+
+			rhi::SamplerDesc sampler;
+			sampler.addressU = rhi::AddressMode::Clamp;	// the left side does not show the colours of the right one
+			sampler.addressV = rhi::AddressMode::Clamp;
+			_sampler = _device.createSampler(sampler);
 		}
-		if (_pipeline.isNull())
+		if (_pipeline.isNull() || _imagePipeline.isNull() || _sampler.isNull())
 		{
-			LATTICE_LOG_ERROR(Renderer, "The interface is not drawn: its pipeline could not be created. Does the program call lattice_add_surfaces?");
+			LATTICE_LOG_ERROR(Renderer, "The interface is not drawn: its pipelines could not be created. Does the program call lattice_add_surfaces?");
 			_failed = true;
 			return false;
 		}
@@ -134,7 +145,7 @@ namespace lattice::ui {
 	void Painter::draw(rhi::CommandList& commandList, rhi::TextureHandle target, std::uint32_t width, std::uint32_t height, const DrawList& list,
 		const GlyphAtlas& atlas)
 	{
-		if (list.commands().empty() || !createPipeline())
+		if (list.commands().empty() || !createPipelines())
 			return;
 		Buffers& buffers = _buffers[_device.currentFrame() % rhi::kFramesInFlight];
 		if (!sendImage(atlas) || !fill(buffers, list))
@@ -143,13 +154,19 @@ namespace lattice::ui {
 		const math::Vec4 size(static_cast<float>(width), static_cast<float>(height), 0.0f, 0.0f);
 		commandList.setRenderTarget(target);
 		commandList.setViewport({ 0.0f, 0.0f, size.x, size.y });
-		commandList.setPipeline(_pipeline);
 		commandList.setVertexBuffer(buffers.vertices);
 		commandList.setIndexBuffer(buffers.indices);
 		commandList.setConstants(0, size);
-		commandList.setTexture(0, _image);
+		commandList.setSampler(0, _sampler);
+		const DrawCommand* previous = nullptr;
 		for (const DrawCommand& command : list.commands())
 		{
+			if (previous == nullptr || !(previous->image == command.image))
+			{
+				commandList.setPipeline(command.image.isNull() ? _pipeline : _imagePipeline);
+				commandList.setTexture(0, command.image.isNull() ? _image : command.image);
+			}
+			previous = &command;
 			commandList.setScissor(toScissor(command.clip));
 			commandList.drawIndexed(command.indexCount, command.firstIndex);
 		}

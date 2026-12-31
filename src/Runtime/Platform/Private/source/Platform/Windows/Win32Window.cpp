@@ -1,6 +1,7 @@
 #include "Platform/Window.h"
 #include "Platform/Windows/Win32EventQueue.h"
 #include "Platform/Windows/Win32Input.h"
+#include "Platform/Windows/Win32Text.h"
 
 #include <cstdint>
 #include <memory>
@@ -16,21 +17,17 @@ namespace lattice::platform::win32 {
     namespace {
 		constexpr const wchar_t* CLASS_NAME = L"LatticeWindow";
 		LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
-		
-		// UTF-8 (our strings) to UTF-16 (what the ...W functions of Windows take).
-		std::wstring toWide(std::string_view utf8)
+
+		// The shapes are those of Windows: shared, never destroyed.
+		HCURSOR loadCursor(Cursor cursor)
 		{
-			if (utf8.empty())
-				return {};
-
-			// First call without a buffer: the number of UTF-16 units it will write.
-			const int length = static_cast<int>(utf8.size());
-			const int size = MultiByteToWideChar(CP_UTF8, 0, utf8.data(), length, nullptr, 0);
-
-			// Second call: the conversion itself, into a string of that size.
-			std::wstring wide(static_cast<std::size_t>(size), L'\0');
-			MultiByteToWideChar(CP_UTF8, 0, utf8.data(), length, wide.data(), size);
-			return wide;
+			switch (cursor) {
+			case Cursor::Arrow: return LoadCursorW(nullptr, IDC_ARROW);
+			case Cursor::Text: return LoadCursorW(nullptr, IDC_IBEAM);
+			case Cursor::ResizeHorizontal: return LoadCursorW(nullptr, IDC_SIZEWE);
+			case Cursor::ResizeVertical: return LoadCursorW(nullptr, IDC_SIZENS);
+			}
+			return LoadCursorW(nullptr, IDC_ARROW);
 		}
 
 		void registerClassOnce()
@@ -66,6 +63,7 @@ namespace lattice::platform::win32 {
 			[[nodiscard]] bool isMinimized() const override;
 			[[nodiscard]] bool hasFocus() const override;
 			void setTitle(std::string_view title) override;
+			void setCursor(Cursor cursor) override;
 			[[nodiscard]] NativeWindowHandle nativeHandle() const override;
 
 			LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
@@ -80,6 +78,7 @@ namespace lattice::platform::win32 {
 			float dpiScale_ = 1.0f;
 			bool minimized_ = false;
 			bool focused_ = false;
+			Cursor cursor_ = Cursor::Arrow;
 			Utf16Decoder decoder_;
 		};
 
@@ -165,6 +164,19 @@ namespace lattice::platform::win32 {
 			SetWindowTextW(hwnd_, toWide(title).c_str());
 		}
 
+		void Win32Window::setCursor(Cursor cursor)
+		{
+			if (cursor == cursor_)
+				return;
+			cursor_ = cursor;
+
+			// Windows only asks for the shape when the mouse moves (WM_SETCURSOR), and never while a button is held: change it now, if
+			// the mouse is ours.
+			POINT mouse{};
+			if (GetCapture() == hwnd_ || (GetCursorPos(&mouse) && WindowFromPoint(mouse) == hwnd_))
+				SetCursor(loadCursor(cursor_));
+		}
+
 		NativeWindowHandle Win32Window::nativeHandle() const
 		{
 			return { hwnd_, GetModuleHandleW(nullptr) };
@@ -240,6 +252,12 @@ namespace lattice::platform::win32 {
 				if (const auto codepoint = decoder_.feed(static_cast<char16_t>(wParam)))
 					eventQueue().push_back(TextInput{ *codepoint });
 				return 0;
+			case WM_SETCURSOR:
+				// The mouse moved: which shape? Ours in the client area, the one of Windows on the borders.
+				if (LOWORD(lParam) != HTCLIENT)
+					break;
+				SetCursor(loadCursor(cursor_));
+				return TRUE;
 			case WM_MOUSEMOVE:
 				// Client coordinates, packed like WM_SIZE but signed: outside the window (while a
 				// button is held) they can be negative, which LOWORD would turn into 65535.

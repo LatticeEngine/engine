@@ -14,7 +14,7 @@ namespace lattice::ui {
 
 	void Button::onDraw(const Canvas& canvas)
 	{
-		math::Vec4 color = _style.color;
+		math::Vec4 color = _on ? _style.on : _style.color;
 		if (isHovered())
 			color = isPressed() ? _style.pressed : _style.hovered;
 		canvas.list.addRect(rect(), color);

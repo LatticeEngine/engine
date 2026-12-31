@@ -3,6 +3,7 @@
 /// @file
 /// UTF-8: text whose characters take 1 to 4 bytes. All the text of the engine is written so.
 
+#include <string>
 #include <string_view>
 
 namespace lattice::text {
@@ -21,4 +22,7 @@ namespace lattice::text {
 	/// character that is cut, one written with more bytes than it needs, and a number that Unicode does not have.
 	/// @pre text is not empty.
 	[[nodiscard]] char32_t takeCharacter(std::string_view& text) noexcept;
+
+	/// Adds a character at the end of text: 1 to 4 bytes. One that Unicode does not have becomes kReplacementCharacter.
+	void appendCharacter(std::string& text, char32_t character);
 }

@@ -9,6 +9,7 @@
 // ADR-0029, section 7: the text of an interface is UTF-8, with accents.
 
 namespace {
+	using lattice::text::appendCharacter;
 	using lattice::text::kReplacementCharacter;
 	using lattice::text::takeCharacter;
 
@@ -129,4 +130,28 @@ TEST(TextUtf8, NumbersThatAreNotCharacters)
 	EXPECT_EQ(read("\xED\xA0\x80"), (std::u32string{ kBad, kBad, kBad }));			// 0xD800
 	EXPECT_EQ(read("\xED\xBF\xBF"), (std::u32string{ kBad, kBad, kBad }));			// 0xDFFF
 	EXPECT_EQ(read("\xF4\x90\x80\x80"), (std::u32string{ kBad, kBad, kBad, kBad }));	// 0x110000
+}
+
+// All the characters there can be, again: what is written is what the standard says.
+TEST(TextUtf8, EveryCharacterIsWritten)
+{
+	int wrong = 0;
+	for (char32_t number = 0; number <= 0x10FFFF; ++number) {
+		if (number == 0xD800)
+			number = 0xE000;	// between them, they are not characters
+		std::string text = "a";
+		appendCharacter(text, number);
+		if (text != "a" + write(number) && ++wrong == 1)
+			ADD_FAILURE() << "the first wrong one is " << static_cast<unsigned long>(number);
+	}
+	EXPECT_EQ(wrong, 0);
+}
+
+TEST(TextUtf8, WhatIsNotACharacterIsReplaced)
+{
+	for (const char32_t number : { char32_t{ 0xD800 }, char32_t{ 0xDFFF }, char32_t{ 0x110000 } }) {
+		std::string text;
+		appendCharacter(text, number);
+		EXPECT_EQ(text, write(kBad));
+	}
 }

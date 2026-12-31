@@ -9,6 +9,8 @@ namespace lattice::ui {
 		{
 			_mouse = { moved->x, moved->y };
 			updateHovered();
+			if (_pressed != nullptr)
+				_pressed->onMouseDragged(_mouse);
 			return false;
 		}
 		if (const auto* pressed = std::get_if<platform::MouseButtonPressed>(&event))
@@ -20,8 +22,30 @@ namespace lattice::ui {
 			release();
 			return true;
 		}
-		if (const auto* focus = std::get_if<platform::WindowFocusChanged>(&event); focus != nullptr && !focus->focused)
+		if (const auto* wheel = std::get_if<platform::MouseWheel>(&event))
+			return turnWheel(wheel->delta);
+
+		if (const auto* down = std::get_if<platform::KeyPressed>(&event))
+		{
+			keepModifier(down->key, true);
+			return pressKey(down->key);
+		}
+		if (const auto* up = std::get_if<platform::KeyReleased>(&event))
+		{
+			keepModifier(up->key, false);
+			return false;	// the game may have heard it go down, before a click gave the keyboard to a widget
+		}
+		if (const auto* typed = std::get_if<platform::TextInput>(&event))
+		{
+			checkFocus();
+			return _focused != nullptr && _focused->onTextInput(typed->codepoint);
+		}
+
+		if (const auto* window = std::get_if<platform::WindowFocusChanged>(&event); window != nullptr && !window->focused)
+		{
 			forgetMouse();
+			_control = _shift = _alt = false;	// they can go up in another window
+		}
 		return false;
 	}
 
@@ -30,6 +54,61 @@ namespace lattice::ui {
 		_root.measure();
 		_root.arrange({ 0.0f, 0.0f, size.x, size.y });
 		updateHovered();
+		checkFocus();
+	}
+
+	platform::Cursor Interface::cursor() const noexcept
+	{
+		const Widget* const widget = _pressed != nullptr ? _pressed : _hovered;
+		return widget != nullptr ? widget->cursor() : platform::Cursor::Arrow;
+	}
+
+	bool Interface::turnWheel(float notches)
+	{
+		for (Widget* widget = _hovered; widget != nullptr; widget = widget->parent())
+			if (widget->onMouseWheel(notches))
+				return true;
+		return false;
+	}
+
+	bool Interface::pressKey(platform::Key key)
+	{
+		checkFocus();
+		if (_focused == nullptr || !_focused->onKeyPressed(key, { .control = _control && !_alt, .shift = _shift }))
+			return false;
+		if (key == platform::Key::Escape)
+			focus(nullptr);
+		return true;
+	}
+
+	void Interface::keepModifier(platform::Key key, bool isDown) noexcept
+	{
+		using platform::Key;
+		if (key == Key::LeftControl || key == Key::RightControl)
+			_control = isDown;
+		else if (key == Key::LeftShift || key == Key::RightShift)
+			_shift = isDown;
+		else if (key == Key::LeftAlt || key == Key::RightAlt)
+			_alt = isDown;
+	}
+
+	void Interface::focus(Widget* widget) noexcept
+	{
+		if (_focused != nullptr)
+			_focused->_focused = false;
+		_focused = widget;
+		if (_focused != nullptr)
+			_focused->_focused = true;
+	}
+
+	void Interface::checkFocus() noexcept
+	{
+		for (const Widget* widget = _focused; widget != nullptr; widget = widget->parent())
+			if (!widget->isVisible())
+			{
+				focus(nullptr);
+				return;
+			}
 	}
 
 	void Interface::forgetMouse()
@@ -69,9 +148,11 @@ namespace lattice::ui {
 				_pressed = widget;
 				_pressed->_pressed = true;
 				_button = button;
+				focus(widget->wantsKeyboard() ? widget : nullptr);
 				updateHovered();
 				return true;
 			}
+		focus(nullptr);	// the click is for the game: the keys are too
 		return false;
 	}
 

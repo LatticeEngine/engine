@@ -39,6 +39,9 @@ namespace lattice::logging
 		/// @pre capacity is above 0.
 		explicit LogHistory(std::size_t capacity = 10'000);
 
+		/// How many messages are kept.
+		[[nodiscard]] std::size_t capacity() const noexcept { return _capacity; }
+
 		/// Adds a message, and forgets the oldest one if there are too many.
 		void add(LogEntry entry);
 
@@ -49,7 +52,7 @@ namespace lattice::logging
 		[[nodiscard]] std::uint64_t copySince(std::uint64_t position, std::vector<LogEntry>& out) const;
 
 	private:
-		std::size_t _capacity;
+		const std::size_t _capacity;
 		mutable std::mutex _mutex;		// guards everything below
 		std::deque<LogEntry> _entries;	// the oldest first
 		std::uint64_t _added = 0;		// since the start, forgotten ones included

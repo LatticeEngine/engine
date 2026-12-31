@@ -13,4 +13,9 @@ namespace lattice::ui {
 	{
 		return true;
 	}
+
+	bool Panel::onMouseWheel(float /*notches*/)
+	{
+		return true;
+	}
 }

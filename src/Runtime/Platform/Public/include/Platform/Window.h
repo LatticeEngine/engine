@@ -8,6 +8,8 @@
 #include <string>
 #include <string_view>
 
+#include "Platform/Cursor.h"
+
 namespace lattice::platform {
 	/// What Window::create needs.
 	struct WindowDesc 
@@ -55,6 +57,8 @@ namespace lattice::platform {
 
 		/// Changes the text of the title bar.
 		virtual void setTitle(std::string_view title) = 0;
+		/// Changes the shape of the mouse over the client area, until the next call. Costs nothing if it is already this one.
+		virtual void setCursor(Cursor cursor) = 0;
 
 		/// The OS handles, for the RHI.
 		[[nodiscard]] virtual NativeWindowHandle nativeHandle() const = 0;

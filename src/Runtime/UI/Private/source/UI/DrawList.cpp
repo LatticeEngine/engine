@@ -33,6 +33,12 @@ namespace lattice::ui {
 		addQuad(rect, { 0.5f, 0.5f, 0.0f, 0.0f }, color);
 	}
 
+	void DrawList::addImage(const Rect& rect, rhi::TextureHandle texture, const math::Vec4& color)
+	{
+		if (!texture.isNull())
+			addQuad(rect, { 0.0f, 0.0f, 1.0f, 1.0f }, color, texture);
+	}
+
 	float DrawList::addText(GlyphAtlas& atlas, const Font& font, std::string_view text, const math::Vec2& position, float size, const math::Vec4& color)
 	{
 		const float baseline = std::round(position.y + font.ascent(size));
@@ -53,14 +59,14 @@ namespace lattice::ui {
 		return pen;
 	}
 
-	void DrawList::addQuad(const Rect& rect, const Rect& image, const math::Vec4& color)
+	void DrawList::addQuad(const Rect& rect, const Rect& image, const math::Vec4& color, rhi::TextureHandle texture)
 	{
 		const Rect& clip = _clips.back();
 		if (!(color.w > 0.0f) || intersection(rect, clip).isEmpty())	// it cannot be seen
 			return;
 
-		if (_commands.empty() || _commands.back().clip != clip)
-			_commands.push_back({ clip, static_cast<std::uint32_t>(_indices.size()), 0 });
+		if (_commands.empty() || _commands.back().clip != clip || !(_commands.back().image == texture))
+			_commands.push_back({ clip, static_cast<std::uint32_t>(_indices.size()), 0, texture });
 		_commands.back().indexCount += 6;
 
 		const math::Vec4 premultiplied(color.x * color.w, color.y * color.w, color.z * color.w, color.w);

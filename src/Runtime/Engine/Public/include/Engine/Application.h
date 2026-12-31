@@ -83,6 +83,12 @@ namespace lattice::engine {
 		/// The scene the loop updates.
 		[[nodiscard]] scene::Scene& scene() noexcept;
 
+		/// Whether the components of the scene run, as in a game: true at the start.
+		///
+		/// If not, their onStart(), update() and fixedUpdate() are not called: the scene stays as it is, is still drawn, and can still be
+		/// changed. For an editor.
+		void setSceneRunning(bool running) noexcept { _isSceneRunning = running; }
+		[[nodiscard]] bool isSceneRunning() const noexcept { return _isSceneRunning; }
 		/// Draws the scene: makes the meshes and the materials its MeshComponents use. Only valid when
 		/// run() can start (see run()).
 		[[nodiscard]] renderer::Renderer& renderer() noexcept;
@@ -121,6 +127,11 @@ namespace lattice::engine {
 		virtual void onShutdown() {}
 		/// Every event of the frame, after the input took it into account.
 		virtual void onEvent([[maybe_unused]] const platform::Event& event) {}
+		/// Draws the scene, before onRender(), into commandList(). Here: Renderer::render, with the camera of the scene, in the whole window.
+		///
+		/// An editor changes it to draw the scene somewhere else. It must then clear window.color.
+		/// @param window the back buffer and the depth buffer.
+		virtual void onRenderScene(const renderer::RenderTargets& window);
 		/// Draws on top of the scene, into commandList(); nothing to do for the scene itself. The back buffer and the depth buffer are already
 		/// set and hold the scene, and the viewport and scissor cover the whole window: set a pipeline made with
 		/// swapChain().format() and depthFormat(), and vertices, then draw.
@@ -158,6 +169,7 @@ namespace lattice::engine {
 		core::Clock _clock;
 		core::FixedStepper _stepper;
 		scene::Scene _scene;
+		bool _isSceneRunning = true;
 		bool _quitRequested = false;
 		double _nextDropWarning = 0.0;	// elapsed time before which dropped time is not logged again
 	};

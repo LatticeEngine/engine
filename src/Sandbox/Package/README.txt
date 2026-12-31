@@ -32,9 +32,13 @@ Up, Down             move the sun
 8                    shadows, on or off
 9                    screen reflections, on or off
 0                    the panel in the corner, on or off
+F1                   the log, on or off
 Escape               quit
 
 The button in the panel turns the sun on or off, as 1.
+
+In the log, the buttons choose the messages that are shown, and "Search" finds a text. Click on a line, or drag over
+several ones, then Ctrl+C to copy them.
 
 
 Licenses

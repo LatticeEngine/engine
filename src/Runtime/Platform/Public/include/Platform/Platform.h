@@ -2,7 +2,7 @@
 
 /// @file
 /// Free functions of the platform layer: the event pump, key names (ADR-0013, section 4) and the
-/// executable's folder (ADR-0017), the folder of the user's data (ADR-0029).
+/// executable's folder (ADR-0017), the folder of the user's data and the clipboard (ADR-0029).
 
 #include <filesystem>
 #include <string>
@@ -32,5 +32,13 @@ namespace lattice::platform {
 	/// yet. Empty if the system cannot tell.
 	/// @param program The name of the program, in ASCII.
 	[[nodiscard]] std::filesystem::path userDataDirectory(std::string_view program);
+
+	/// Puts a text in the clipboard, in place of what is there, for any program to paste.
+	/// @param text UTF-8. Its lines end with \n.
+	/// @return false if another program is using the clipboard: it has not changed.
+	bool setClipboardText(std::string_view text);
+
+	/// The text of the clipboard, in UTF-8. Its lines end with \n. Empty if it holds something else, such as an image.
+	[[nodiscard]] std::string clipboardText();
 
 }

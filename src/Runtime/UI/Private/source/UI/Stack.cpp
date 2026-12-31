@@ -27,18 +27,36 @@ namespace lattice::ui {
 		float y = rect().y + _space.padding;
 		const float width = std::max(0.0f, rect().width - 2.0f * _space.padding);	// inside the padding
 		const float height = std::max(0.0f, rect().height - 2.0f * _space.padding);
+
+		// What the children that fill share: all the room, less the others and the space between them.
+		const bool isDown = _direction == Direction::Down;
+		float left = isDown ? height : width;
+		int filling = 0;
+		for (const std::unique_ptr<Widget>& child : children())
+		{
+			if (child->isFilling())
+				++filling;
+			else
+				left -= isDown ? child->desiredSize().y : child->desiredSize().x;
+		}
+		if (!children().empty())
+			left -= _space.between * static_cast<float>(children().size() - 1);
+		const float share = filling > 0 ? std::max(0.0f, left / static_cast<float>(filling)) : 0.0f;
+
 		for (const std::unique_ptr<Widget>& child : children())
 		{
 			const math::Vec2& wanted = child->desiredSize();
-			if (_direction == Direction::Down)
+			if (isDown)
 			{
-				child->arrange({ x, y, width, wanted.y });
-				y += wanted.y + _space.between;
+				const float along = child->isFilling() ? share : wanted.y;
+				child->arrange({ x, y, width, along });
+				y += along + _space.between;
 			}
 			else
 			{
-				child->arrange({ x, y, wanted.x, height });
-				x += wanted.x + _space.between;
+				const float along = child->isFilling() ? share : wanted.x;
+				child->arrange({ x, y, along, height });
+				x += along + _space.between;
 			}
 		}
 	}

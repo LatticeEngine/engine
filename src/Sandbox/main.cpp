@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <format>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -12,7 +13,9 @@
 #include "DemoScene.h"
 #include "Engine/Application.h"
 #include "LiveComponent.h"
+#include "Logging/LogHistory.h"
 #include "Logging/Logger.h"
+#include "Logging/Sink/HistorySink.h"
 #include "Math/Color.h"
 #include "Math/MathsGeneral.h"
 #include "Math/Quaternion.h"
@@ -30,6 +33,7 @@
 #include "Scene/Node.h"
 #include "Scene/Transform.h"
 #include "UI/Button.h"
+#include "UI/LogView.h"
 #include "UI/Panel.h"
 #include "UI/Pinned.h"
 #include "UI/Stack.h"
@@ -44,8 +48,8 @@
 // Drag with the left button to turn around the scene, wheel to come closer, 1, 2 and 3 to turn
 // the sun, the bulb and the torch on or off, 4 to stop and start the automatic exposure, 5 to turn the
 // anti-aliasing on or off, 6 to draw the scene at 100, 67 or 50 % of the window, 7 to turn the sharpness
-// on or off, 8 the shadows, 9 the screen reflections, 0 the panel in the corner, whose button turns the sun on or off, Up and Down to move the
-// sun, Escape to quit.
+// on or off, 8 the shadows, 9 the screen reflections, 0 the panel in the corner, whose button turns the sun on or off, F1 the log
+// over the lower half of the window, Up and Down to move the sun, Escape to quit.
 //
 // Started with -d3d12 or -vulkan, it uses this graphics API.
 //
@@ -109,8 +113,9 @@ namespace
 	{
 	public:
 		// writeFolder: where to write the files of the scene, then stop. Empty to open it.
-		SandboxApp(const lattice::engine::ApplicationDesc& desc, std::filesystem::path writeFolder)
-			: Application(desc), _writeFolder(std::move(writeFolder)) {}
+		// history: the messages of the log, that F1 shows.
+		SandboxApp(const lattice::engine::ApplicationDesc& desc, std::filesystem::path writeFolder, std::shared_ptr<const lattice::logging::LogHistory> history)
+			: Application(desc), _writeFolder(std::move(writeFolder)), _history(std::move(history)) {}
 
 	protected:
 		void onStartup() override
@@ -134,6 +139,7 @@ namespace
 			if (_camera != nullptr)
 				_stats = &_camera->node().addComponent<TitleStats>(window(), *_camera, renderer());
 			makePanel();
+			makeLog();
 #ifdef SANDBOX_GAME
 			// The game turns the crate, not the sandbox.
 			if (Node* crate = scene().root().findChild("crate"))
@@ -169,6 +175,7 @@ namespace
 			case Key::Num8: toggleShadows(); break;
 			case Key::Num9: toggleReflections(); break;
 			case Key::Num0: _panel->setVisible(!_panel->isVisible()); break;
+			case Key::F1: _log->setVisible(!_log->isVisible()); break;
 			default: break;
 			}
 		}
@@ -259,6 +266,17 @@ namespace
 			_sunButton = &column.addChild<lattice::ui::Button>(font(), "Sun: off", [this] { toggle("sun"); });
 		}
 
+		// The log, over the lower half of the window (ADR-0029, section 11). Hidden until F1.
+		void makeLog()
+		{
+			_log = &widgets().addChild<lattice::ui::Column>();
+			_log->addChild<lattice::ui::Widget>().setFilling(true);	// the upper half: nothing, the clicks go through it
+			auto& panel = _log->addChild<lattice::ui::Panel>(screenColor(0.06f, 0.07f, 0.09f, 0.88f));
+			panel.setFilling(true);
+			panel.addChild<lattice::ui::LogView>(font(), _history);
+			_log->setVisible(false);
+		}
+
 		// What the panel says, each frame: the key 1 turns the sun off too.
 		void updatePanel()
 		{
@@ -282,17 +300,23 @@ namespace
 		lattice::ui::Panel* _panel = nullptr;
 		lattice::ui::Text* _frameRate = nullptr;
 		lattice::ui::Button* _sunButton = nullptr;
+		lattice::ui::Widget* _log = nullptr;
 #ifdef SANDBOX_GAME
 		std::optional<sandbox::LiveComponent> _crateSpin;	// destroyed before the scene, which belongs to Application
 #endif
 		bool _hasShadows = true;
 		float _sunHeight = 25.0f;	// above the horizon, in degrees
 		std::filesystem::path _writeFolder;	// empty: opens the scene
+		std::shared_ptr<const lattice::logging::LogHistory> _history;
 	};
 }
 
 int main(int argc, char** argv)
 {
+	// Before anything else: the log on the screen has every message.
+	const auto history = std::make_shared<lattice::logging::LogHistory>();
+	lattice::Logger::getInstance().addSink(std::make_unique<lattice::logging::HistorySink>(history));
+
 	lattice::engine::ApplicationDesc desc;
 	desc.logName = "lattice_app";	// log/lattice_app_<date>_<time>.log, next to the executable
 	desc.window.title = "Lattice Sandbox";
@@ -306,6 +330,6 @@ int main(int argc, char** argv)
 		if (std::string_view(argv[i]) == "-write")
 			writeFolder = argv[i + 1];
 
-	SandboxApp app(desc, std::move(writeFolder));
+	SandboxApp app(desc, std::move(writeFolder), history);
 	return app.run();
 }
