@@ -4,6 +4,7 @@
 
 #include "IO/File.h"
 #include "Logging/Logger.h"
+#include "Text/Utf8.h"
 
 // stb_truetype, compiled here and nowhere else: STBTT_STATIC keeps its functions inside this file.
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -108,6 +109,21 @@ namespace lattice::ui {
 	{
 		const int kerning = stbtt_GetGlyphKernAdvance(&_data->info, glyphOf(_data->info, left), glyphOf(_data->info, right));
 		return static_cast<float>(kerning) * stbtt_ScaleForMappingEmToPixels(&_data->info, size);
+	}
+
+	float Font::width(std::string_view text, float size) const noexcept
+	{
+		float pen = 0.0f;
+		char32_t previous = 0;
+		while (!text.empty())
+		{
+			const char32_t character = text::takeCharacter(text);
+			if (previous != 0)
+				pen += kerning(previous, character, size);
+			pen += advance(character, size);
+			previous = character;
+		}
+		return pen;
 	}
 
 	GlyphImage Font::draw(char32_t character, float size) const

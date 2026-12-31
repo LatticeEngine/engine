@@ -45,6 +45,7 @@ add_executable(lattice_tests
     Engine/ApplicationDepthTests.cpp
     Engine/ApplicationSceneTests.cpp
     Engine/ApplicationTests.cpp
+    Engine/ApplicationWidgetsTests.cpp
     Geometry/AABBTests.cpp
     Geometry/CapsuleTests.cpp
     Geometry/ClosestPointTests.cpp
@@ -140,13 +141,20 @@ add_executable(lattice_tests
     Scene/UpdateTests.cpp
     SceneTool/SceneTextTests.cpp
     Text/Utf8Tests.cpp
+    UI/ButtonTests.cpp
     UI/DrawListTests.cpp
     UI/DrawTextTests.cpp
     UI/FontTests.cpp
     UI/GlyphAtlasTests.cpp
+    UI/InterfaceTests.cpp
     UI/PainterTests.cpp
+    UI/PanelTests.cpp
+    UI/PinnedTests.cpp
     UI/RectTests.cpp
     UI/RowPackerTests.cpp
+    UI/StackTests.cpp
+    UI/TextTests.cpp
+    UI/WidgetTests.cpp
     # What the tests shared by the backends need (ADR-0027, section 4).
     ShaderTool/SpirvTests.cpp
     Support/DeviceTest.cpp

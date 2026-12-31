@@ -1,0 +1,68 @@
+#include "UI/Widget.h"
+
+#include <algorithm>
+
+namespace lattice::ui {
+	math::Vec2 Widget::measure()
+	{
+		_desiredSize = onMeasure();
+		return _desiredSize;
+	}
+
+	void Widget::arrange(const Rect& rect)
+	{
+		_rect = rect;	// first: onArrange reads it
+		onArrange();
+	}
+
+	Widget* Widget::widgetAt(const math::Vec2& position) noexcept
+	{
+		if (!_visible || !_rect.contains(position))
+			return nullptr;
+		// The last child is drawn over the others: it is asked first.
+		for (auto child = _children.rbegin(); child != _children.rend(); ++child)
+			if (Widget* const found = (*child)->widgetAt(position))
+				return found;
+		return this;
+	}
+
+	void Widget::draw(const Canvas& canvas)
+	{
+		if (!_visible)
+			return;
+		onDraw(canvas);
+		for (const std::unique_ptr<Widget>& child : _children)
+			child->draw(canvas);
+	}
+
+	math::Vec2 Widget::onMeasure()
+	{
+		math::Vec2 size(0.0f, 0.0f);
+		for (const std::unique_ptr<Widget>& child : _children)
+		{
+			const math::Vec2 wanted = child->measure();
+			size.x = std::max(size.x, wanted.x);
+			size.y = std::max(size.y, wanted.y);
+		}
+		return size;
+	}
+
+	void Widget::onArrange()
+	{
+		for (const std::unique_ptr<Widget>& child : _children)
+			child->arrange(_rect);
+	}
+
+	void Widget::onDraw(const Canvas& /*canvas*/)
+	{
+	}
+
+	bool Widget::onMousePressed(platform::MouseButton /*button*/, const math::Vec2& /*position*/)
+	{
+		return false;
+	}
+
+	void Widget::onMouseReleased(platform::MouseButton /*button*/, const math::Vec2& /*position*/)
+	{
+	}
+}

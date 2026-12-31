@@ -34,6 +34,8 @@ Up, Down             move the sun
 0                    the panel in the corner, on or off
 Escape               quit
 
+The button in the panel turns the sun on or off, as 1.
+
 
 Licenses
 --------

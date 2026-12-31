@@ -29,8 +29,11 @@
 #include "Scene/ComponentTypes.h"
 #include "Scene/Node.h"
 #include "Scene/Transform.h"
-#include "UI/DrawList.h"
-#include "UI/Rect.h"
+#include "UI/Button.h"
+#include "UI/Panel.h"
+#include "UI/Pinned.h"
+#include "UI/Stack.h"
+#include "UI/Text.h"
 
 // The demo of ADR-0021, step 12: a floor, a crate and spheres from polished to matte, lit by
 // the sun, a bulb that goes around and a torch that sweeps; the last two are
@@ -41,7 +44,7 @@
 // Drag with the left button to turn around the scene, wheel to come closer, 1, 2 and 3 to turn
 // the sun, the bulb and the torch on or off, 4 to stop and start the automatic exposure, 5 to turn the
 // anti-aliasing on or off, 6 to draw the scene at 100, 67 or 50 % of the window, 7 to turn the sharpness
-// on or off, 8 the shadows, 9 the screen reflections, 0 the panel in the corner, Up and Down to move the
+// on or off, 8 the shadows, 9 the screen reflections, 0 the panel in the corner, whose button turns the sun on or off, Up and Down to move the
 // sun, Escape to quit.
 //
 // Started with -d3d12 or -vulkan, it uses this graphics API.
@@ -130,6 +133,7 @@ namespace
 				_camera = camera->getComponent<Camera>();
 			if (_camera != nullptr)
 				_stats = &_camera->node().addComponent<TitleStats>(window(), *_camera, renderer());
+			makePanel();
 #ifdef SANDBOX_GAME
 			// The game turns the crate, not the sandbox.
 			if (Node* crate = scene().root().findChild("crate"))
@@ -164,7 +168,7 @@ namespace
 			case Key::Num7: toggleSharpness(); break;
 			case Key::Num8: toggleShadows(); break;
 			case Key::Num9: toggleReflections(); break;
-			case Key::Num0: _hasPanel = !_hasPanel; break;
+			case Key::Num0: _panel->setVisible(!_panel->isVisible()); break;
 			default: break;
 			}
 		}
@@ -176,8 +180,7 @@ namespace
 			if (_crateSpin && _crateSpin->update())
 				LATTICE_LOG_INFO(Core, "The game was loaded: the crate has a new Spin");
 #endif
-			if (_hasPanel)
-				drawPanel();
+			updatePanel();
 		}
 
 	private:
@@ -247,20 +250,24 @@ namespace
 			renderer().setReflectionSettings(settings);
 		}
 
-		// A panel of tinted glass with a few bars: the first rectangles of the interface (ADR-0029, section 7).
-		void drawPanel()
+		// The panel in the corner, as widgets that stay (ADR-0029, section 7).
+		void makePanel()
 		{
-			lattice::ui::DrawList& list = ui();
-			const lattice::ui::Rect panel{ 24.0f, 24.0f, 260.0f, 220.0f };
-			list.addRect(panel, screenColor(0.10f, 0.12f, 0.16f, 0.75f));
-			list.pushClip(panel);
-			list.addRect({ 24.0f, 24.0f, 260.0f, 32.0f }, screenColor(0.20f, 0.45f, 0.85f, 0.9f));
+			_panel = &widgets().addChild<lattice::ui::Pinned>(lattice::ui::Corner::TopLeft, 24.0f).addChild<lattice::ui::Panel>(screenColor(0.10f, 0.12f, 0.16f, 0.75f));
+			auto& column = _panel->addChild<lattice::ui::Column>(lattice::ui::StackSpace{ .padding = 12.0f, .between = 8.0f });
+			_frameRate = &column.addChild<lattice::ui::Text>(font(), "0 FPS", lattice::ui::TextStyle{ .size = 18.0f });
+			_sunButton = &column.addChild<lattice::ui::Button>(font(), "Sun: off", [this] { toggle("sun"); });
+		}
+
+		// What the panel says, each frame: the key 1 turns the sun off too.
+		void updatePanel()
+		{
+			if (_panel == nullptr)
+				return;
 			if (_stats != nullptr)
-				list.addText(glyphs(), font(), std::format("{:.0f} FPS", _stats->framesPerSecond()), { 36.0f, 29.0f }, 18.0f, screenColor(1.0f, 1.0f, 1.0f, 1.0f));
-			list.addRect({ 40.0f, 76.0f, 120.0f, 24.0f }, screenColor(0.85f, 0.25f, 0.20f, 0.8f));
-			list.addRect({ 40.0f, 116.0f, 180.0f, 24.0f }, screenColor(0.95f, 0.75f, 0.20f, 0.8f));
-			list.addRect({ 40.0f, 156.0f, 600.0f, 24.0f }, screenColor(0.25f, 0.75f, 0.35f, 0.8f));	// too wide: cut at the side of the panel
-			list.popClip();
+				_frameRate->setText(std::format("{:.0f} FPS", _stats->framesPerSecond()));
+			const Node* sun = scene().root().findChild("sun");
+			_sunButton->setText(sun != nullptr && sun->activeSelf() ? "Sun: on" : "Sun: off");
 		}
 
 		// A colour as it is picked on the screen, made linear for the engine.
@@ -271,11 +278,14 @@ namespace
 
 		Camera* _camera = nullptr;	// belongs to the scene
 		const TitleStats* _stats = nullptr;	// belongs to the scene too
+		// These belong to widgets().
+		lattice::ui::Panel* _panel = nullptr;
+		lattice::ui::Text* _frameRate = nullptr;
+		lattice::ui::Button* _sunButton = nullptr;
 #ifdef SANDBOX_GAME
 		std::optional<sandbox::LiveComponent> _crateSpin;	// destroyed before the scene, which belongs to Application
 #endif
 		bool _hasShadows = true;
-		bool _hasPanel = true;
 		float _sunHeight = 25.0f;	// above the horizon, in degrees
 		std::filesystem::path _writeFolder;	// empty: opens the scene
 	};

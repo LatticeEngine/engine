@@ -154,6 +154,15 @@ TEST_F(UiFont, SomeLettersComeCloser)
 }
 
 // Two bars, on the baseline.
+TEST_F(UiFont, ATextIsAsWideAsItsLettersTogether)
+{
+	EXPECT_FLOAT_EQ(font->width("", 32.0f), 0.0f);
+	EXPECT_FLOAT_EQ(font->width("n", 32.0f), font->advance(U'n', 32.0f));
+	EXPECT_FLOAT_EQ(font->width("no", 32.0f), font->advance(U'n', 32.0f) + font->kerning(U'n', U'o', 32.0f) + font->advance(U'o', 32.0f));
+	EXPECT_FLOAT_EQ(font->width("AV", 32.0f), font->advance(U'A', 32.0f) + font->kerning(U'A', U'V', 32.0f) + font->advance(U'V', 32.0f));
+	EXPECT_FLOAT_EQ(font->width("\xC3\xA9", 32.0f), font->advance(U'\u00E9', 32.0f));	// one letter of 2 bytes
+}
+
 TEST_F(UiFont, ALetterStandsOnTheBaseline)
 {
 	const GlyphImage letter = font->draw(U'L', 64.0f);

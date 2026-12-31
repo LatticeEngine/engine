@@ -27,6 +27,18 @@ TEST(UiRect, ASizeThatIsNotANumberIsEmpty)
 	EXPECT_TRUE((Rect{ 0.0f, 0.0f, 10.0f, kNaN }).isEmpty());
 }
 
+TEST(UiRect, ContainsItsLeftAndItsTopButNotTheOtherSides)
+{
+	const Rect rect{ 10.0f, 20.0f, 30.0f, 40.0f };
+	EXPECT_TRUE(rect.contains({ 25.0f, 40.0f }));
+	EXPECT_TRUE(rect.contains({ 10.0f, 20.0f }));
+	EXPECT_FALSE(rect.contains({ 40.0f, 30.0f }));	// the right side
+	EXPECT_FALSE(rect.contains({ 20.0f, 60.0f }));	// the bottom
+	EXPECT_FALSE(rect.contains({ 9.0f, 30.0f }));
+	EXPECT_FALSE(rect.contains({ 20.0f, 19.0f }));
+	EXPECT_FALSE(Rect{}.contains({ 0.0f, 0.0f }));
+}
+
 TEST(UiRect, TheIntersectionIsInBoth)
 {
 	const Rect a{ 0.0f, 0.0f, 100.0f, 50.0f };

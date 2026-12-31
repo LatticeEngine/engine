@@ -114,6 +114,13 @@ TEST_F(UiDrawText, ASpaceMovesThePenAndShowsNothing)
 	EXPECT_GT(width, font->advance(U'a', kSize) + font->advance(U'b', kSize) + 5.0f);
 }
 
+// What a widget asks for and what is drawn must agree.
+TEST_F(UiDrawText, ItReturnsTheWidthOfTheFont)
+{
+	for (const std::string_view text : { "60 FPS", "AVATAR", "\xC3\xA9t\xC3\xA9", "" })
+		EXPECT_FLOAT_EQ(add(text), font->width(text, kSize)) << text;
+}
+
 TEST_F(UiDrawText, AnEmptyTextAddsNothing)
 {
 	EXPECT_EQ(add(""), 0.0f);

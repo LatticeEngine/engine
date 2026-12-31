@@ -57,6 +57,8 @@ namespace lattice::ui {
 		[[nodiscard]] float advance(char32_t character, float size) const noexcept;
 		/// To add between two letters that follow each other: negative when they fit together, as A and V. Most often 0.
 		[[nodiscard]] float kerning(char32_t left, char32_t right, float size) const noexcept;
+		/// The width of a line of text, in UTF-8: what DrawList::addText returns, without drawing anything.
+		[[nodiscard]] float width(std::string_view text, float size) const noexcept;
 		/// Draws a letter. Slow: keep the image.
 		[[nodiscard]] GlyphImage draw(char32_t character, float size) const;
 

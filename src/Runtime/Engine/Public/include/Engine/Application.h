@@ -17,6 +17,7 @@
 #include "UI/DrawList.h"
 #include "UI/Font.h"
 #include "UI/GlyphAtlas.h"
+#include "UI/Interface.h"
 #include "UI/Painter.h"
 #include "Time/Clock.h"
 #include "Time/FixedStepper.h"
@@ -88,6 +89,11 @@ namespace lattice::engine {
 		/// Loads the models of assets/, next to the executable (ADR-0026). Only valid when run() can start
 		/// (see run()).
 		[[nodiscard]] asset::AssetManager& assets() noexcept;
+		/// The root of the widgets, over the scene and over ui(). As large as the window: Pinned puts a Panel in a corner.
+		///
+		/// The widgets stay from one frame to the next: add them in onStartup(). They have the mouse first. When one takes a button, onEvent()
+		/// and input() do not hear of it.
+		[[nodiscard]] ui::Widget& widgets() noexcept;
 		/// The rectangles and the texts drawn over the scene, in pixels of the window. Empty at the start of each frame, after its events: a
 		/// component adds its own in update(), a game in onRender().
 		[[nodiscard]] ui::DrawList& ui() noexcept;
@@ -146,6 +152,7 @@ namespace lattice::engine {
 		ui::DrawList _ui;	// made again each frame
 		std::optional<ui::Font> _font;
 		ui::GlyphAtlas _glyphs;
+		ui::Interface _interface;	// after _font, which its texts use
 		platform::Input _input;
 		core::Time _time;
 		core::Clock _clock;

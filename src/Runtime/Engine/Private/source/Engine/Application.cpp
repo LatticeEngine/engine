@@ -145,6 +145,11 @@ namespace lattice::engine {
 		return *_assets;
 	}
 
+	ui::Widget& Application::widgets() noexcept
+	{
+		return _interface.root();
+	}
+
 	ui::DrawList& Application::ui() noexcept
 	{
 		return _ui;
@@ -203,6 +208,9 @@ namespace lattice::engine {
 		// 1. Events: what happened since the last frame.
 		_input.beginFrame();
 		for (const platform::Event& event : platform::pumpEvents()) {
+			// The widgets first: a click on a button does not turn the camera.
+			if (_interface.handle(event))
+				continue;
 			_input.apply(event);
 			// The images follow the window, before the game hears of it. The GPU must no longer
 			// use them (ADR-0016, section 6). resize() ignores 0 x 0 (minimized).
@@ -292,7 +300,9 @@ namespace lattice::engine {
 		_commandList->setScissor({ 0, 0, width, height });
 		onRender(_time.fixedAlpha);
 
-		// The interface, over everything.
+		// The interface, over everything. Placed now: the updates and onRender may have changed a text.
+		_interface.arrange({ static_cast<float>(width), static_cast<float>(height) });
+		_interface.draw({ _ui, _glyphs });
 		_painter->draw(*_commandList, backBuffer, width, height, _ui, _glyphs);
 
 		// Back to the screen, then sent to the GPU and shown at the next refresh.

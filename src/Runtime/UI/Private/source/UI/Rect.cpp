@@ -8,6 +8,11 @@ namespace lattice::ui {
 		return !(width > 0.0f && height > 0.0f);	// not "<= 0": NaN would say no
 	}
 
+	bool Rect::contains(const math::Vec2& point) const noexcept
+	{
+		return point.x >= x && point.x < x + width && point.y >= y && point.y < y + height;
+	}
+
 	Rect intersection(const Rect& a, const Rect& b) noexcept
 	{
 		const float left = std::max(a.x, b.x);
