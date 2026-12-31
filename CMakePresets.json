@@ -1,26 +1,31 @@
 {
-    "version": 2,
+    "version": 3,
     "cmakeMinimumRequired": {
         "major": 3,
-        "minor": 20,
+        "minor": 21,
         "patch": 0
     },
     "configurePresets": [
         {
-            "name": "default",
-            "displayName": "Lattice",
-            "description": "Visual Studio 2022, in build/",
-            "generator": "Visual Studio 17 2022",
+            "name": "base",
+            "hidden": true,
             "binaryDir": "${sourceDir}/build/cmake",
             "cacheVariables": {
                 "LATTICE_OUTPUT_DIR": "${sourceDir}/build"
             }
         },
         {
+            "name": "default",
+            "displayName": "Lattice",
+            "description": "Visual Studio 2022, in build/",
+            "inherits": "base",
+            "generator": "Visual Studio 17 2022"
+        },
+        {
             "name": "ci",
             "displayName": "CI",
-            "description": "The same, where a warning or a missing Vulkan SDK stops everything",
-            "inherits": "default",
+            "description": "With the Visual Studio of the machine. A warning or a missing Vulkan SDK stops everything",
+            "inherits": "base",
             "cacheVariables": {
                 "LATTICE_WARNINGS_AS_ERRORS": "ON",
                 "LATTICE_REQUIRE_VULKAN": "ON"

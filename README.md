@@ -22,7 +22,7 @@ Early bring-up. 🚧
 
 ## Building
 
-Requires CMake ≥ 3.20 and a C++20 compiler (tested with MSVC / Visual Studio 2022).
+Requires CMake ≥ 3.21 and a C++20 compiler (tested with MSVC / Visual Studio 2022).
 The [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) is optional: without it, the engine only has Direct3D 12.
 
 ```bash
