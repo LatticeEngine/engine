@@ -91,26 +91,26 @@ jobs:
       # warning that slips in is seen at once. So is a Vulkan SDK that CMake does not find: without
       # LATTICE_REQUIRE_VULKAN, it would only leave Vulkan out.
       - name: Configure
-        run: cmake -S . -B build -DLATTICE_WARNINGS_AS_ERRORS=ON -DLATTICE_REQUIRE_VULKAN=ON
+        run: cmake --preset ci
 
       - name: Build
-        run: cmake --build build --config ${{ matrix.config }} --parallel
+        run: cmake --build build/cmake --config ${{ matrix.config }} --parallel
 
       # Without a driver, the Vulkan tests are skipped and the CI would stay green for nothing.
       - name: Check that Vulkan starts
         run: |
-          $output = & "build\tests\${{ matrix.config }}\lattice_rhi_tests.exe" --gtest_filter=RHICreateDevice.VulkanGivesAVulkanDevice
+          $output = & "build\bin\${{ matrix.config }}\tests\lattice_rhi_tests.exe" --gtest_filter=RHICreateDevice.VulkanGivesAVulkanDevice
           $code = $LASTEXITCODE
           $output
           if ($code -ne 0 -or -not ($output -match "PASSED.* 1 test") -or ($output -match "SKIPPED")) { throw "Vulkan does not start on this machine" }
 
       - name: Test
-        run: ctest --test-dir build --build-config ${{ matrix.config }} --output-on-failure --timeout 300
+        run: ctest --test-dir build/cmake --build-config ${{ matrix.config }} --output-on-failure --timeout 300
 
       # The sandbox as people download it (ADR-0028), started from its zip on both APIs.
       - name: Make the package
         if: matrix.config == 'Release'
-        run: cpack --config build/CPackConfig.cmake -C Release -B build/package
+        run: cpack --config build/cmake/CPackConfig.cmake -C Release -B build/package
 
       - name: Check that the package starts
         if: matrix.config == 'Release'
@@ -119,7 +119,7 @@ jobs:
       # What "Build game" does in the editor (ADR-0029, section 10): makes the zip, then starts it.
       - name: Make and check the package of the game
         if: matrix.config == 'Release'
-        run: cmake --build build --config Release --target lattice_sandbox_package
+        run: cmake --build build/cmake --config Release --target lattice_sandbox_package
 
       - name: Keep the package
         if: matrix.config == 'Release'

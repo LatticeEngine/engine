@@ -1,0 +1,22 @@
+lattice_add_tests(Geometry
+    LIBRARIES Lattice::Geometry
+    FILES
+        AABBTests.cpp
+        CapsuleTests.cpp
+        ClosestPointTests.cpp
+        DynamicBVHBalanceTests.cpp
+        DynamicBVHFrustumTests.cpp
+        DynamicBVHQueryTests.cpp
+        DynamicBVHRaycastTests.cpp
+        DynamicBVHTests.cpp
+        FrustumTests.cpp
+        OBBTests.cpp
+        OverlapTests.cpp
+        PlaneTests.cpp
+        QuadTests.cpp
+        RayTests.cpp
+        RaycastTests.cpp
+        SegmentTests.cpp
+        SphereTests.cpp
+        TriangleTests.cpp
+)

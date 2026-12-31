@@ -98,22 +98,17 @@ else()
     message(STATUS "Lattice: Vulkan SDK not found, Vulkan is left out")
 endif()
 
-# The folder of <target>'s executable, as the build lays it out: <binary dir>/<Config>/ with Visual
-# Studio, <binary dir>/ with single-configuration generators. OUTPUT cannot use $<TARGET_FILE_DIR>.
-# baseVar receives the same folder without the configuration.
+# dirVar receives the folder of <target>'s executable, whose shaders/, assets/ and fonts/ it reads. OUTPUT cannot use
+# $<TARGET_FILE_DIR>. A target that makes no program, as the files of the tests, has the one of the programs of its CMakeLists.txt.
+# baseVar receives a folder that no other CMakeLists.txt uses, for the files in between.
 function(_lattice_executable_dir target baseVar dirVar)
     get_target_property(binaryDir ${target} BINARY_DIR)
     get_target_property(runtimeDir ${target} RUNTIME_OUTPUT_DIRECTORY)
-    if(runtimeDir)
-        set(binaryDir ${runtimeDir})
+    if(NOT runtimeDir)
+        set(runtimeDir ${CMAKE_RUNTIME_OUTPUT_DIRECTORY})
     endif()
     set(${baseVar} "${binaryDir}" PARENT_SCOPE)
-    get_property(multiConfig GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
-    if(multiConfig)
-        set(${dirVar} "${binaryDir}/$<CONFIG>" PARENT_SCOPE)
-    else()
-        set(${dirVar} "${binaryDir}" PARENT_SCOPE)
-    endif()
+    set(${dirVar} "${runtimeDir}" PARENT_SCOPE)
 endfunction()
 
 # How DXC writes SPIR-V (ADR-0027, section 6): the structs have the same bytes as in D3D12, an image has the format

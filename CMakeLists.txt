@@ -10,6 +10,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# What people look for, apart from the files of CMake. With the presets:
+#   build/bin/Debug, build/bin/Release   the programs, their DLLs and the files that they read; tools/ for those of the build, tests/ for the tests
+#   build/package                        the zips
+#   build/cmake                          the rest: nothing to look for there, except Lattice.sln
+set(LATTICE_OUTPUT_DIR ${PROJECT_BINARY_DIR} CACHE PATH "Where bin/ and package/ are")
+set(LATTICE_BIN_DIR ${LATTICE_OUTPUT_DIR}/bin/$<CONFIG>)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${LATTICE_BIN_DIR})
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${LATTICE_BIN_DIR})
+
 option(LATTICE_BUILD_TESTS "Build Lattice unit tests" ON)
 option(LATTICE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(LATTICE_REQUIRE_VULKAN "Stop if the Vulkan SDK is not found, instead of leaving Vulkan out" OFF)
@@ -38,6 +47,7 @@ endif()
 # Every engine module is declared with lattice_add_module() (ADR-0014).
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/LatticeModule.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/LatticeGame.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/LatticeTests.cmake)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 add_subdirectory(src)
@@ -48,7 +58,7 @@ if(LATTICE_BUILD_TESTS)
 endif()
 
 # The package of the sandbox (ADR-0028), once it is built in Release:
-#   cpack --config build/CPackConfig.cmake -C Release -B build/package
+#   cpack --config build/cmake/CPackConfig.cmake -C Release -B build/package
 set(CPACK_GENERATOR ZIP)
 set(CPACK_PACKAGE_FILE_NAME "Lattice-${PROJECT_VERSION}-windows-x64")
 include(CPack)

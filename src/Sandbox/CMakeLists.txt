@@ -45,13 +45,9 @@ if(TARGET lattice_dll)
     target_compile_definitions(lattice_app_live PRIVATE SANDBOX_GAME="$<TARGET_FILE_NAME:lattice_sandbox_game>")
     target_link_libraries(lattice_app_live PRIVATE Lattice::Dll lattice_warnings)
     add_dependencies(lattice_app_live lattice_app lattice_sandbox_game)
-
-    # Windows looks for a DLL in the folder of the program.
-    add_custom_command(TARGET lattice_app_live POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:lattice_dll> $<TARGET_FILE_DIR:lattice_app_live>
-        VERBATIM
-    )
+    set_target_properties(lattice_app_live PROPERTIES FOLDER Games)
 endif()
+set_target_properties(lattice_app PROPERTIES FOLDER Games)
 
 # What the package holds (ADR-0028): the program and the three folders it reads.
 install(TARGETS lattice_app RUNTIME DESTINATION .)

@@ -26,9 +26,13 @@ Requires CMake ≥ 3.20 and a C++20 compiler (tested with MSVC / Visual Studio 2
 The [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) is optional: without it, the engine only has Direct3D 12.
 
 ```bash
-cmake -S . -B build
-cmake --build build --config Debug
+cmake --preset default
+cmake --build --preset editor
 ```
+
+The programs are in `build/bin/Debug`: start `lattice_editor.exe`. `build/cmake` has the files of CMake and `Lattice.sln`, and
+`build/package` the zips. The other presets are in [`CMakePresets.json`](CMakePresets.json), which Visual Studio
+also reads when it opens the folder: `debug` and `release` build everything, `tests` the tests, `game` the package of the sandbox.
 
 The tests are cut in sections, one program per folder of [`tests/`](tests). This runs them all and shows one line per section, then what failed:
 
@@ -37,7 +41,7 @@ The tests are cut in sections, one program per folder of [`tests/`](tests). This
 ./tests/RunTests.ps1 -Section Math,UI
 ```
 
-`ctest --test-dir build -C Debug --output-on-failure` runs them one by one, and `-L "^Math$"` only one section.
+`ctest --preset debug` runs them one by one, and `-L "^Math$"` only one section.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -51,7 +55,7 @@ The tests are cut in sections, one program per folder of [`tests/`](tests). This
 `lattice_editor` opens the project of the sandbox, [`Sandbox.lattice`](src/Sandbox/Sandbox.lattice), or the one it is given:
 
 ```bash
-build/src/Sandbox/Debug/lattice_editor.exe path/to/Game.lattice
+build/bin/Debug/lattice_editor.exe path/to/Game.lattice
 ```
 
 It loads the components of the game from a DLL, again each time it is compiled ("Build code"), runs the scene ("Play", F5), and makes the
@@ -59,7 +63,7 @@ zip for the players ("Build game"). A game is declared in CMake with `lattice_ad
 The same zip can be made without the editor, in `build/package`:
 
 ```bash
-cmake --build build --config Release --target lattice_sandbox_package
+cmake --build --preset game
 ```
 
 Targets: `lattice_core` (engine library), `lattice_app` (sandbox), `lattice_sandbox` (the same scene as a game), `lattice_editor` (editor, Windows only), `lattice_tests`, `lattice_docs`.
@@ -67,7 +71,7 @@ Targets: `lattice_core` (engine library), `lattice_app` (sandbox), `lattice_sand
 The sandbox uses Direct3D 12 by default. Start it with `-vulkan` to use Vulkan:
 
 ```bash
-build/src/Sandbox/Debug/lattice_app.exe -vulkan
+build/bin/Debug/lattice_app.exe -vulkan
 ```
 
 ## Releasing

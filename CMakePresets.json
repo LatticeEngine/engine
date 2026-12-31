@@ -1,0 +1,98 @@
+{
+    "version": 2,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 20,
+        "patch": 0
+    },
+    "configurePresets": [
+        {
+            "name": "default",
+            "displayName": "Lattice",
+            "description": "Visual Studio 2022, in build/",
+            "generator": "Visual Studio 17 2022",
+            "binaryDir": "${sourceDir}/build/cmake",
+            "cacheVariables": {
+                "LATTICE_OUTPUT_DIR": "${sourceDir}/build"
+            }
+        },
+        {
+            "name": "ci",
+            "displayName": "CI",
+            "description": "The same, where a warning or a missing Vulkan SDK stops everything",
+            "inherits": "default",
+            "cacheVariables": {
+                "LATTICE_WARNINGS_AS_ERRORS": "ON",
+                "LATTICE_REQUIRE_VULKAN": "ON"
+            }
+        }
+    ],
+    "buildPresets": [
+        {
+            "name": "debug",
+            "displayName": "Everything, Debug",
+            "configurePreset": "default",
+            "configuration": "Debug"
+        },
+        {
+            "name": "release",
+            "displayName": "Everything, Release",
+            "configurePreset": "default",
+            "configuration": "Release"
+        },
+        {
+            "name": "editor",
+            "displayName": "The editor, Debug",
+            "configurePreset": "default",
+            "configuration": "Debug",
+            "targets": [
+                "lattice_editor"
+            ]
+        },
+        {
+            "name": "editor-release",
+            "displayName": "The editor, Release",
+            "configurePreset": "default",
+            "configuration": "Release",
+            "targets": [
+                "lattice_editor"
+            ]
+        },
+        {
+            "name": "tests",
+            "displayName": "The tests, Debug",
+            "configurePreset": "default",
+            "configuration": "Debug",
+            "targets": [
+                "lattice_tests"
+            ]
+        },
+        {
+            "name": "game",
+            "displayName": "The package of the sandbox",
+            "configurePreset": "default",
+            "configuration": "Release",
+            "targets": [
+                "lattice_sandbox_package"
+            ]
+        }
+    ],
+    "testPresets": [
+        {
+            "name": "debug",
+            "configurePreset": "default",
+            "configuration": "Debug",
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "release",
+            "configurePreset": "default",
+            "configuration": "Release",
+            "output": {
+                "outputOnFailure": true
+            }
+        }
+    ]
+}

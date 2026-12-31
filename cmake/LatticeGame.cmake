@@ -6,7 +6,8 @@
 #     MODELS    <.gltf, .glb, .fbx, .obj>
 #     SURFACES  <.surface.hlsl files>
 #     FILES     <file> ...                put in the package as they are: a README, licenses
-#     ASSETS_OF <target>                  another program of the same folder already makes shaders/ and assets/: none of the three lists
+#     ASSETS_OF <target>                  another program already makes shaders/ and assets/: none of the three lists. All the programs
+#                                         are in one folder, so only one of them may make these files
 # )
 #
 # A game in its two forms (ADR-0029, section 10), from the same files:
@@ -15,7 +16,7 @@
 #   <target>_game       the same code in a DLL, that the editor loads. Only where there is an editor.
 #   <target>_package    the zip for the players, in <build>/package, started once to check it. Build it in Release:
 #
-#       cmake --build build --config Release --target <target>_package
+#       cmake --build build/cmake --config Release --target <target>_package
 #
 # The editor looks for the DLL next to itself, and finds these names from "game = <target>" in the project file.
 set(_latticeGameDir ${CMAKE_CURRENT_LIST_DIR})
@@ -127,9 +128,13 @@ set(CPACK_CMAKE_GENERATOR \"${CMAKE_GENERATOR}\")
 set(CPACK_INSTALL_CMAKE_PROJECTS \"${PROJECT_BINARY_DIR};${ARG_NAME};${target};/\")
 " @ONLY)
     add_custom_target(${target}_package
-        COMMAND ${CMAKE_CPACK_COMMAND} --config ${packageConfig} -C $<CONFIG> -B ${PROJECT_BINARY_DIR}/package
-        COMMAND ${CMAKE_COMMAND} -DPACKAGE=${PROJECT_BINARY_DIR}/package/${packageName}.zip -DPROGRAM=${ARG_NAME}.exe
-                -DWORK_DIR=${PROJECT_BINARY_DIR}/package/check-${target} -P ${_latticeGameDir}/CheckGame.cmake
+        COMMAND ${CMAKE_CPACK_COMMAND} --config ${packageConfig} -C $<CONFIG> -B ${PROJECT_BINARY_DIR}/cpack
+        COMMAND ${CMAKE_COMMAND} -DPACKAGE=${PROJECT_BINARY_DIR}/cpack/${packageName}.zip -DPROGRAM=${ARG_NAME}.exe
+                -DWORK_DIR=${PROJECT_BINARY_DIR}/cpack/check-${target} -P ${_latticeGameDir}/CheckGame.cmake
+        # Only once it works.
+        COMMAND ${CMAKE_COMMAND} -E make_directory ${LATTICE_OUTPUT_DIR}/package
+        COMMAND ${CMAKE_COMMAND} -E copy ${PROJECT_BINARY_DIR}/cpack/${packageName}.zip ${LATTICE_OUTPUT_DIR}/package
+        COMMAND ${CMAKE_COMMAND} -E echo "The package is ready: ${LATTICE_OUTPUT_DIR}/package/${packageName}.zip"
         COMMENT "Making the package of ${ARG_NAME}"
         VERBATIM
     )

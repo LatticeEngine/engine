@@ -5,7 +5,7 @@
 // lattice_app_live, whose crate it turns. While one of them runs, change SandboxComponents.cpp, such as Spin::move, then press "Build code" in
 // the editor, or:
 //
-//   cmake --build build --config Debug --target lattice_sandbox_game
+//   cmake --build build/cmake --config Debug --target lattice_sandbox_game
 
 LATTICE_GAME(types)
 {

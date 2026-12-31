@@ -4,8 +4,8 @@
 #     ./tests/RunTests.ps1 -Section Math,UI         two sections: the names of the folders of tests/
 #     ./tests/RunTests.ps1 -Config Release -Jobs 2
 #
-# Build them first: cmake --build build --config Debug --target lattice_tests
-# What each section wrote is in build/tests/results/<Config>. Returns 1 if something failed.
+# Build them first: cmake --build --preset tests
+# What each section wrote is in build/cmake/test-results/<Config>. Returns 1 if something failed.
 param(
     [string]$Config = "Debug",
     [string[]]$Section = @(),
@@ -19,26 +19,25 @@ $Build = (Resolve-Path $Build).Path
 # The long ones, cut in parts that run at the same time.
 $parts = @{ Renderer = 4; Editor = 4; RHI = 2; D3D12RHI = 2; VulkanRHI = 2 }
 
-# From the CMakeLists.txt, so that a section that was not built is seen.
-$known = @(Select-String -Path (Join-Path $PSScriptRoot "CMakeLists.txt") -Pattern "^\s*lattice_add_tests\((\w+)" | ForEach-Object { $_.Matches[0].Groups[1].Value })
+# From the CMakeLists.txt of each folder, so that a section that was not built is seen.
+$known = @(Select-String -Path (Join-Path $PSScriptRoot "*/CMakeLists.txt") -Pattern "^\s*lattice_add_tests\((\w+)" | ForEach-Object { $_.Matches[0].Groups[1].Value })
 $known += "Dll", "Tools"
-if (-not (Test-Path "$Build/src/Runtime/VulkanRHI")) { $known = $known | Where-Object { $_ -ne "VulkanRHI" } }
+if (-not (Test-Path "$Build/cmake/src/Runtime/VulkanRHI")) { $known = $known | Where-Object { $_ -ne "VulkanRHI" } }
 $unknown = $Section | Where-Object { $known -notcontains $_ }
 if ($unknown) { throw "No section $($unknown -join ', '). There are: $($known -join ', ')" }
 $chosen = if ($Section) { $known | Where-Object { $Section -contains $_ } } else { $known }
 
-$results = "$Build/tests/results/$Config"
+$results = "$Build/cmake/test-results/$Config"
 New-Item -ItemType Directory -Force $results | Out-Null
 
 $waiting = New-Object System.Collections.Queue
 # The longest first: they would end alone.
 foreach ($name in ($chosen | Sort-Object { -[int]$parts[$_] })) {
-    $folder = if ($name -eq "Dll") { "$Build/tests/Dll/$Config" } else { "$Build/tests/$Config" }
-    $program = "$folder/lattice_$($name.ToLower())_tests.exe"
+    $program = "$Build/bin/$Config/tests/lattice_$($name.ToLower())_tests.exe"
     $arguments = "--gtest_color=no"
     if ($name -eq "Tools") {
         $program = (Get-Command ctest).Source
-        $arguments = "--test-dir `"$Build`" -C $Config -L ^Tools$ --output-on-failure"
+        $arguments = "--test-dir `"$Build/cmake`" -C $Config -L ^Tools$ --output-on-failure"
     }
     $count = if ($parts[$name]) { $parts[$name] } else { 1 }
     for ($i = 0; $i -lt $count; $i++) {

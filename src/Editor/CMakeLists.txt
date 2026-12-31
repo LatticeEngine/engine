@@ -57,6 +57,5 @@ target_compile_definitions(lattice_editor PRIVATE
 target_link_libraries(lattice_editor PRIVATE Lattice::Dll lattice_warnings)
 set_target_properties(lattice_editor PROPERTIES FOLDER Editor)
 
-# Next to the sandbox, whose shaders/, assets/, fonts/, Lattice.dll and lattice_sandbox_game.dll it uses.
-set_target_properties(lattice_editor PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:lattice_app>")
-add_dependencies(lattice_editor lattice_app_live)
+# The shaders/, assets/ and fonts/ of the sandbox, and the DLL of its game: all in the same folder.
+add_dependencies(lattice_editor lattice_app lattice_sandbox_game)
