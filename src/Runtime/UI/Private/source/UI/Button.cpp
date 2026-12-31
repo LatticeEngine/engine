@@ -27,7 +27,9 @@ namespace lattice::ui {
 
 	void Button::onMouseReleased(platform::MouseButton /*button*/, const math::Vec2& position)
 	{
-		if (rect().contains(position) && _onClick)
-			_onClick();
+		if (!rect().contains(position) || !_onClick)
+			return;
+		const std::function<void()> onClick = _onClick;	// a copy: it can call setOnClick
+		onClick();
 	}
 }

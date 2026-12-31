@@ -1,0 +1,5 @@
+# The project of the sandbox, for lattice_editor (ADR-0029, section 10).
+name = Sandbox
+game = lattice_sandbox
+assets = Assets
+scene = Demo.lscene

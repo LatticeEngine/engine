@@ -4,8 +4,19 @@
 
 #include "UI/Canvas.h"
 #include "UI/DrawList.h"
+#include "UI/Interface.h"
 
 namespace lattice::ui {
+	void Widget::removeChildren()
+	{
+		const Widget* root = this;
+		while (root->_parent != nullptr)
+			root = root->_parent;
+		if (root->_interface != nullptr)
+			root->_interface->forgetBelow(*this);
+		_children.clear();
+	}
+
 	math::Vec2 Widget::measure()
 	{
 		_desiredSize = onMeasure();
@@ -77,6 +88,10 @@ namespace lattice::ui {
 	{
 	}
 
+	void Widget::onMouseMoved(const math::Vec2& /*position*/)
+	{
+	}
+
 	bool Widget::onMouseWheel(float /*notches*/)
 	{
 		return false;
@@ -85,6 +100,10 @@ namespace lattice::ui {
 	bool Widget::onKeyPressed(platform::Key /*key*/, const Modifiers& /*modifiers*/)
 	{
 		return false;
+	}
+
+	void Widget::onFocusLost()
+	{
 	}
 
 	bool Widget::onTextInput(char32_t /*character*/)

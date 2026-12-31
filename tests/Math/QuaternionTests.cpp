@@ -986,3 +986,22 @@ TEST(QuatNlerp, TakesTheShortestPath)
 	EXPECT_TRUE(sameRotationNear(Quat::nlerp(Quat::IDENTITY, -aboutY(1.0f), 0.5f), aboutY(0.5f)));
 	EXPECT_TRUE(sameRotationNear(Quat::nlerp(Quat::IDENTITY, aboutY(5.0f), 0.5f), aboutY((5.0f - 2 * pi) / 2)));
 }
+
+TEST(QuaternionEuler, TheAnglesMakeTheSameRotation)
+{
+	using lattice::math::Quat;
+	using lattice::math::toRadians;
+	for (const float pitch : { -90.0f, -89.0f, -30.0f, 0.0f, 45.0f, 90.0f, 120.0f })
+		for (const float yaw : { -170.0f, 0.0f, 20.0f, 180.0f })
+			for (const float roll : { -100.0f, 0.0f, 60.0f })
+			{
+				const Quat q = Quat::fromEuler(toRadians(pitch), toRadians(yaw), toRadians(roll));
+				const auto angles = q.toEuler();
+				const Quat again = Quat::fromEuler(angles.x, angles.y, angles.z);
+				EXPECT_NEAR(std::abs(q.x * again.x + q.y * again.y + q.z * again.z + q.w * again.w), 1.0f, 1e-4f) << pitch << " " << yaw << " " << roll;
+			}
+	const auto angles = Quat::fromEuler(toRadians(10.0f), toRadians(20.0f), toRadians(30.0f)).toEuler();
+	EXPECT_NEAR(angles.x, toRadians(10.0f), 1e-5f);
+	EXPECT_NEAR(angles.y, toRadians(20.0f), 1e-5f);
+	EXPECT_NEAR(angles.z, toRadians(30.0f), 1e-5f);
+}

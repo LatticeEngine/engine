@@ -199,6 +199,17 @@ TEST_F(EngineGameLibrary, ABadFileLeavesTheTypesOfTheEngine)
 	EXPECT_EQ(speed(game), -1.0f);
 }
 
+// Its objects may not have the same size as ours.
+TEST_F(EngineGameLibrary, AGameOfAnotherEngineIsRefused)
+{
+	compile(GAME_OF_ANOTHER_ENGINE);
+	GameLibrary game(file, copies);
+	EXPECT_FALSE(game.load());
+	EXPECT_FALSE(game.isLoaded());
+	EXPECT_EQ(game.types().all().size(), kEngineTypes);
+	EXPECT_FALSE(hasCopy());
+}
+
 TEST_F(EngineGameLibrary, ADllThatIsNotAGameIsRefused)
 {
 	compile(NOT_A_GAME);

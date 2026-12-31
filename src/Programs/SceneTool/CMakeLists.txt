@@ -1,7 +1,9 @@
 # lattice_scene_tool: shows a .lscene file as text, for a person or for Git (ADR-0029, section 5).
 
-# Everything but main(), so that lattice_tests can call it.
+# Everything but main(), so that the tests can call it.
 add_library(lattice_scene_tool_core STATIC
+    SceneAssets.cpp
+    SceneAssets.h
     SceneText.cpp
     SceneText.h
 )

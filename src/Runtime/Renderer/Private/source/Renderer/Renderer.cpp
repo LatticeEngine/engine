@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <numbers>
 #include <span>
 #include <string>
@@ -16,6 +17,7 @@
 #include "Geometry/Frustum.h"
 #include "Geometry/Intersection.h"
 #include "Geometry/Sphere.h"
+#include "Geometry/Triangle.h"
 #include "LatticeAssert.h"
 #include "Logging/Logger.h"
 #include "RHI/Buffer.h"
@@ -239,6 +241,14 @@ namespace lattice::renderer {
 		const math::Vec3 center = (mesh.bounds.min + mesh.bounds.max) * 0.5f;
 		for (const Vertex& vertex : data.vertices)
 			mesh.radius = std::max(mesh.radius, (vertex.position - center).length());
+		if (_desc.keepsTriangles) {
+			auto triangles = std::make_shared<MeshTriangles>();
+			triangles->positions.reserve(data.vertices.size());
+			for (const Vertex& vertex : data.vertices)
+				triangles->positions.push_back(vertex.position);
+			triangles->indices = data.indices;
+			mesh.triangles = std::move(triangles);
+		}
 		return _meshes.add(mesh);
 	}
 
@@ -611,6 +621,42 @@ namespace lattice::renderer {
 			for (auto it = first; it != last; ++it)
 				updateBox(*it->second);
 		}
+	}
+
+	std::optional<RayHit> Renderer::raycast(const geometry::Ray& ray) const
+	{
+		std::optional<RayHit> best;
+		_tree.raycast(ray, std::numeric_limits<float>::max(), [&](geometry::DynamicBVH::ProxyId proxy, const geometry::Ray&, float farthest) {
+			MeshComponent& object = *reinterpret_cast<MeshComponent*>(static_cast<std::uintptr_t>(_tree.userData(proxy)));
+			const Mesh* const drawn = mesh(object._mesh);
+			const scene::Transform* const transform = object.node().transform();
+			if (drawn == nullptr || transform == nullptr || transform->worldMatrix().determinant() == 0.0f)
+				return farthest;	// flat: it has no inside to go back to
+
+			// The ray goes into the space of the mesh: cheaper than all the triangles out of it.
+			const math::Mat4 toMesh = transform->worldMatrix().inverse();
+			const math::Vec3 origin = (toMesh * math::Vec4(ray.origin, 1.0f)).xyz();
+			const math::Vec3 direction = (toMesh * math::Vec4(ray.direction, 0.0f)).xyz();
+			const float length = direction.length();	// of one metre of the world, there
+			const geometry::Ray local(origin, direction / length);
+
+			const auto keep = [&](const std::optional<float>& distance) {
+				if (!distance || *distance / length >= farthest)
+					return;
+				farthest = *distance / length;
+				best = RayHit{ &object, farthest };
+			};
+			if (drawn->triangles == nullptr) {
+				keep(geometry::raycast(local, drawn->bounds));
+				return farthest;
+			}
+			const MeshTriangles& triangles = *drawn->triangles;
+			for (std::size_t i = 0; i + 2 < triangles.indices.size(); i += 3)
+				keep(geometry::raycast(local, geometry::Triangle(triangles.positions[triangles.indices[i]],
+					triangles.positions[triangles.indices[i + 1]], triangles.positions[triangles.indices[i + 2]])));
+			return farthest;
+		});
+		return best;
 	}
 
 	void Renderer::reportMissing(MeshComponent& object)

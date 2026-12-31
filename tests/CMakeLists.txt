@@ -11,197 +11,384 @@ set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
-add_executable(lattice_tests
-    Asset/AssetManagerTests.cpp
-    Asset/FieldBytesTests.cpp
-    Asset/MotifFileTests.cpp
-    Asset/SceneConversionTests.cpp
-    Asset/ImageTextureTests.cpp
-    Asset/MaterialFileTests.cpp
-    Asset/SceneFileTests.cpp
-    AssetTool/FbxReaderTests.cpp
-    AssetTool/GltfReaderTests.cpp
-    AssetTool/ImageCompressionTests.cpp
-    AssetTool/ImagePreparationTests.cpp
-    AssetTool/MaterialConverterTests.cpp
-    AssetTool/ModelConverterTests.cpp
-    AssetTool/MotifsTests.cpp
-    Core/ClockTests.cpp
-    Core/FixedStepperTests.cpp
-    Core/TimeTests.cpp
-    D3D12RHI/BufferTests.cpp
-    D3D12RHI/ComputePipelineTests.cpp
-    D3D12RHI/ConstantAllocatorTests.cpp
-    D3D12RHI/DescriptorHeapsTests.cpp
-    D3D12RHI/DeviceTests.cpp
-    D3D12RHI/PipelineTests.cpp
-    D3D12RHI/QueueTests.cpp
-    D3D12RHI/RootSignatureTests.cpp
-    D3D12RHI/SamplerTests.cpp
-    D3D12RHI/SwapChainTests.cpp
-    D3D12RHI/TextureTests.cpp
-    D3D12RHI/TextureViewsTests.cpp
-    D3D12RHI/UploadTests.cpp
-    Editor/EditorAppTests.cpp
-    Editor/EditorCameraTests.cpp
-    ${PROJECT_SOURCE_DIR}/src/Editor/EditorApp.cpp
-    ${PROJECT_SOURCE_DIR}/src/Editor/EditorCamera.cpp
-    ${PROJECT_SOURCE_DIR}/src/Editor/Viewport.cpp
-    Engine/ApplicationDepthTests.cpp
-    Engine/ApplicationSceneTests.cpp
-    Engine/ApplicationTests.cpp
-    Engine/ApplicationWidgetsTests.cpp
-    Geometry/AABBTests.cpp
-    Geometry/CapsuleTests.cpp
-    Geometry/ClosestPointTests.cpp
-    Geometry/DynamicBVHBalanceTests.cpp
-    Geometry/DynamicBVHFrustumTests.cpp
-    Geometry/DynamicBVHQueryTests.cpp
-    Geometry/DynamicBVHRaycastTests.cpp
-    Geometry/DynamicBVHTests.cpp
-    Geometry/FrustumTests.cpp
-    Geometry/OBBTests.cpp
-    Geometry/OverlapTests.cpp
-    Geometry/PlaneTests.cpp
-    Geometry/QuadTests.cpp
-    Geometry/RaycastTests.cpp
-    Geometry/RayTests.cpp
-    Geometry/SegmentTests.cpp
-    Geometry/SphereTests.cpp
-    Geometry/TriangleTests.cpp
-    Image/LoadImageTests.cpp
-    Image/MipmapTests.cpp
-    IO/ByteTests.cpp
-    IO/FileTests.cpp
-    Logging/FileSinkTests.cpp
-    Logging/LogFileTests.cpp
-    Logging/LogHistoryTests.cpp
-    Logging/LoggerTests.cpp
-    Math/ColorTests.cpp
-    Math/MathsGeneralTests.cpp
-    Math/MatrixTests.cpp
-    Math/QuaternionTests.cpp
-    Math/VectorTests.cpp
-    Platform/ClipboardTests.cpp
-    Platform/DynamicLibraryTests.cpp
-    Platform/EventTests.cpp
-    Platform/ExecutableDirectoryTests.cpp
-    Platform/UserDataDirectoryTests.cpp
-    Platform/InputTests.cpp
-    Platform/Win32InputTests.cpp
-    Platform/WindowTests.cpp
-    RHI/BackendTests.cpp
-    RHI/BlendTests.cpp
-    RHI/BufferStatesTests.cpp
-    RHI/ConstantsTests.cpp
-    RHI/CreateDeviceTests.cpp
-    RHI/DepthReadTests.cpp
-    RHI/DepthTests.cpp
-    RHI/DispatchTests.cpp
-    RHI/DrawTests.cpp
-    RHI/FormatTests.cpp
-    RHI/FrameTests.cpp
-    RHI/IndexBufferTests.cpp
-    RHI/InstanceTests.cpp
-    RHI/PoolTests.cpp
-    RHI/QueueTests.cpp
-    RHI/ReadbackTests.cpp
-    RHI/RenderTargetTests.cpp
-    RHI/SampledTextureTests.cpp
-    RHI/ShaderFileTests.cpp
-    RHI/ShaderTests.cpp
-    RHI/ShaderUsesTests.cpp
-    RHI/TextureDescTests.cpp
-    RHI/StorageBufferTests.cpp
-    RHI/StorageTextureTests.cpp
-    RHI/TextureBindingTests.cpp
-    Renderer/AtmosphereTests.cpp
-    Renderer/BackendImageTests.cpp
-    Renderer/DescribeTests.cpp
-    Renderer/ExposureTests.cpp
-    Renderer/LightingTests.cpp
-    Renderer/MaterialTests.cpp
-    Renderer/MeshTests.cpp
-    Memory/RangeAllocatorTests.cpp
-    Renderer/SceneRenderingTests.cpp
-    Renderer/ShadowMapsTests.cpp
-    Renderer/ShadowPagesTests.cpp
-    Renderer/ShapesTests.cpp
-    Renderer/SurfaceTests.cpp
-    Renderer/PyramidTests.cpp
-    Renderer/ScreenReflectionTests.cpp
-    Renderer/SkyLightTests.cpp
-    Renderer/SkyTests.cpp
-    Renderer/TemporalTests.cpp
-    Sandbox/DemoSceneTests.cpp
-    Sandbox/SandboxComponentsTests.cpp
-    ${PROJECT_SOURCE_DIR}/src/Sandbox/DemoScene.cpp
-    ${PROJECT_SOURCE_DIR}/src/Sandbox/SandboxComponents.cpp
-    Scene/ComponentTests.cpp
-    Scene/ComponentTypesTests.cpp
-    Scene/FieldsTests.cpp
-    Scene/InterpolationTests.cpp
-    Scene/SceneTests.cpp
-    Scene/SystemTests.cpp
-    Scene/TransformTests.cpp
-    Scene/UpdateTests.cpp
-    SceneTool/SceneTextTests.cpp
-    Text/Utf8Tests.cpp
-    UI/ButtonTests.cpp
-    UI/DrawListTests.cpp
-    UI/DrawTextTests.cpp
-    UI/FontTests.cpp
-    UI/GlyphAtlasTests.cpp
-    UI/InterfaceTests.cpp
-    UI/LogViewTests.cpp
-    UI/PainterTests.cpp
-    UI/PanelTests.cpp
-    UI/PinnedTests.cpp
-    UI/RectTests.cpp
-    UI/RowPackerTests.cpp
-    UI/ScrollBarTests.cpp
-    UI/SplitterTests.cpp
-    UI/StackTests.cpp
-    UI/TextFieldTests.cpp
-    UI/TextTests.cpp
-    UI/WidgetTests.cpp
-    # What the tests shared by the backends need (ADR-0027, section 4).
-    ShaderTool/SpirvTests.cpp
-    Support/DeviceTest.cpp
-    Support/DeviceTest.h
-)
-target_link_libraries(lattice_tests PRIVATE
-    lattice_asset_tool_core
-    lattice_scene_tool_core
-    lattice_shader_tool_core
-    Lattice::Asset
-    Lattice::Core
-    Lattice::Engine
-    Lattice::Geometry
-    Lattice::Image
-    Lattice::Platform
-    Lattice::RHI
-    Lattice::D3D12RHI
-    Lattice::Renderer
-    Lattice::Scene
-    GTest::gtest_main
-    lattice_warnings
-    Lattice::UI
-)
+# ---- What the sections share ---------------------------------------------------------------------
 
+# The files next to the programs: shaders/, assets/ and fonts/. All the sections are in the same folder.
+add_custom_target(lattice_test_files)
+set_target_properties(lattice_test_files PROPERTIES FOLDER Tests)
+
+# What the tests shared by the backends need (ADR-0027, section 4).
+add_library(lattice_test_support STATIC Support/DeviceTest.cpp Support/DeviceTest.h Support/PrivateClipboard.h)
 # "Support/DeviceTest.h", from every folder of tests.
-target_include_directories(lattice_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-# The components of the sandbox, which is a program, and the panels of the editor, another one: their files are compiled here too.
-target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Sandbox ${PROJECT_SOURCE_DIR}/src/Editor)
-target_compile_definitions(lattice_tests PRIVATE LATTICE_SANDBOX_ASSETS="${PROJECT_SOURCE_DIR}/src/Sandbox/Assets")
-# The font of FontTests.cpp and GlyphAtlasTests.cpp.
-target_compile_definitions(lattice_tests PRIVATE LATTICE_ROBOTO="${PROJECT_SOURCE_DIR}/third_party/roboto/Roboto-Regular.ttf")
-# MaterialTests.cpp and SurfaceTests.cpp write a surface by hand and draw without a scene.
-target_include_directories(lattice_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Runtime/Renderer/Private/include)
+target_include_directories(lattice_test_support PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(lattice_test_support PUBLIC Lattice::RHI Lattice::D3D12RHI Lattice::Platform GTest::gtest PRIVATE lattice_warnings)
+if(TARGET Lattice::VulkanRHI)
+    # The Vulkan backend, only built with the Vulkan SDK (ADR-0027). CreateDeviceTests.cpp then expects a Vulkan device.
+    target_link_libraries(lattice_test_support PUBLIC Lattice::VulkanRHI)
+    target_compile_definitions(lattice_test_support PUBLIC LATTICE_HAS_VULKAN_RHI)
+endif()
+set_target_properties(lattice_test_support PROPERTIES FOLDER Tests)
 
-# The shaders of the loadShader tests, compiled into shaders/ next to lattice_tests.exe
+# All the sections: cmake --build build --config Debug --target lattice_tests
+add_custom_target(lattice_tests)
+set_target_properties(lattice_tests PROPERTIES FOLDER Tests)
+
+include(GoogleTest)
+
+# lattice_add_tests(<Section>
+#     FILES     <Name>Tests.cpp ...   in the folder <Section>
+#     LIBRARIES <module> ...          what this section tests
+#     DEVICE                          optional: it opens a window or a graphics card, and reads the shaders and the assets
+# )
+#
+# One program per folder of tests, lattice_<section>_tests: what breaks has a name, a crash only stops its own section, and
+# a change only links the programs that it touches. With CTest, the section is a label, and comes before the name of the test:
+#
+#     ctest --test-dir build -C Debug -L "^Math$"
+#
+# RunTests.ps1 runs them all at once, and shows a table.
+function(lattice_add_tests section)
+    cmake_parse_arguments(PARSE_ARGV 1 ARG "DEVICE" "" "FILES;LIBRARIES")
+    if(ARG_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "lattice_add_tests(${section}): unknown arguments ${ARG_UNPARSED_ARGUMENTS}")
+    endif()
+    string(TOLOWER ${section} name)
+    set(target lattice_${name}_tests)
+    list(TRANSFORM ARG_FILES PREPEND ${section}/)
+    add_executable(${target} ${ARG_FILES})
+    target_link_libraries(${target} PRIVATE ${ARG_LIBRARIES} GTest::gtest_main lattice_warnings)
+    if(ARG_DEVICE)
+        target_link_libraries(${target} PRIVATE lattice_test_support)
+        add_dependencies(${target} lattice_test_files)
+    endif()
+    set_target_properties(${target} PROPERTIES FOLDER Tests)
+    add_dependencies(lattice_tests ${target})
+    gtest_discover_tests(${target} TEST_PREFIX "${section}." PROPERTIES LABELS ${section})
+endfunction()
+
+# ---- The sections --------------------------------------------------------------------------------
+
+lattice_add_tests(Core
+    LIBRARIES Lattice::Core
+    FILES
+        ClockTests.cpp
+        FixedStepperTests.cpp
+        TimeTests.cpp
+)
+
+lattice_add_tests(IO
+    LIBRARIES Lattice::Core
+    FILES
+        ByteTests.cpp
+        FileTests.cpp
+)
+
+lattice_add_tests(Logging
+    LIBRARIES Lattice::Core
+    FILES
+        FileSinkTests.cpp
+        LogFileTests.cpp
+        LogHistoryTests.cpp
+        LoggerTests.cpp
+)
+
+lattice_add_tests(Memory
+    LIBRARIES Lattice::Core
+    FILES
+        RangeAllocatorTests.cpp
+)
+
+lattice_add_tests(Text
+    LIBRARIES Lattice::Core
+    FILES
+        Utf8Tests.cpp
+)
+
+lattice_add_tests(Math
+    LIBRARIES Lattice::Core
+    FILES
+        ColorTests.cpp
+        MathsGeneralTests.cpp
+        MatrixTests.cpp
+        QuaternionTests.cpp
+        VectorTests.cpp
+)
+
+lattice_add_tests(Geometry
+    LIBRARIES Lattice::Geometry
+    FILES
+        AABBTests.cpp
+        CapsuleTests.cpp
+        ClosestPointTests.cpp
+        DynamicBVHBalanceTests.cpp
+        DynamicBVHFrustumTests.cpp
+        DynamicBVHQueryTests.cpp
+        DynamicBVHRaycastTests.cpp
+        DynamicBVHTests.cpp
+        FrustumTests.cpp
+        OBBTests.cpp
+        OverlapTests.cpp
+        PlaneTests.cpp
+        QuadTests.cpp
+        RayTests.cpp
+        RaycastTests.cpp
+        SegmentTests.cpp
+        SphereTests.cpp
+        TriangleTests.cpp
+)
+
+lattice_add_tests(Image
+    LIBRARIES Lattice::Image
+    FILES
+        LoadImageTests.cpp
+        MipmapTests.cpp
+)
+
+lattice_add_tests(Platform DEVICE
+    LIBRARIES Lattice::Platform
+    FILES
+        ClipboardTests.cpp
+        DynamicLibraryTests.cpp
+        EventTests.cpp
+        ExecutableDirectoryTests.cpp
+        InputTests.cpp
+        ProcessTests.cpp
+        UserDataDirectoryTests.cpp
+        Win32InputTests.cpp
+        WindowTests.cpp
+)
+# A DLL that DynamicLibraryTests.cpp loads. It does not use the engine.
+add_library(lattice_sample_library MODULE Platform/SampleLibrary.cpp)
+target_link_libraries(lattice_sample_library PRIVATE lattice_warnings)
+set_target_properties(lattice_sample_library PROPERTIES FOLDER Tests)
+add_dependencies(lattice_platform_tests lattice_sample_library)
+target_compile_definitions(lattice_platform_tests PRIVATE LATTICE_CMAKE="${CMAKE_COMMAND}" LATTICE_SAMPLE_LIBRARY="$<TARGET_FILE:lattice_sample_library>")
+
+lattice_add_tests(Scene
+    LIBRARIES Lattice::Scene
+    FILES
+        ComponentTests.cpp
+        ComponentTypesTests.cpp
+        FieldsTests.cpp
+        InterpolationTests.cpp
+        SceneTests.cpp
+        SystemTests.cpp
+        TransformTests.cpp
+        UpdateTests.cpp
+)
+
+lattice_add_tests(RHI DEVICE
+    LIBRARIES lattice_asset_tool_core Lattice::RHI
+    FILES
+        BackendTests.cpp
+        BlendTests.cpp
+        BufferStatesTests.cpp
+        ConstantsTests.cpp
+        CreateDeviceTests.cpp
+        DepthReadTests.cpp
+        DepthTests.cpp
+        DispatchTests.cpp
+        DrawTests.cpp
+        FormatTests.cpp
+        FrameTests.cpp
+        IndexBufferTests.cpp
+        InstanceTests.cpp
+        PoolTests.cpp
+        QueueTests.cpp
+        ReadbackTests.cpp
+        RenderTargetTests.cpp
+        SampledTextureTests.cpp
+        ShaderFileTests.cpp
+        ShaderTests.cpp
+        ShaderUsesTests.cpp
+        StorageBufferTests.cpp
+        StorageTextureTests.cpp
+        TextureBindingTests.cpp
+        TextureDescTests.cpp
+)
+# Whether the shaders are compiled for Vulkan too: ShaderTests.cpp then checks their files.
+if(LATTICE_DXC_SPIRV)
+    target_compile_definitions(lattice_rhi_tests PRIVATE LATTICE_HAS_VULKAN_SHADERS)
+endif()
+
+lattice_add_tests(D3D12RHI DEVICE
+    LIBRARIES Lattice::D3D12RHI
+    FILES
+        BufferTests.cpp
+        ComputePipelineTests.cpp
+        ConstantAllocatorTests.cpp
+        DescriptorHeapsTests.cpp
+        DeviceTests.cpp
+        PipelineTests.cpp
+        QueueTests.cpp
+        RootSignatureTests.cpp
+        SamplerTests.cpp
+        SwapChainTests.cpp
+        TextureTests.cpp
+        TextureViewsTests.cpp
+        UploadTests.cpp
+)
+
+if(TARGET Lattice::VulkanRHI)
+    lattice_add_tests(VulkanRHI DEVICE
+        LIBRARIES Lattice::VulkanRHI
+        FILES
+            BufferTests.cpp
+            CommandListTests.cpp
+            ConstantAllocatorTests.cpp
+            DescriptorPoolsTests.cpp
+            DeviceTests.cpp
+            DrawTests.cpp
+            FunctionsTests.cpp
+            InstanceTests.cpp
+            LogicalDeviceTests.cpp
+            MemoryAllocatorTests.cpp
+            PhysicalDeviceTests.cpp
+            PipelineLayoutTests.cpp
+            PipelineTests.cpp
+            QueueTests.cpp
+            SamplerTests.cpp
+            SurfaceTests.cpp
+            SwapChainTests.cpp
+            TextureTests.cpp
+            UploaderTests.cpp
+            WindowSwapChainTests.cpp
+    )
+endif()
+
+lattice_add_tests(Renderer DEVICE
+    LIBRARIES Lattice::Renderer
+    FILES
+        AtmosphereTests.cpp
+        BackendImageTests.cpp
+        DescribeTests.cpp
+        ExposureTests.cpp
+        LightingTests.cpp
+        MaterialTests.cpp
+        MeshTests.cpp
+        PyramidTests.cpp
+        RaycastTests.cpp
+        SceneRenderingTests.cpp
+        ScreenReflectionTests.cpp
+        ShadowMapsTests.cpp
+        ShadowPagesTests.cpp
+        ShapesTests.cpp
+        SkyLightTests.cpp
+        SkyTests.cpp
+        SurfaceTests.cpp
+        TemporalTests.cpp
+)
+# MaterialTests.cpp and SurfaceTests.cpp write a surface by hand and draw without a scene.
+target_include_directories(lattice_renderer_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Runtime/Renderer/Private/include)
+
+lattice_add_tests(UI DEVICE
+    LIBRARIES Lattice::UI
+    FILES
+        ButtonTests.cpp
+        DrawListTests.cpp
+        DrawTextTests.cpp
+        EditingWidgetsTests.cpp
+        FontTests.cpp
+        GlyphAtlasTests.cpp
+        InterfaceTests.cpp
+        LogViewTests.cpp
+        PainterTests.cpp
+        PanelTests.cpp
+        PinnedTests.cpp
+        RectTests.cpp
+        RowPackerTests.cpp
+        ScrollBarTests.cpp
+        SplitterTests.cpp
+        StackTests.cpp
+        TextFieldTests.cpp
+        TextTests.cpp
+        TreeTests.cpp
+        WidgetTests.cpp
+)
+target_compile_definitions(lattice_ui_tests PRIVATE LATTICE_ROBOTO="${PROJECT_SOURCE_DIR}/third_party/roboto/Roboto-Regular.ttf")
+
+lattice_add_tests(Asset DEVICE
+    LIBRARIES lattice_asset_tool_core Lattice::Engine
+    FILES
+        AssetManagerTests.cpp
+        FieldBytesTests.cpp
+        ImageTextureTests.cpp
+        MaterialFileTests.cpp
+        MotifFileTests.cpp
+        SceneConversionTests.cpp
+        SceneFileTests.cpp
+)
+
+lattice_add_tests(Engine DEVICE
+    LIBRARIES Lattice::Engine
+    FILES
+        ApplicationDepthTests.cpp
+        ApplicationSceneTests.cpp
+        ApplicationTests.cpp
+        ApplicationWidgetsTests.cpp
+        ProjectTests.cpp
+)
+target_compile_definitions(lattice_engine_tests PRIVATE LATTICE_SANDBOX_ASSETS="${PROJECT_SOURCE_DIR}/src/Sandbox/Assets")
+
+lattice_add_tests(Sandbox DEVICE
+    LIBRARIES Lattice::Engine
+    FILES
+        DemoSceneTests.cpp
+        SandboxComponentsTests.cpp
+)
+# The sandbox is a program: its files are compiled here too.
+target_sources(lattice_sandbox_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Sandbox/DemoScene.cpp ${PROJECT_SOURCE_DIR}/src/Sandbox/SandboxComponents.cpp)
+target_include_directories(lattice_sandbox_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Sandbox)
+target_compile_definitions(lattice_sandbox_tests PRIVATE LATTICE_SANDBOX_ASSETS="${PROJECT_SOURCE_DIR}/src/Sandbox/Assets")
+
+lattice_add_tests(Editor DEVICE
+    LIBRARIES Lattice::Engine
+    FILES
+        CommandRunnerTests.cpp
+        EditorAppTests.cpp
+        EditorCameraTests.cpp
+        EditorSettingsTests.cpp
+        FilesPanelTests.cpp
+        HandlesTests.cpp
+        SceneEditorTests.cpp
+)
+# And so is the editor: its code, except main.cpp.
+get_property(editorSources GLOBAL PROPERTY LATTICE_EDITOR_SOURCES)
+target_sources(lattice_editor_tests PRIVATE ${editorSources})
+target_include_directories(lattice_editor_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/Editor)
+target_compile_definitions(lattice_editor_tests PRIVATE LATTICE_CMAKE="${CMAKE_COMMAND}"
+    LATTICE_ROBOTO="${PROJECT_SOURCE_DIR}/third_party/roboto/Roboto-Regular.ttf")
+
+lattice_add_tests(AssetTool DEVICE
+    LIBRARIES lattice_asset_tool_core Lattice::Renderer
+    FILES
+        FbxReaderTests.cpp
+        GltfReaderTests.cpp
+        ImageCompressionTests.cpp
+        ImagePreparationTests.cpp
+        MaterialConverterTests.cpp
+        ModelConverterTests.cpp
+        MotifsTests.cpp
+)
+
+lattice_add_tests(SceneTool
+    LIBRARIES lattice_scene_tool_core
+    FILES
+        SceneAssetsTests.cpp
+        SceneTextTests.cpp
+)
+
+lattice_add_tests(ShaderTool
+    LIBRARIES lattice_shader_tool_core
+    FILES
+        SpirvTests.cpp
+)
+
+# ---- The files ------------------------------------------------------------------------------------
+
+# The shaders of the loadShader tests, compiled into shaders/ next to the programs
 # (ADR-0017, ADR-0018).
-lattice_add_shaders(lattice_tests FILES
+lattice_add_shaders(lattice_test_files FILES
     Shaders/Test.vs.hlsl
     Shaders/Test.ps.hlsl
     Shaders/Triangle.vs.hlsl
@@ -235,42 +422,8 @@ lattice_add_shaders(lattice_tests FILES
     Shaders/Pixels.cs.hlsl
 )
 
-# Whether the shaders are compiled for Vulkan too: ShaderTests.cpp then checks their files.
-if(LATTICE_DXC_SPIRV)
-    target_compile_definitions(lattice_tests PRIVATE LATTICE_HAS_VULKAN_SHADERS)
-endif()
-
-# The Vulkan backend, only built with the Vulkan SDK (ADR-0027).
-if(TARGET Lattice::VulkanRHI)
-    target_sources(lattice_tests PRIVATE
-        VulkanRHI/BufferTests.cpp
-        VulkanRHI/CommandListTests.cpp
-        VulkanRHI/ConstantAllocatorTests.cpp
-        VulkanRHI/DescriptorPoolsTests.cpp
-        VulkanRHI/DeviceTests.cpp
-        VulkanRHI/DrawTests.cpp
-        VulkanRHI/FunctionsTests.cpp
-        VulkanRHI/InstanceTests.cpp
-        VulkanRHI/LogicalDeviceTests.cpp
-        VulkanRHI/MemoryAllocatorTests.cpp
-        VulkanRHI/PhysicalDeviceTests.cpp
-        VulkanRHI/PipelineLayoutTests.cpp
-        VulkanRHI/PipelineTests.cpp
-        VulkanRHI/QueueTests.cpp
-        VulkanRHI/SamplerTests.cpp
-        VulkanRHI/SurfaceTests.cpp
-        VulkanRHI/SwapChainTests.cpp
-        VulkanRHI/TextureTests.cpp
-        VulkanRHI/UploaderTests.cpp
-        VulkanRHI/WindowSwapChainTests.cpp
-    )
-    target_link_libraries(lattice_tests PRIVATE Lattice::VulkanRHI)
-    # CreateDeviceTests.cpp then expects a Vulkan device.
-    target_compile_definitions(lattice_tests PRIVATE LATTICE_HAS_VULKAN_RHI)
-endif()
-
 # The surfaces of the material tests, and the ones of the engine (ADR-0021).
-lattice_add_surfaces(lattice_tests FILES
+lattice_add_surfaces(lattice_test_files FILES
     Surfaces/Holes.surface.hlsl
     Surfaces/Values.surface.hlsl
     Surfaces/Normals.surface.hlsl
@@ -278,26 +431,16 @@ lattice_add_surfaces(lattice_tests FILES
 )
 
 # The models of MotifsTests.cpp, converted as the ones of a game (ADR-0026, section 2).
-lattice_add_motifs(lattice_tests FILES
+lattice_add_motifs(lattice_test_files FILES
     Motifs/Car.gltf
     Motifs/Sign.fbx
     Motifs/Roof.obj
 )
-lattice_add_motifs(lattice_tests FILES
+lattice_add_motifs(lattice_test_files FILES
     Motifs/Centimetres.gltf
     SCALE 0.01
     FLIP_GREEN
 )
-
-# A DLL that DynamicLibraryTests.cpp loads. It does not use the engine.
-add_library(lattice_sample_library MODULE Platform/SampleLibrary.cpp)
-target_link_libraries(lattice_sample_library PRIVATE lattice_warnings)
-set_target_properties(lattice_sample_library PROPERTIES FOLDER Tests)
-add_dependencies(lattice_tests lattice_sample_library)
-target_compile_definitions(lattice_tests PRIVATE LATTICE_SAMPLE_LIBRARY="$<TARGET_FILE:lattice_sample_library>")
-
-include(GoogleTest)
-gtest_discover_tests(lattice_tests)
 
 if(TARGET lattice_dll)
     add_subdirectory(Dll)
@@ -337,3 +480,10 @@ add_test(NAME SceneTool.PrintsAScene
     COMMAND ${CMAKE_COMMAND} -DTOOL=$<TARGET_FILE:lattice_scene_tool> -DSCENE=${CMAKE_CURRENT_SOURCE_DIR}/SceneTool/Lamp.lscene
             -DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/SceneTool/$<CONFIG>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/SceneTool/PrintScene.cmake)
+
+set_tests_properties(AssetTool.StopsWhereItMust SceneTool.PrintsAScene PROPERTIES LABELS Tools)
+foreach(test IN ITEMS ShaderTool.RefusesWhatTheEngineCannotBind ShaderTool.RefusesWrongSurfaces ShaderTool.ChecksTheSpirv)
+    if(TEST ${test})
+        set_tests_properties(${test} PROPERTIES LABELS Tools)
+    endif()
+endforeach()

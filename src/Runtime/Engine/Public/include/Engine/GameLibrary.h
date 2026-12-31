@@ -12,14 +12,7 @@
 namespace lattice::engine {
 	/// The code of a game, in a DLL, and the components it adds to the ones of the engine.
 	///
-	/// The DLL gives its components with one function:
-	///
-	/// ```cpp
-	/// extern "C" __declspec(dllexport) void latticeRegisterComponents(lattice::scene::ComponentTypes& types)
-	/// {
-	/// 	types.add<Door>("Door");
-	/// }
-	/// ```
+	/// The DLL gives its components with LATTICE_GAME: see Game.h.
 	///
 	/// It opens a copy: Windows locks the file of an open DLL, and the compiler could not write the next one.
 	///
@@ -38,8 +31,8 @@ namespace lattice::engine {
 
 		/// Closes the DLL if it is open, then opens the file as it is now, and adds its components to types(). The code of the DLL runs:
 		/// only one that the user trusts.
-		/// @return false if it cannot be copied or opened, or has no latticeRegisterComponents: the reason is in the log, and
-		/// nothing is loaded.
+		/// @return false if it cannot be copied or opened, or is not a game, or was not compiled with this engine (see kBuild): the
+		/// reason is in the log, and nothing is loaded.
 		bool load();
 		/// Closes the DLL and deletes its copy. types() only has the ones of the engine again. Nothing happens if it is not loaded.
 		void unload();

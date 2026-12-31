@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "Asset/MaterialFile.h"
 #include "Asset/Motif.h"
 #include "RHI/Handle.h"
 #include "Renderer/AssetSource.h"
@@ -60,6 +61,21 @@ namespace lattice::asset {
 		/// An image or a value that cannot be used is left out, and the log says why: the material is drawn without it.
 		[[nodiscard]] renderer::MaterialAsset findMaterial(std::string_view name) override;
 
+		/// The folder of the assets.
+		[[nodiscard]] const std::filesystem::path& folder() const noexcept { return _folder; }
+		/// All the files of folder(), and of the ones inside it, relative to it: "Cars/Car.lmotif". In alphabetical order.
+		[[nodiscard]] std::vector<std::string> files() const;
+		/// All the names that findMesh() accepts, for a list to choose in. It loads every motif: not for each frame.
+		[[nodiscard]] std::vector<std::string> meshNames();
+		/// The same for findMaterial().
+		[[nodiscard]] std::vector<std::string> materialNames();
+
+		/// Gives a loaded .lmaterial other values and other images, without reading its file, for an editor: every object that uses it changes.
+		/// @param name the one that findMaterial() was given.
+		/// @return false if nothing changed: it is not loaded, or data has another surface, twoSided or masked, which a material keeps
+		/// all its life. Write the file, let it go, then ask for it again.
+		bool updateMaterial(std::string_view name, const MaterialData& data);
+
 		/// Destroys the motifs that have neither a MotifRef nor an instance left, the materials of .lmaterial files that nothing uses,
 		/// then the images that no material uses. Application calls it at the end of each frame: what is asked for again before that is
 		/// not read twice.
@@ -96,7 +112,9 @@ namespace lattice::asset {
 		/// The material of a .lmaterial file, from _materials or else from the disk. Its handle is null if it fails, after logging why.
 		renderer::MaterialAsset loadMaterial(const std::filesystem::path& path);
 		/// Reads the file, and makes its material. Null if it fails, after logging why.
-		std::shared_ptr<const LoadedMaterial> readMaterial(const std::filesystem::path& path);
+		std::shared_ptr<LoadedMaterial> readMaterial(const std::filesystem::path& path);
+		/// Gives loaded what data says, except what a material keeps all its life.
+		void fill(LoadedMaterial& loaded, const MaterialData& data);
 		/// The texture of an image, with its mipmaps, from _images or else from the disk. Null if it fails, after logging why.
 		/// @param isColor MaterialImage::isColor. The same file read in both ways gives two textures.
 		ImageRef loadImage(const std::filesystem::path& path, bool isColor);
@@ -118,7 +136,7 @@ namespace lattice::asset {
 		/// By path. A motif is unused when this reference is the only one.
 		std::unordered_map<std::string, std::shared_ptr<const Motif>> _motifs;
 		/// By path. The same.
-		std::unordered_map<std::string, std::shared_ptr<const LoadedMaterial>> _materials;
+		std::unordered_map<std::string, std::shared_ptr<LoadedMaterial>> _materials;
 		/// By path, with " (colour)" or " (data)" after it. The same.
 		std::unordered_map<std::string, ImageRef> _images;
 		/// By name, "Cube". They are small: they stay until the end.

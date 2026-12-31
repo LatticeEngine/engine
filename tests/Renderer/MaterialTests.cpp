@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "Logging/Logger.h"
@@ -216,6 +217,23 @@ TEST_F(RendererMaterial, MaterialsOfOneSurfaceHaveTheirOwnValues)
 	const Material metal(surface, "Metal");
 	wood.set("one", 1.0f);
 	EXPECT_EQ(floatAt(metal, 0), 0.0f);
+}
+
+// What an editor shows.
+TEST_F(RendererMaterial, GivesItsValuesWithTheirNames)
+{
+	Material material(surface, "Wood");
+	material.set("one", 0.25f);
+	material.set("four", Vec4(1.0f, 2.0f, 3.0f, 4.0f));
+	const std::vector<lattice::renderer::NamedValue> values = material.namedValues();
+	ASSERT_EQ(values.size(), 4u);
+	EXPECT_EQ(values[0].name, "one");
+	EXPECT_EQ(std::get<float>(values[0].value), 0.25f);
+	EXPECT_EQ(std::get<Vec2>(values[1].value), Vec2());
+	EXPECT_EQ(std::get<Vec3>(values[2].value), Vec3());
+	EXPECT_EQ(values[3].name, "four");
+	EXPECT_EQ(std::get<Vec4>(values[3].value), Vec4(1.0f, 2.0f, 3.0f, 4.0f));
+	EXPECT_EQ(material.textureNames(), std::vector<std::string>{ "colorMap" });
 }
 
 TEST_F(RendererMaterial, AnUnknownNameListsTheOnesThatExist)

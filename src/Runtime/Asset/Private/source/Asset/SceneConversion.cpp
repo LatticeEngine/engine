@@ -46,12 +46,45 @@ namespace lattice::asset {
 			node.components.push_back(data);
 		}
 
-		void giveId(scene::Node& node, Ids& ids)
+		std::uint64_t randomId()
 		{
 			static std::mt19937_64 random{ std::random_device{}() };	// a die with 2^64 faces
+			std::uint64_t id = kNoNodeId;
+			while (id == kNoNodeId)
+				id = random();
+			return id;
+		}
+
+		void giveId(scene::Node& node, Ids& ids)
+		{
 			while (node.id() == kNoNodeId || ids.find(node.id()) != ids.end())	// it has none, or it is taken
-				node.setId(random());
+				node.setId(randomId());
 			ids.insert(node.id());
+		}
+
+		void giveIdsBelow(scene::Node& parent, Ids& ids)
+		{
+			for (std::size_t i = 0; i < parent.childCount(); ++i)
+			{
+				if (parent.child(i).isPendingDestroy())
+					continue;
+				giveId(parent.child(i), ids);
+				giveIdsBelow(parent.child(i), ids);
+			}
+		}
+
+		// One node, without the ones below it. It has an id.
+		NodeData captureOne(scene::Node& node, const scene::ComponentTypes& types)
+		{
+			NodeData data;
+			data.id = node.id();
+			data.parent = node.parent() != nullptr ? node.parent()->id() : kNoNodeId;
+			data.name = node.name();
+			data.active = node.activeSelf();
+			for (scene::Component* component : node.getComponents<scene::Component>())
+				if (!component->isPendingDestroy())
+					captureComponent(*component, types, data);
+			return data;
 		}
 
 		void captureChildren(scene::Node& parent, const scene::ComponentTypes& types, Ids& ids, SceneData& data)
@@ -63,23 +96,9 @@ namespace lattice::asset {
 					continue;
 
 				giveId(child, ids);
-				NodeData node;
-				node.id = child.id();
-				node.parent = parent.id();
-				node.name = child.name();
-				node.active = child.activeSelf();
-
-				for (const auto& component : child.getComponents<scene::Component>())
-				{
-					if (component->isPendingDestroy())
-						continue;
-
-					captureComponent(*component, types, node);
-				}
-
-				data.nodes.push_back(node);
+				data.nodes.push_back(captureOne(child, types));
 				captureChildren(child, types, ids, data);
-			}	
+			}
 		}
 
 		// One that came with another component and waits for its values, or nullptr.
@@ -135,11 +154,17 @@ namespace lattice::asset {
 
 	void buildScene(const SceneData& data, scene::Scene& scene, const scene::ComponentTypes& types)
 	{
-		std::unordered_map<std::uint64_t, scene::Node*> nodes{ { kNoNodeId, &scene.root() } };
+		buildNodes(data, scene.root(), types);
+	}
+
+	void buildNodes(const SceneData& data, scene::Node& below, const scene::ComponentTypes& types)
+	{
+		std::unordered_map<std::uint64_t, scene::Node*> nodes;
 		for (const NodeData& nodeData : data.nodes)
 		{
-			scene::Node& parent = *nodes.at(nodeData.parent);
-			scene::Node& node = scene.createNode(nodeData.name, parent);
+			const auto found = nodes.find(nodeData.parent);
+			scene::Node& parent = found != nodes.end() ? *found->second : below;
+			scene::Node& node = below.scene().createNode(nodeData.name, parent);
 			node.setId(nodeData.id);
 			nodes[nodeData.id] = &node;
 
@@ -150,5 +175,52 @@ namespace lattice::asset {
 
 			node.setActive(nodeData.active);
 		}
+	}
+
+	void giveIds(scene::Scene& scene)
+	{
+		Ids ids;
+		giveIdsBelow(scene.root(), ids);
+	}
+
+	void giveNewIds(SceneData& data)
+	{
+		std::unordered_map<std::uint64_t, std::uint64_t> changed;
+		for (NodeData& node : data.nodes)
+		{
+			node.id = changed[node.id] = randomId();
+			if (const auto parent = changed.find(node.parent); parent != changed.end())
+				node.parent = parent->second;
+		}
+	}
+
+	SceneData captureNode(scene::Node& node, const scene::ComponentTypes& types)
+	{
+		SceneData data;
+		Ids ids;
+		giveId(node, ids);
+		data.nodes.push_back(captureOne(node, types));
+		captureChildren(node, types, ids, data);
+		return data;
+	}
+
+	std::vector<ComponentData> captureComponents(scene::Node& node, const scene::ComponentTypes& types)
+	{
+		return captureOne(node, types).components;
+	}
+
+	void replaceComponents(scene::Node& node, const std::vector<ComponentData>& data, const scene::ComponentTypes& types)
+	{
+		const bool wasActive = node.activeSelf();
+		const std::vector<scene::Component*> old = node.getComponents<scene::Component>();
+		for (auto component = old.rbegin(); component != old.rend(); ++component)	// what requires another one goes first
+			node.removeComponent(**component);
+		node.scene().flushDestroyed();
+
+		node.setActive(false);	// they are enabled once they have their values
+		Filled filled;
+		for (const ComponentData& component : data)
+			buildComponent(component, node, types, filled);
+		node.setActive(wasActive);
 	}
 }

@@ -148,7 +148,7 @@ TEST(EngineApplicationDesc, Defaults)
 namespace {
 	namespace fs = std::filesystem;
 
-	// The logs of the tests are in log/ next to lattice_tests.exe: found by their name, and removed at the end.
+	// The logs of the tests are in log/ next to lattice_engine_tests.exe: found by their name, and removed at the end.
 	class ApplicationLog : public ::testing::Test {
 	protected:
 		static constexpr const char* kName = "lattice_log_test";

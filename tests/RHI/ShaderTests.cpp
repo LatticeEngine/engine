@@ -19,7 +19,7 @@
 #include "RHI/ShaderFile.h"
 
 // ADR-0017, section 5, ADR-0018, section 4, and ADR-0021, section 6: rhi::loadShader. The build compiles
-// tests/Shaders/*.hlsl into .shader files in shaders/ next to lattice_tests.exe
+// tests/Shaders/*.hlsl into .shader files in shaders/ next to lattice_rhi_tests.exe
 // (lattice_add_shaders in tests/CMakeLists.txt). No GPU is needed: loading only reads files.
 
 namespace {

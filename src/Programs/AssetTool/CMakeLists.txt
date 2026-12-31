@@ -3,7 +3,7 @@
 
 add_subdirectory(Libraries)
 
-# Everything but main(), so that lattice_tests can call it.
+# Everything but main(), so that the tests can call it.
 add_library(lattice_asset_tool_core STATIC
     FbxReader.cpp
     GltfReader.cpp

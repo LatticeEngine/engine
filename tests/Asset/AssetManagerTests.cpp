@@ -1068,4 +1068,18 @@ TEST_P(GpuAssetManager, AnApplicationShowsAndReleasesAModel)
 	EXPECT_EQ(app.motifsAtTheEnd, 0u);
 }
 
+// All the names of the lists of the editor can be found.
+TEST_P(GpuAssetManager, TheListsOnlyHaveNamesThatAreFound)
+{
+	ASSERT_TRUE(lattice::asset::saveMaterialFile(folder / "Paint.lmaterial", {}));
+	const std::vector<std::string> meshes = assets->meshNames();
+	const std::vector<std::string> materials = assets->materialNames();
+	EXPECT_GT(meshes.size(), 3u);	// more than the shapes
+	EXPECT_FALSE(materials.empty());
+	for (const std::string& name : meshes)
+		EXPECT_FALSE(assets->findMesh(name).mesh.isNull()) << name;
+	for (const std::string& name : materials)
+		EXPECT_FALSE(assets->findMaterial(name).material.isNull()) << name;
+}
+
 LATTICE_TEST_ON_EACH_BACKEND(GpuAssetManager);

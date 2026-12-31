@@ -7,6 +7,7 @@
 #include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "Math/Color.h"
 #include "Math/Vector.h"
@@ -30,6 +31,9 @@ namespace lattice::ui {
 	///
 	/// The arrows, Home and End move the place where the next character goes; Backspace and Delete remove the one before and after it;
 	/// Ctrl+V pastes. Escape gives the keyboard back. Nothing can be selected yet.
+	///
+	/// With setOnDone(), the text only counts once the user is done with it: Enter or a click elsewhere keeps it, Escape puts back the one
+	/// before.
 	class TextField : public Widget {
 	public:
 		/// @param font must outlive it.
@@ -41,6 +45,8 @@ namespace lattice::ui {
 		[[nodiscard]] const std::string& text() const noexcept { return _text; }
 		/// Replaces the text, without calling onChange.
 		void setText(std::string text);
+		/// Calls onDone with the new text when the user is done, if it is another one: see TextField.
+		void setOnDone(std::function<void(const std::string&)> onDone) { _onDone = std::move(onDone); }
 
 	protected:
 		math::Vec2 onMeasure() override;
@@ -50,22 +56,28 @@ namespace lattice::ui {
 		bool onKeyPressed(platform::Key key, const Modifiers& modifiers) override;
 		bool onTextInput(char32_t character) override;
 		[[nodiscard]] platform::Cursor cursor() const noexcept override { return platform::Cursor::Text; }
+		void onFocusLost() override;
+
+		// Removes the characters from one place to another, in bytes.
+		void remove(std::size_t from, std::size_t to);
 
 	private:
+		// The user is done: calls _onDone if the text changed since the last time.
+		void finish();
 		// The start of the character before a place in _text, and of the one after it. The same place at the ends.
 		[[nodiscard]] std::size_t before(std::size_t place) const noexcept;
 		[[nodiscard]] std::size_t after(std::size_t place) const noexcept;
 		// From the start of the text to a place in it, in pixels.
 		[[nodiscard]] float widthTo(std::size_t place) const noexcept;
 		void insert(std::string_view text);
-		// Removes the characters from one place to another.
-		void remove(std::size_t from, std::size_t to);
 		void changed();
 
 		const Font* _font;
 		std::string _text;
 		std::string _hint;
 		std::function<void(const std::string&)> _onChange;
+		std::function<void(const std::string&)> _onDone;
+		std::string _kept;	// the text the last time that the user was done, or that setText() was called
 		TextFieldStyle _style;
 		std::size_t _caret{ 0 };	// where the next character goes, in bytes: always between two characters
 		float _scroll{ 0.0f };		// how much of the text is hidden on the left, in pixels

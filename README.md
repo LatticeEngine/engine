@@ -28,8 +28,16 @@ The [Vulkan SDK](https://vulkan.lunarg.com/sdk/home) is optional: without it, th
 ```bash
 cmake -S . -B build
 cmake --build build --config Debug
-ctest --test-dir build -C Debug --output-on-failure
 ```
+
+The tests are cut in sections, one program per folder of [`tests/`](tests). This runs them all and shows one line per section, then what failed:
+
+```powershell
+./tests/RunTests.ps1
+./tests/RunTests.ps1 -Section Math,UI
+```
+
+`ctest --test-dir build -C Debug --output-on-failure` runs them one by one, and `-L "^Math$"` only one section.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -38,7 +46,23 @@ ctest --test-dir build -C Debug --output-on-failure
 | `LATTICE_REQUIRE_VULKAN` | `OFF` | Stops if the Vulkan SDK is not found, instead of leaving Vulkan out |
 | `LATTICE_BUILD_DOCUMENTATION` | `OFF` | Adds the `lattice_docs` target (requires [Doxygen](https://www.doxygen.nl) and [Graphviz](https://graphviz.org)) |
 
-Targets: `lattice_core` (engine library), `lattice_app` (sandbox), `lattice_editor` (editor, Windows only), `lattice_tests`, `lattice_docs`.
+### The editor
+
+`lattice_editor` opens the project of the sandbox, [`Sandbox.lattice`](src/Sandbox/Sandbox.lattice), or the one it is given:
+
+```bash
+build/src/Sandbox/Debug/lattice_editor.exe path/to/Game.lattice
+```
+
+It loads the components of the game from a DLL, again each time it is compiled ("Build code"), runs the scene ("Play", F5), and makes the
+zip for the players ("Build game"). A game is declared in CMake with `lattice_add_game`: see [`cmake/LatticeGame.cmake`](cmake/LatticeGame.cmake).
+The same zip can be made without the editor, in `build/package`:
+
+```bash
+cmake --build build --config Release --target lattice_sandbox_package
+```
+
+Targets: `lattice_core` (engine library), `lattice_app` (sandbox), `lattice_sandbox` (the same scene as a game), `lattice_editor` (editor, Windows only), `lattice_tests`, `lattice_docs`.
 
 The sandbox uses Direct3D 12 by default. Start it with `-vulkan` to use Vulkan:
 

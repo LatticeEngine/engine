@@ -383,7 +383,7 @@ TEST_F(VulkanSwapChain, AFrameIsSkippedWhenTheWindowChanged)
 }
 
 // Opens a window on the screen for some seconds, then reads the color of a pixel there. Disabled: it needs a real screen.
-// lattice_tests --gtest_also_run_disabled_tests --gtest_filter=*AWindowWithAColour
+// lattice_vulkanrhi_tests --gtest_also_run_disabled_tests --gtest_filter=*AWindowWithAColour
 TEST_F(VulkanSwapChain, DISABLED_AWindowWithAColour)
 {
 	WindowDesc desc;

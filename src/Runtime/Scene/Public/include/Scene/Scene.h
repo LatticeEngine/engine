@@ -61,6 +61,8 @@ namespace lattice::scene {
 		[[nodiscard]] Node* get(NodeHandle handle) noexcept;
 		/// @overload
 		[[nodiscard]] const Node* get(NodeHandle handle) const noexcept;
+		/// The node with this Node::id(), or nullptr. Looks at all of them: not for each frame. 0 gives nullptr.
+		[[nodiscard]] Node* findById(std::uint64_t id) noexcept;
 
 		/// @}
 

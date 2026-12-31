@@ -29,6 +29,9 @@ namespace lattice::editor {
 		/// Moves it, in metres: x to its right, y up in the world, z forwards.
 		void move(const math::Vec3& distance);
 
+		/// Goes where it sees all of a sphere, without turning.
+		void show(const math::Vec3& center, float radius);
+
 	private:
 		static constexpr float kRadiansPerPixel = 0.004f;
 		static constexpr float kHighest = math::toRadians(89.0f);	// looking straight up or down, right and left would lose their meaning

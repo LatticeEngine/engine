@@ -550,3 +550,36 @@ TEST(Scene, RandomOperationsMatchAModel)
 		EXPECT_EQ(node->children(), childrenOf[key(h)]);
 	}
 }
+
+TEST(SceneOrder, ANodeMovesAmongItsSiblings)
+{
+	lattice::scene::Scene scene;
+	const auto names = [&scene] {
+		std::string all;
+		for (std::size_t i = 0; i < scene.root().childCount(); ++i)
+			all += scene.root().child(i).name();
+		return all;
+	};
+	lattice::scene::Node& a = scene.createNode("a");
+	scene.createNode("b");
+	lattice::scene::Node& c = scene.createNode("c");
+	EXPECT_EQ(c.siblingIndex(), 2u);
+	c.setSiblingIndex(0);
+	EXPECT_EQ(names(), "cab");
+	a.setSiblingIndex(99);
+	EXPECT_EQ(names(), "cba");
+	EXPECT_EQ(scene.root().siblingIndex(), 0u);
+	EXPECT_TRUE(scene.validate());
+}
+
+TEST(SceneOrder, ANodeIsFoundByItsId)
+{
+	lattice::scene::Scene scene;
+	lattice::scene::Node& node = scene.createNode("a");
+	EXPECT_EQ(scene.findById(0), nullptr);	// the ones that have none
+	node.setId(7);
+	EXPECT_EQ(scene.findById(7), &node);
+	EXPECT_EQ(scene.findById(8), nullptr);
+	scene.destroy(node);
+	EXPECT_EQ(scene.findById(7), nullptr);
+}

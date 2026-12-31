@@ -47,6 +47,11 @@ namespace lattice::asset {
 		/// The same for one of its materials.
 		[[nodiscard]] renderer::MaterialAsset material(std::string_view name) const;
 
+		/// The names that mesh() finds.
+		[[nodiscard]] std::vector<std::string> meshNames() const;
+		/// The names that material() finds.
+		[[nodiscard]] std::vector<std::string> materialNames() const;
+
 		/// Its nodes, parents before their children. An instance has one more, above them.
 		[[nodiscard]] const std::vector<MotifNode>& nodes() const noexcept { return _nodes; }
 

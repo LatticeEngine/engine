@@ -99,8 +99,8 @@ namespace lattice::renderer {
 
 	void MeshComponent::describe(scene::Fields& fields)
 	{
-		fields.add("mesh", meshName(), [this](const std::string& value) { setMeshName(value); });
-		fields.add("material", materialName(), [this](const std::string& value) { setMaterialName(value); });
+		fields.add("mesh", meshName(), [this](const std::string& value) { setMeshName(value); }).asAsset(scene::FieldAsset::Mesh);
+		fields.add("material", materialName(), [this](const std::string& value) { setMaterialName(value); }).asAsset(scene::FieldAsset::Material);
 		fields.add("castsShadows", castsShadows(), [this](bool value) { setCastsShadows(value); });
 	}
 }

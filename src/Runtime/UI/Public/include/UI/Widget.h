@@ -15,6 +15,7 @@
 #include "UI/Rect.h"
 
 namespace lattice::ui {
+	class Interface;
 	struct Canvas;
 
 	/// The keys that change the meaning of another one, while they are down.
@@ -55,6 +56,11 @@ namespace lattice::ui {
 			_children.push_back(std::move(child));
 			return added;
 		}
+
+		/// Destroys all its children, to make others: a list whose content changed.
+		/// @pre Not called while one of them, or one below, handles an event: it would destroy the code that runs. Between two frames is
+		/// always right.
+		void removeChildren();
 
 		/// In the order they were added.
 		[[nodiscard]] const std::vector<std::unique_ptr<Widget>>& children() const noexcept { return _children; }
@@ -130,6 +136,10 @@ namespace lattice::ui {
 		///
 		/// Here: nothing.
 		virtual void onMouseDragged(const math::Vec2& position);
+		/// The mouse moved over it, and none of the widgets below it is there. Not called while a button that a widget has taken is down.
+		///
+		/// Here: nothing.
+		virtual void onMouseMoved(const math::Vec2& position);
 		/// The wheel turned over it, and none of the widgets below it took it.
 		/// @param notches positive away from the user: what is seen goes up.
 		/// @return Whether it takes it. If so, its parents do not hear of it.
@@ -147,6 +157,10 @@ namespace lattice::ui {
 		/// A character was typed while it has the keyboard.
 		/// @return Whether it takes it. Here: no.
 		virtual bool onTextInput(char32_t character);
+		/// It no longer has the keyboard: the user clicked somewhere else, or it took Escape. Not called when it is destroyed.
+		///
+		/// Here: nothing.
+		virtual void onFocusLost();
 		/// The shape of the mouse over it, and as long as it is pressed. Here: the arrow.
 		[[nodiscard]] virtual platform::Cursor cursor() const noexcept { return platform::Cursor::Arrow; }
 
@@ -154,6 +168,7 @@ namespace lattice::ui {
 		friend class Interface;	// gives the events, and keeps the last three flags
 
 		Widget* _parent{ nullptr };
+		Interface* _interface{ nullptr };	// only of its root: it must forget the widgets that are destroyed
 		std::vector<std::unique_ptr<Widget>> _children;
 		math::Vec2 _desiredSize{};
 		Rect _rect;

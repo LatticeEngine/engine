@@ -22,6 +22,13 @@ namespace lattice::scene {
 	/// A value of any of the types a field can have. It knows which one it holds.
 	using FieldValue = std::variant<bool, std::int32_t, std::uint32_t, float, math::Vec2, math::Vec3, math::Vec4, math::Quat, std::string>;
 
+	/// What the text of a field designates, for the editor to propose the right names.
+	enum class FieldAsset : std::uint8_t {
+		None,		///< a text like any other
+		Mesh,		///< "Cars/Car.lmotif:Wheel"
+		Material	///< "Woods/Oak.lmaterial"
+	};
+
 	/// One value of a component, made by Fields::add. It points to the component: use it at once, never keep it.
 	class Field {
 	public:
@@ -42,6 +49,9 @@ namespace lattice::scene {
 		/// In radians: shown in degrees.
 		Field& asAngle() noexcept { _isAngle = true; return *this; }
 
+		/// The name of a mesh or of a material.
+		Field& asAsset(FieldAsset asset) noexcept { _asset = asset; return *this; }
+
 		/// Only these texts are allowed: see Fields::addChoice, which calls it.
 		Field& among(std::vector<std::string> choices) noexcept { _choices = std::move(choices); return *this; }
 
@@ -55,6 +65,7 @@ namespace lattice::scene {
 		[[nodiscard]] float highest() const noexcept { return _max; }
 		[[nodiscard]] bool isColor() const noexcept { return _isColor; }
 		[[nodiscard]] bool isAngle() const noexcept { return _isAngle; }
+		[[nodiscard]] FieldAsset asset() const noexcept { return _asset; }
 		/// The texts it can hold, in the order to show them; empty if it is not a choice.
 		[[nodiscard]] const std::vector<std::string>& choices() const noexcept { return _choices; }
 
@@ -71,6 +82,7 @@ namespace lattice::scene {
 		float _max = std::numeric_limits<float>::max();
 		bool _isColor = false;
 		bool _isAngle = false;
+		FieldAsset _asset = FieldAsset::None;
 		std::vector<std::string> _choices;
 	};
 

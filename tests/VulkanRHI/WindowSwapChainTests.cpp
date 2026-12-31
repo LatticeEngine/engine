@@ -363,7 +363,7 @@ TEST_F(VulkanWindow, DISABLED_ATriangleOnTheScreen)
 
 // Opens a window on the screen for some seconds, changes its size, then reads the color of a pixel there. Disabled: it
 // needs a real screen.
-// lattice_tests --gtest_also_run_disabled_tests --gtest_filter=VulkanWindow.*OnTheScreen
+// lattice_vulkanrhi_tests --gtest_also_run_disabled_tests --gtest_filter=VulkanWindow.*OnTheScreen
 TEST_F(VulkanWindow, DISABLED_AColourOnTheScreen)
 {
 	open(640, 360, true);

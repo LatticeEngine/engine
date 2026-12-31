@@ -20,7 +20,8 @@ namespace lattice::platform {
 	{
 		// Last frame's events are read: start a new list.
 		std::vector<Event>& queue = win32::eventQueue();
-		queue.clear();
+		if (!win32::takeKeepEvents())
+			queue.clear();
 
 		// Every message waiting for this thread's windows. PeekMessageW returns at once when
 		// there are none (GetMessageW would wait: the game would freeze).

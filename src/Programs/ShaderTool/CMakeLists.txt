@@ -1,7 +1,7 @@
 # lattice_shader_tool: turns a compiled .dxil into a .shader container, with the bindings found by
 # reflection (ADR-0018, section 4). lattice_add_shaders runs it after DXC.
 
-# What needs neither Windows nor DXC, so that lattice_tests can call it.
+# What needs neither Windows nor DXC, so that the tests can call it.
 add_library(lattice_shader_tool_core STATIC
     Spirv.cpp
     Spirv.h

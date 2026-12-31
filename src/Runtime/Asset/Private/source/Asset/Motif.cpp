@@ -15,6 +15,23 @@ namespace lattice::asset {
 		return {};
 	}
 
+	std::vector<std::string> Motif::meshNames() const
+	{
+		std::vector<std::string> names;
+		for (const std::vector<Part>& parts : _meshes)
+			for (const Part& part : parts)
+				names.push_back(part.name);
+		return names;
+	}
+
+	std::vector<std::string> Motif::materialNames() const
+	{
+		std::vector<std::string> names;
+		for (const NamedMaterial& material : _materials)
+			names.push_back(material.name);
+		return names;
+	}
+
 	renderer::MaterialAsset Motif::material(std::string_view name) const
 	{
 		for (const NamedMaterial& material : _materials)

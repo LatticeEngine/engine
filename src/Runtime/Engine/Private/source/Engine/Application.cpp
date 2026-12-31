@@ -77,7 +77,7 @@ namespace lattice::engine {
 		_painter = std::make_unique<ui::Painter>(*_device, _swapChain->format());
 
 		// Before onStartup, for the components the game adds there.
-		_renderer = std::make_unique<renderer::Renderer>(*_device, renderer::RendererDesc{ _swapChain->format(), depthFormat() });
+		_renderer = std::make_unique<renderer::Renderer>(*_device, renderer::RendererDesc{ _swapChain->format(), depthFormat(), desc.keepsTriangles });
 		_scene.addSystem(*_renderer);
 		_assets = std::make_unique<asset::AssetManager>(*_device, *_renderer, platform::executableDirectory() / "assets");
 		_scene.addSystem<renderer::AssetSource>(*_assets);
@@ -222,7 +222,7 @@ namespace lattice::engine {
 					LATTICE_LOG_ERROR(Renderer, "Application: no depth buffer, nothing is drawn until the window is resized");
 			}
 			onEvent(event);
-			if (std::holds_alternative<platform::WindowClosed>(event))
+			if (std::holds_alternative<platform::WindowClosed>(event) && onCloseRequested())
 				requestQuit();
 		}
 
@@ -235,6 +235,8 @@ namespace lattice::engine {
 		_time.deltaTime = static_cast<float>(deltaTime);
 		_time.elapsed += deltaTime;
 		++_time.frameCount;
+
+		onUpdate(_time.deltaTime);
 
 		// 3. Fixed steps: as many as fit in the time waiting, at most maxFixedStepsPerFrame.
 		const int steps = _stepper.advance(deltaTime);

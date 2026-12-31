@@ -29,6 +29,8 @@ namespace lattice::ui {
 	/// A click also gives the keyboard to the widget that takes it, if it wantsKeyboard(), and takes it away from any other.
 	class Interface {
 	public:
+		Interface() noexcept { _root._interface = this; }
+
 		/// A plain Widget, as large as the window: its children are on top of each other. Add yours to it.
 		[[nodiscard]] Widget& root() noexcept { return _root; }
 
@@ -47,6 +49,10 @@ namespace lattice::ui {
 		[[nodiscard]] platform::Cursor cursor() const noexcept;
 
 	private:
+		friend class Widget;	// forgetBelow
+
+		// The widgets below this one are about to be destroyed: none of them has the mouse nor the keyboard any more, and none hears of it.
+		void forgetBelow(const Widget& widget) noexcept;
 		// Finds what is under the mouse, and changes the _hovered of the widgets. While one is pressed, only that one can be hovered.
 		void updateHovered();
 		// _hovered = hovered for widget and all its parents. widget can be null.
@@ -62,9 +68,9 @@ namespace lattice::ui {
 		// Remembers whether the key is down, if it is one of the modifiers.
 		void keepModifier(platform::Key key, bool isDown) noexcept;
 		// Gives the keyboard to widget, or to nobody if it is null.
-		void focus(Widget* widget) noexcept;
+		void focus(Widget* widget);
 		// A widget that is hidden, or below a hidden one, loses the keyboard: nobody would see where the text goes.
-		void checkFocus() noexcept;
+		void checkFocus();
 		// The window lost the focus: nothing is hovered nor pressed any more, and no widget hears of it.
 		void forgetMouse();
 

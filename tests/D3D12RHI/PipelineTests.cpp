@@ -18,7 +18,7 @@
 #include "RHI/Shader.h"
 
 // ADR-0016, step 5: the pipelines of the D3D12 backend. They are built from tests/Shaders/
-// Test.vs.hlsl (one float3 ATTRIBUTE0 input) and Test.ps.hlsl, compiled next to lattice_tests.exe.
+// Test.vs.hlsl (one float3 ATTRIBUTE0 input) and Test.ps.hlsl, compiled next to lattice_d3d12rhi_tests.exe.
 // These tests need a GPU that runs Direct3D 12; on a machine without one (CI), they are skipped.
 
 namespace {

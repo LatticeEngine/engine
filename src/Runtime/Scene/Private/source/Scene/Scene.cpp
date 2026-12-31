@@ -92,6 +92,16 @@ namespace lattice::scene {
 		return isValid(handle) ? _slots[handle.index].node.get() : nullptr;
 	}
 
+	Node* Scene::findById(std::uint64_t id) noexcept
+	{
+		if (id == 0)
+			return nullptr;
+		for (const Slot& slot : _slots)
+			if (slot.node != nullptr && slot.node->id() == id && !slot.node->isPendingDestroy())
+				return slot.node.get();
+		return nullptr;
+	}
+
 	const Node* Scene::get(NodeHandle handle) const noexcept
 	{
 		return isValid(handle) ? _slots[handle.index].node.get() : nullptr;

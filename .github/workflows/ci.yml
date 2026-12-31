@@ -99,7 +99,7 @@ jobs:
       # Without a driver, the Vulkan tests are skipped and the CI would stay green for nothing.
       - name: Check that Vulkan starts
         run: |
-          $output = & "build\tests\${{ matrix.config }}\lattice_tests.exe" --gtest_filter=RHICreateDevice.VulkanGivesAVulkanDevice
+          $output = & "build\tests\${{ matrix.config }}\lattice_rhi_tests.exe" --gtest_filter=RHICreateDevice.VulkanGivesAVulkanDevice
           $code = $LASTEXITCODE
           $output
           if ($code -ne 0 -or -not ($output -match "PASSED.* 1 test") -or ($output -match "SKIPPED")) { throw "Vulkan does not start on this machine" }
@@ -115,6 +115,11 @@ jobs:
       - name: Check that the package starts
         if: matrix.config == 'Release'
         run: ./tests/Package/CheckPackage.ps1 -Package (Get-Item build/package/Lattice-*.zip).FullName
+
+      # What "Build game" does in the editor (ADR-0029, section 10): makes the zip, then starts it.
+      - name: Make and check the package of the game
+        if: matrix.config == 'Release'
+        run: cmake --build build --config Release --target lattice_sandbox_package
 
       - name: Keep the package
         if: matrix.config == 'Release'

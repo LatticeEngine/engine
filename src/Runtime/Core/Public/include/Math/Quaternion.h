@@ -99,6 +99,20 @@ namespace lattice::math {
 				* fromAxisAngle(Vec<3, T>::UNIT_Z, roll);
 		}
 
+		/// The angles that fromEuler takes to make this rotation, in radians: pitch, yaw, roll. Several ones give the same rotation: the pitch
+		/// is between -pi/2 and pi/2. Straight up or down, the yaw and the roll turn around the same axis: the roll is then 0.
+		/// *this must be a rotation (unit length).
+		[[nodiscard]] Vec<3, T> toEuler() const noexcept
+		{
+			const Vec<3, T> right = *this * Vec<3, T>::UNIT_X;
+			const Vec<3, T> up = *this * Vec<3, T>::UNIT_Y;
+			const Vec<3, T> forward = *this * Vec<3, T>::UNIT_Z;	// (sin yaw cos pitch, -sin pitch, cos yaw cos pitch)
+			const T sine = -forward.y < T(-1) ? T(-1) : (-forward.y > T(1) ? T(1) : -forward.y);	// rounding can go past 1
+			if (std::abs(sine) > T(0.99999))
+				return Vec<3, T>(std::asin(sine), std::atan2(-right.z, right.x), T(0));
+			return Vec<3, T>(std::asin(sine), std::atan2(forward.x, forward.z), std::atan2(right.y, up.y));
+		}
+
 		/// @}
 
 		/// @name Comparisons

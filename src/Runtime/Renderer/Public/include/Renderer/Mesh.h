@@ -5,6 +5,7 @@
 /// (ADR-0021, section 2).
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "Geometry/AABB.h"
@@ -35,6 +36,12 @@ namespace lattice::renderer {
 	/// The smallest box that contains every vertex; AABB::EMPTY without vertices.
 	[[nodiscard]] geometry::AABB computeBounds(const MeshData& data) noexcept;
 
+	/// What is left of a mesh in CPU memory, for Renderer::raycast.
+	struct MeshTriangles {
+		std::vector<math::Vec3> positions;
+		std::vector<std::uint32_t> indices;	///< positions in positions, three per triangle
+	};
+
 	/// A mesh on the GPU, owned by the Renderer: made by Renderer::createMesh, read with
 	/// Renderer::mesh.
 	struct Mesh {
@@ -46,6 +53,7 @@ namespace lattice::renderer {
 		std::uint32_t indexCount{ 0 };	///< three per triangle
 		geometry::AABB bounds;			///< in the object's own space
 		float radius{ 0.0f };			///< of the sphere around the centre of bounds that contains every vertex
+		std::shared_ptr<const MeshTriangles> triangles;	///< null without RendererDesc::keepsTriangles
 	};
 
 	struct MeshTag;	///< tag of MeshHandle

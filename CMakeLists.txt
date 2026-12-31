@@ -37,6 +37,7 @@ endif()
 
 # Every engine module is declared with lattice_add_module() (ADR-0014).
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/LatticeModule.cmake)
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/LatticeGame.cmake)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 add_subdirectory(src)

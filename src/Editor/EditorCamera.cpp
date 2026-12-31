@@ -45,6 +45,12 @@ namespace lattice::editor {
 		transform.setPosition(transform.position() + right * distance.x + Vec3::UNIT_Y * distance.y + forward() * distance.z);
 	}
 
+	void EditorCamera::show(const Vec3& center, float radius)
+	{
+		const float distance = std::max(radius, 0.25f) / std::sin(_camera->fieldOfView() / 2.0f);
+		_camera->node().transform()->setPosition(center - forward() * distance);
+	}
+
 	void EditorCamera::place()
 	{
 		_camera->node().transform()->setRotation(math::Quat::fromEuler(_pitch, _yaw, 0.0f));

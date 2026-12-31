@@ -45,6 +45,7 @@ namespace lattice::engine {
 		int targetFrameRate = 0;		///< frames per second the loop sleeps to keep; 0 for no limit
 		rhi::Backend backend = rhi::Backend::Auto;	///< the graphics API; Auto: the OS's default
 		math::Vec4 clearColor{ 0.0f, 0.0f, 0.0f, 1.0f };	///< the background: red, green, blue, alpha, from 0 to 1; linear, math::srgbToLinear converts a colour picked in an image editor (ADR-0020). With a camera, the tone mapping darkens it a little, as the rest of the scene (ADR-0021)
+		bool keepsTriangles = false;	///< renderer::RendererDesc::keepsTriangles, for an editor
 	};
 
 	/// The base of a game: derive from it, override the hooks, call run().
@@ -127,6 +128,12 @@ namespace lattice::engine {
 		virtual void onShutdown() {}
 		/// Every event of the frame, after the input took it into account.
 		virtual void onEvent([[maybe_unused]] const platform::Event& event) {}
+		/// The user wants to close the window. Here: true.
+		/// @return Whether the program ends after this frame. If not, it goes on: requestQuit() closes it later.
+		virtual bool onCloseRequested() { return true; }
+		/// Once per frame, after the events and before the scene moves. No component runs and nothing is being drawn: the scene can be
+		/// replaced, and a window of the system can wait for the user.
+		virtual void onUpdate([[maybe_unused]] float deltaTime) {}
 		/// Draws the scene, before onRender(), into commandList(). Here: Renderer::render, with the camera of the scene, in the whole window.
 		///
 		/// An editor changes it to draw the scene somewhere else. It must then clear window.color.

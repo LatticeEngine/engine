@@ -79,6 +79,10 @@ namespace lattice::scene {
 		/// keepWorldTransform: the node stays where it is in the world, its local values are
 		/// recomputed. Otherwise its local values are kept and it moves with its new parent.
 		void setParent(Node& newParent, bool keepWorldTransform = true);
+		/// Its place among the children of its parent, from 0. 0 for the root.
+		[[nodiscard]] std::size_t siblingIndex() const noexcept;
+		/// Moves it among them: the ones after it follow. Past the end is the last place. Nothing happens to the root.
+		void setSiblingIndex(std::size_t index);
 
 		/// @}
 

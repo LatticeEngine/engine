@@ -28,12 +28,19 @@ lattice_add_motifs(lattice_app FILES
     SCALE 0.5
 )
 
-# The same program, whose crate is moved by a DLL loaded again each time it is compiled (ADR-0029, section 9). Next to
+# The sandbox as a game (ADR-0029, section 10): Sandbox.exe, which only opens the scene, lattice_sandbox_game.dll for the editor, and the zip
+# that "Build game" makes. Next to lattice_app.exe, whose shaders and assets they use.
+lattice_add_game(lattice_sandbox
+    NAME Sandbox
+    PROJECT Sandbox.lattice
+    SOURCES Game/Game.cpp SandboxComponents.cpp SandboxComponents.h
+    ASSETS_OF lattice_app
+    FILES Assets/README.md      # who made the models
+)
+
+# The same program as lattice_app, whose crate is moved by a DLL loaded again each time it is compiled (ADR-0029, section 9). Next to
 # lattice_app.exe, it reads the same shaders/ and assets/. Not in the package: players get no DLL of ours.
 if(TARGET lattice_dll)
-    add_library(lattice_sandbox_game MODULE Game/Game.cpp)
-    target_link_libraries(lattice_sandbox_game PRIVATE Lattice::Dll lattice_warnings)
-
     add_executable(lattice_app_live main.cpp LiveComponent.cpp LiveComponent.h DemoScene.cpp DemoScene.h SandboxComponents.cpp SandboxComponents.h)
     target_compile_definitions(lattice_app_live PRIVATE SANDBOX_GAME="$<TARGET_FILE_NAME:lattice_sandbox_game>")
     target_link_libraries(lattice_app_live PRIVATE Lattice::Dll lattice_warnings)

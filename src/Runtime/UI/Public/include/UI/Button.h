@@ -36,6 +36,8 @@ namespace lattice::ui {
 
 		void setText(std::string text) { _text->setText(std::move(text)); }
 		[[nodiscard]] const std::string& text() const noexcept { return _text->text(); }
+		/// Replaces what a click does.
+		void setOnClick(std::function<void()> onClick) { _onClick = std::move(onClick); }
 		/// Lights it, for a button that turns something on and off. A click does not change it: onClick does.
 		void setOn(bool on) noexcept { _on = on; }
 		[[nodiscard]] bool isOn() const noexcept { return _on; }

@@ -1,5 +1,7 @@
 #include "UI/DrawList.h"
 
+#include <algorithm>
+
 #include <cmath>
 #include <cstdint>
 
@@ -59,15 +61,61 @@ namespace lattice::ui {
 		return pen;
 	}
 
-	void DrawList::addQuad(const Rect& rect, const Rect& image, const math::Vec4& color, rhi::TextureHandle texture)
+	DrawCommand* DrawList::commandFor(const Rect& bounds, float alpha, rhi::TextureHandle texture)
 	{
 		const Rect& clip = _clips.back();
-		if (!(color.w > 0.0f) || intersection(rect, clip).isEmpty())	// it cannot be seen
-			return;
-
+		if (!(alpha > 0.0f) || intersection(bounds, clip).isEmpty())	// it cannot be seen
+			return nullptr;
 		if (_commands.empty() || _commands.back().clip != clip || !(_commands.back().image == texture))
 			_commands.push_back({ clip, static_cast<std::uint32_t>(_indices.size()), 0, texture });
-		_commands.back().indexCount += 6;
+		return &_commands.back();
+	}
+
+	void DrawList::addTriangle(const math::Vec2& a, const math::Vec2& b, const math::Vec2& c, const math::Vec4& color)
+	{
+		// Twice its area, above 0 when it is clockwise on the screen, where y goes down.
+		const float area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+		if (!(std::abs(area) > 0.0f))
+			return;
+		const float left = std::min({ a.x, b.x, c.x });
+		const float top = std::min({ a.y, b.y, c.y });
+		DrawCommand* const command = commandFor({ left, top, std::max({ a.x, b.x, c.x }) - left, std::max({ a.y, b.y, c.y }) - top }, color.w, {});
+		if (command == nullptr)
+			return;
+		command->indexCount += 3;
+
+		const math::Vec4 premultiplied(color.x * color.w, color.y * color.w, color.z * color.w, color.w);
+		const auto first = static_cast<std::uint32_t>(_vertices.size());
+		_vertices.push_back({ a, premultiplied });
+		_vertices.push_back({ area > 0.0f ? b : c, premultiplied });
+		_vertices.push_back({ area > 0.0f ? c : b, premultiplied });
+		for (std::uint32_t i = 0; i < 3; ++i)
+			_indices.push_back(first + i);
+	}
+
+	void DrawList::addLine(const math::Vec2& from, const math::Vec2& to, float thickness, const math::Vec4& color)
+	{
+		const float x = to.x - from.x;
+		const float y = to.y - from.y;
+		const float length = std::sqrt(x * x + y * y);
+		if (!(length > 0.0f))
+			return;
+		// Half of the thickness, across the line.
+		const math::Vec2 side(-y / length * thickness / 2.0f, x / length * thickness / 2.0f);
+		const math::Vec2 a(from.x + side.x, from.y + side.y);
+		const math::Vec2 b(to.x + side.x, to.y + side.y);
+		const math::Vec2 c(to.x - side.x, to.y - side.y);
+		const math::Vec2 d(from.x - side.x, from.y - side.y);
+		addTriangle(a, b, c, color);
+		addTriangle(a, c, d, color);
+	}
+
+	void DrawList::addQuad(const Rect& rect, const Rect& image, const math::Vec4& color, rhi::TextureHandle texture)
+	{
+		DrawCommand* const command = commandFor(rect, color.w, texture);
+		if (command == nullptr)
+			return;
+		command->indexCount += 6;
 
 		const math::Vec4 premultiplied(color.x * color.w, color.y * color.w, color.z * color.w, color.w);
 		const float right = rect.x + rect.width;

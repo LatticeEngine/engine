@@ -127,6 +127,34 @@ namespace lattice::renderer {
 		++_version;
 	}
 
+	std::vector<NamedValue> Material::namedValues() const
+	{
+		std::vector<NamedValue> result;
+		for (const rhi::ShaderMember& member : _surface->values)
+		{
+			const auto add = [&]<typename T>(T value) {
+				std::memcpy(&value, _values.data() + member.offset, sizeof(T));
+				result.push_back({ member.name, value });
+			};
+			switch (member.type) {
+			case rhi::ShaderValueType::Other: break;
+			case rhi::ShaderValueType::Float: add(0.0f); break;
+			case rhi::ShaderValueType::Float2: add(math::Vec2()); break;
+			case rhi::ShaderValueType::Float3: add(math::Vec3()); break;
+			case rhi::ShaderValueType::Float4: add(math::Vec4()); break;
+			}
+		}
+		return result;
+	}
+
+	std::vector<std::string> Material::textureNames() const
+	{
+		std::vector<std::string> names;
+		for (const SurfaceResource& texture : _surface->textures)
+			names.push_back(texture.name);
+		return names;
+	}
+
 	void Material::setTexture(std::string_view name, rhi::TextureHandle texture)
 	{
 		const std::size_t index = find(_surface->textures, name);

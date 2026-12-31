@@ -106,6 +106,24 @@ namespace lattice::scene {
 			notifyActiveChanged(!wasActive);
 	}
 
+	std::size_t Node::siblingIndex() const noexcept
+	{
+		if (isRoot())
+			return 0;
+		const std::vector<NodeHandle>& siblings = parent()->_children;
+		return static_cast<std::size_t>(std::find(siblings.begin(), siblings.end(), _handle) - siblings.begin());
+	}
+
+	void Node::setSiblingIndex(std::size_t index)
+	{
+		if (isRoot())
+			return;
+		std::vector<NodeHandle>& siblings = parent()->_children;
+		siblings.erase(std::find(siblings.begin(), siblings.end(), _handle));
+		index = std::min(index, siblings.size());
+		siblings.insert(siblings.begin() + static_cast<std::ptrdiff_t>(index), _handle);
+	}
+
 	// ---- Active state ------------------------------------------------------------------------
 
 	void Node::setActive(bool active)

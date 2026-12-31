@@ -8,14 +8,13 @@
 #include "Logging/LogHistory.h"
 #include "Logging/Logger.h"
 #include "Logging/Sink/HistorySink.h"
-#include "Platform/Platform.h"
 #include "RHI/Backend.h"
 
 // The editor of Lattice (ADR-0029).
 //
-//     lattice_editor [-d3d12 | -vulkan] [file.lscene]
+//     lattice_editor [-d3d12 | -vulkan] [file.lattice | file.lscene]
 //
-// Without a file, it opens the scene of the sandbox.
+// Without a file, it opens the project of the sandbox. CMake gives the LATTICE_EDITOR_... names.
 int main(int argc, char** argv)
 {
 	// Before anything else: the Console has every message.
@@ -30,11 +29,13 @@ int main(int argc, char** argv)
 	if (const auto backend = lattice::rhi::parseBackend(std::span<const char* const>(argv, static_cast<std::size_t>(argc))))
 		desc.backend = *backend;
 
-	std::filesystem::path sceneFile = lattice::platform::executableDirectory() / "assets" / "Demo.lscene";
+	std::filesystem::path file = LATTICE_EDITOR_PROJECT;
 	for (int i = 1; i < argc; ++i)
 		if (argv[i][0] != '-')
-			sceneFile = argv[i];
+			file = argv[i];
 
-	lattice::editor::EditorApp app(desc, std::move(sceneFile), history);
+	const lattice::editor::BuildTools tools{ .cmake = LATTICE_EDITOR_CMAKE, .folder = LATTICE_EDITOR_BUILD_FOLDER, .configuration = LATTICE_EDITOR_CONFIGURATION,
+		.options = { LATTICE_EDITOR_BUILD_OPTIONS } };
+	lattice::editor::EditorApp app(desc, std::move(file), history, tools);
 	return app.run();
 }

@@ -55,6 +55,15 @@ namespace lattice::ui {
 		/// @param color linear, not multiplied by its alpha: (1, 0, 0, 0.5) is a red glass.
 		void addRect(const Rect& rect, const math::Vec4& color);
 
+		/// Adds a triangle of one colour. Its corners can be in any order.
+		/// @param color as for addRect.
+		void addTriangle(const math::Vec2& a, const math::Vec2& b, const math::Vec2& c, const math::Vec4& color);
+
+		/// Adds a straight line from one point to another, in any direction. Nothing is added if they are the same.
+		/// @param thickness in pixels.
+		/// @param color as for addRect.
+		void addLine(const math::Vec2& from, const math::Vec2& to, float thickness, const math::Vec4& color);
+
 		/// Adds a line of text, one rectangle for each letter that can be seen.
 		///
 		/// The letters are put on whole pixels, or they would be blurred.
@@ -85,6 +94,8 @@ namespace lattice::ui {
 		[[nodiscard]] const std::vector<DrawCommand>& commands() const noexcept { return _commands; }
 
 	private:
+		// The command that a triangle inside bounds belongs to, or null if it cannot be seen.
+		DrawCommand* commandFor(const Rect& bounds, float alpha, rhi::TextureHandle texture);
 		// Two triangles, which show the part image of the atlas, or of texture if it is not null. A part without a size is one point, the
 		// same for all the rectangle.
 		void addQuad(const Rect& rect, const Rect& image, const math::Vec4& color, rhi::TextureHandle texture = {});

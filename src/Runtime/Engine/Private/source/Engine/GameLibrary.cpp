@@ -3,6 +3,7 @@
 #include <system_error>
 #include <utility>
 
+#include "Engine/Game.h"
 #include "Logging/Logger.h"
 #include "Renderer/RegisterComponents.h"
 
@@ -61,6 +62,13 @@ namespace lattice::engine {
 		{
 			unload();
 			LATTICE_LOG_ERROR(Core, "GameLibrary: this DLL is not a game, it has no latticeRegisterComponents");
+			return false;
+		}
+		const auto* const build = _library->function<std::uint64_t()>("latticeBuild");
+		if (build == nullptr || build() != kBuild)
+		{
+			unload();
+			LATTICE_LOG_ERROR(Core, "GameLibrary: the game was not compiled with this engine. Compile both again, in the same configuration");
 			return false;
 		}
 		registerComponents(_types);

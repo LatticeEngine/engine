@@ -5,7 +5,7 @@
 #include "Platform/Platform.h"
 
 // ADR-0017, section 5: platform::executableDirectory(), where loadShader finds shaders/.
-// The running executable is lattice_tests.exe itself.
+// The running executable is lattice_platform_tests.exe itself.
 
 namespace {
 	using namespace lattice::platform;
@@ -22,7 +22,7 @@ TEST(ExecutableDirectory, IsAnAbsoluteExistingFolder)
 
 TEST(ExecutableDirectory, HoldsTheRunningExecutable)
 {
-	EXPECT_TRUE(fs::exists(executableDirectory() / "lattice_tests.exe"));
+	EXPECT_TRUE(fs::exists(executableDirectory() / "lattice_platform_tests.exe"));
 }
 
 TEST(ExecutableDirectory, DoesNotDependOnTheCurrentDirectory)

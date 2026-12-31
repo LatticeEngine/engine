@@ -21,7 +21,21 @@ namespace lattice::ui {
 	void TextField::setText(std::string text)
 	{
 		_text = std::move(text);
+		_kept = _text;
 		_caret = _text.size();
+	}
+
+	void TextField::finish()
+	{
+		if (!_onDone || _text == _kept)
+			return;
+		_kept = _text;
+		_onDone(std::string(_kept));	// a copy: it can call setText
+	}
+
+	void TextField::onFocusLost()
+	{
+		finish();
 	}
 
 	math::Vec2 TextField::onMeasure()
@@ -92,6 +106,10 @@ namespace lattice::ui {
 			remove(before(_caret), _caret);
 		else if (key == Key::Delete)
 			remove(_caret, after(_caret));
+		else if (key == Key::Enter || key == Key::NumpadEnter)
+			finish();
+		else if (key == Key::Escape && _onDone)
+			setText(_kept);	// it then loses the keyboard, with nothing new
 		return true;	// even a letter: the game must not move while a text is typed
 	}
 

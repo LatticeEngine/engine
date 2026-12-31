@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "Geometry/DynamicBVH.h"
+#include "Geometry/Ray.h"
 #include "Geometry/Frustum.h"
 #include "Math/Matrix.h"
 #include "Math/Vector.h"
@@ -61,6 +62,13 @@ namespace lattice::renderer {
 	struct RendererDesc {
 		rhi::Format targetFormat{ rhi::Format::RGBA8UnormSrgb };	///< SwapChain::format() for a window
 		rhi::Format depthFormat{ rhi::Format::D32Float };			///< of the depth target; Unknown: there is none, and nothing can be drawn on top with the depth of the scene
+		bool keepsTriangles{ false };	///< also keeps the positions of the meshes in CPU memory, for Renderer::raycast: an editor needs it
+	};
+
+	/// What a ray meets first.
+	struct RayHit {
+		MeshComponent* object;
+		float distance;		///< from the start of the ray, in metres
 	};
 
 	/// The images render() fills.
@@ -231,6 +239,11 @@ namespace lattice::renderer {
 		/// Moves the boxes of the objects that Scene::changedTransforms() lists. That list only holds
 		/// the last update: call it after each fixedUpdate and each update of the scene.
 		void updateBoxes(const scene::Scene& scene);
+		/// The first object that a ray meets, among the enabled ones that have a mesh, and whether one sees the front or the back of its
+		/// triangles. Where they were at the last updateBoxes(). Nothing if it meets none.
+		///
+		/// Without RendererDesc::keepsTriangles, their boxes are all that is known: it stops there.
+		[[nodiscard]] std::optional<RayHit> raycast(const geometry::Ray& ray) const;
 		/// Fills targets with what the active camera sees (ADR-0021, section 9). The scene is first
 		/// drawn into sceneTexture(), where its colours can be above 1; the tone mapping then brings
 		/// them back between 0 and 1. The background goes through it too, but not through the exposure.

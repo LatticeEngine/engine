@@ -9,6 +9,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "Math/Vector.h"
@@ -34,6 +35,12 @@ namespace lattice::renderer {
 		/// Cuts holes where the alpha of the surface is below Material::setAlphaCutoff: for leaves or a fence. On the
 		/// screen and in the shadows. Slower than without: only for what has holes.
 		bool masked{ false };
+	};
+
+	/// A value of a material, with the name that it has in the HLSL.
+	struct NamedValue {
+		std::string name;
+		std::variant<float, math::Vec2, math::Vec3, math::Vec4> value;
 	};
 
 	/// The look of a surface. Made by Renderer::createMaterial, which owns it; many objects can share it.
@@ -79,6 +86,11 @@ namespace lattice::renderer {
 		/// Sets a SamplerState. A null handle puts back the default one: linear, repeated, with an
 		/// anisotropy of 8.
 		void setSampler(std::string_view name, rhi::SamplerHandle sampler);
+
+		/// The values of its surface and what they are now, in the order of the HLSL, for an editor. Without the ones that set() cannot change.
+		[[nodiscard]] std::vector<NamedValue> namedValues() const;
+		/// The names that setTexture() accepts.
+		[[nodiscard]] std::vector<std::string> textureNames() const;
 
 		/// The alpha below which there is a hole, 0.5 by default. Does nothing if the material is not masked.
 		void setAlphaCutoff(float cutoff) noexcept;

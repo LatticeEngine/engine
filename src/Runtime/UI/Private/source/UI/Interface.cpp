@@ -11,6 +11,8 @@ namespace lattice::ui {
 			updateHovered();
 			if (_pressed != nullptr)
 				_pressed->onMouseDragged(_mouse);
+			else if (_hovered != nullptr)
+				_hovered->onMouseMoved(_mouse);
 			return false;
 		}
 		if (const auto* pressed = std::get_if<platform::MouseButtonPressed>(&event))
@@ -92,16 +94,40 @@ namespace lattice::ui {
 			_alt = isDown;
 	}
 
-	void Interface::focus(Widget* widget) noexcept
+	void Interface::focus(Widget* widget)
 	{
-		if (_focused != nullptr)
-			_focused->_focused = false;
+		if (widget == _focused)
+			return;
+		Widget* const before = _focused;
 		_focused = widget;
+		if (before != nullptr)
+			before->_focused = false;
 		if (_focused != nullptr)
 			_focused->_focused = true;
+		if (before != nullptr)
+			before->onFocusLost();	// last: what it does can change everything
 	}
 
-	void Interface::checkFocus() noexcept
+	void Interface::forgetBelow(const Widget& widget) noexcept
+	{
+		const auto isBelow = [&widget](const Widget* other) {
+			for (other = other != nullptr ? other->parent() : nullptr; other != nullptr; other = other->parent())
+				if (other == &widget)
+					return true;
+			return false;
+		};
+		if (isBelow(_hovered))
+		{
+			setHovered(_hovered, false);
+			_hovered = nullptr;	// found again at the next arrange()
+		}
+		if (isBelow(_pressed))
+			_pressed = nullptr;
+		if (isBelow(_focused))
+			_focused = nullptr;
+	}
+
+	void Interface::checkFocus()
 	{
 		for (const Widget* widget = _focused; widget != nullptr; widget = widget->parent())
 			if (!widget->isVisible())

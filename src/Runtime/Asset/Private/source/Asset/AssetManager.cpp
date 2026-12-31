@@ -1,5 +1,6 @@
 #include "Asset/AssetManager.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -213,6 +214,47 @@ namespace lattice::asset {
 		return found;
 	}
 
+	std::vector<std::string> AssetManager::files() const
+	{
+		std::vector<std::string> names;
+		std::error_code error;	// a folder that cannot be read has no file
+		std::filesystem::recursive_directory_iterator file(_folder, std::filesystem::directory_options::skip_permission_denied, error);
+		for (; !error && file != std::filesystem::recursive_directory_iterator(); file.increment(error))
+		{
+			std::error_code ignored;
+			if (file->is_regular_file(ignored))
+				names.push_back(toText(file->path().lexically_relative(_folder)));
+		}
+		std::sort(names.begin(), names.end());
+		return names;
+	}
+
+	std::vector<std::string> AssetManager::meshNames()
+	{
+		std::vector<std::string> names{ "Shapes:Cube", "Shapes:Plane", "Shapes:Sphere" };
+		for (const std::string& file : files())
+			if (file.ends_with(".lmotif"))
+				if (const MotifRef motif = loadMotif(toPath(file)))
+					for (const std::string& mesh : motif->meshNames())
+						names.push_back(std::format("{}:{}", file, mesh));
+		return names;
+	}
+
+	std::vector<std::string> AssetManager::materialNames()
+	{
+		std::vector<std::string> names;
+		for (const std::string& file : files())
+		{
+			if (file.ends_with(".lmaterial"))
+				names.push_back(file);
+			else if (file.ends_with(".lmotif"))
+				if (const MotifRef motif = loadMotif(toPath(file)))
+					for (const std::string& material : motif->materialNames())
+						names.push_back(std::format("{}:{}", file, material));
+		}
+		return names;
+	}
+
 	renderer::MeshAsset AssetManager::findShape(std::string_view name)
 	{
 		const std::string key(name);
@@ -245,7 +287,7 @@ namespace lattice::asset {
 		auto found = _materials.find(key);
 		if (found == _materials.end())
 		{
-			std::shared_ptr<const LoadedMaterial> loaded = readMaterial(normal);
+			std::shared_ptr<LoadedMaterial> loaded = readMaterial(normal);
 			if (loaded == nullptr)
 				return {};
 			found = _materials.emplace(key, std::move(loaded)).first;	// for the next ones
@@ -253,7 +295,7 @@ namespace lattice::asset {
 		return { key, found->second->material, found->second };
 	}
 
-	std::shared_ptr<const AssetManager::LoadedMaterial> AssetManager::readMaterial(const std::filesystem::path& path)
+	std::shared_ptr<AssetManager::LoadedMaterial> AssetManager::readMaterial(const std::filesystem::path& path)
 	{
 		const std::optional<MaterialData> data = loadMaterialFile(_folder / path);
 		if (!data)
@@ -268,23 +310,45 @@ namespace lattice::asset {
 		else
 			loaded->material = _renderer.createMaterial(desc);
 
-		renderer::Material* material = _renderer.material(loaded->material);
-		if (material == nullptr)
+		if (_renderer.material(loaded->material) == nullptr)
 			return nullptr;		// the Renderer says why in the log
+		fill(*loaded, *data);
+		return loaded;
+	}
 
-		material->setAlphaCutoff(data->alphaCutoff);
-		for (const FieldData& value : data->values)
-			setValue(*material, value);
+	void AssetManager::fill(LoadedMaterial& loaded, const MaterialData& data)
+	{
+		renderer::Material& material = *_renderer.material(loaded.material);
+		material.setAlphaCutoff(data.alphaCutoff);
+		for (const FieldData& value : data.values)
+			setValue(material, value);
 
-		for (const MaterialImage& image : data->images)
+		std::vector<ImageRef> images;	// the ones it had stay until the end: most often they are the same
+		for (const MaterialImage& image : data.images)
 		{
 			ImageRef texture = loadImage(toPath(image.path), image.isColor);
 			if (texture == nullptr)
 				continue;		// drawn without it
-			material->setTexture(image.name, *texture);
-			loaded->images.push_back(std::move(texture));	// keeps it loaded
+			material.setTexture(image.name, *texture);
+			images.push_back(std::move(texture));	// keeps it loaded
 		}
-		return loaded;
+		// The ones that it no longer has.
+		for (const std::string& name : material.textureNames())
+			if (std::ranges::find(data.images, name, &MaterialImage::name) == data.images.end())
+				material.setTexture(name, {});
+		loaded.images = std::move(images);
+	}
+
+	bool AssetManager::updateMaterial(std::string_view name, const MaterialData& data)
+	{
+		const auto found = _materials.find(toText(toPath(name).lexically_normal()));
+		if (found == _materials.end())
+			return false;
+		const renderer::Material& material = *_renderer.material(found->second->material);
+		if (material.surfaceName() != data.surface || material.isTwoSided() != data.twoSided || material.isMasked() != data.masked)
+			return false;
+		fill(*found->second, data);
+		return true;
 	}
 
 	AssetManager::ImageRef AssetManager::loadImage(const std::filesystem::path& path, bool isColor)
